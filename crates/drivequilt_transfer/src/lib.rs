@@ -1,0 +1,14 @@
+//! Durable `SQLite`-backed transfer queue, bounded concurrency worker pool,
+//! crash recovery, and verified non-destructive cross-provider move engine.
+//!
+//! Reuses:
+//! - [`drivequilt_metadata::MetadataDb`] `transfer_jobs` table (WAL single-writer actor).
+//! - [`drivequilt_storage`] streaming transfer primitives and `BLAKE3` verification.
+//! - `backon` (`Apache-2.0`, Xuanwo) for jittered exponential retry backoff.
+
+mod scheduler;
+
+pub use scheduler::{
+    JobEventCallback, TransferEngine, TransferEngineConfig, TransferEngineSummary,
+    compute_backoff_ms, decode_overwrite_policy, encode_overwrite_policy,
+};

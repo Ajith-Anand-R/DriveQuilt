@@ -1,0 +1,28 @@
+[package]
+name = "drivequilt_transfer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Durable SQLite-backed transfer queue, backon exponential backoff scheduler, bounded concurrency pool, and crash-safe cross-provider move engine for DriveQuilt."
+
+[lints]
+workspace = true
+
+[dependencies]
+backon.workspace = true
+drivequilt_core.workspace = true
+drivequilt_metadata.workspace = true
+drivequilt_storage.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+drivequilt_testkit.workspace = true
+tempfile.workspace = true
