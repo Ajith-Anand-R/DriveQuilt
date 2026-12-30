@@ -1,4 +1,4 @@
-# cargo-deny configuration for Alpha Nexus
+# cargo-deny configuration for DriveQuilt
 # Run: cargo deny check
 
 [graph]

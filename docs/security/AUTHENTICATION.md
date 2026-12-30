@@ -1,7 +1,7 @@
 # Authentication Design (Phase 2)
 
 ## OAuth2 Flow for Desktop Clients
-Alpha Nexus uses **OAuth 2.0 Authorization Code Grant with PKCE (`S256`)** via `oauth2` (`5.1.0`):
+DriveQuilt uses **OAuth 2.0 Authorization Code Grant with PKCE (`S256`)** via `oauth2` (`5.1.0`):
 
 1. Generate cryptographically random `state` (CSRF protection) and PKCE `code_verifier` / `code_challenge`.
 2. Start a temporary loopback listener on `127.0.0.1:0` (ephemeral port, auto-closed after 120 s timeout or single callback).

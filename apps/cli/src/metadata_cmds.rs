@@ -3,27 +3,27 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use nexus_core::{NexusError, NexusResult, ProviderPath, VirtualPath};
-use nexus_metadata::{
+use drivequilt_core::{DriveQuiltError, DriveQuiltResult, ProviderPath, VirtualPath};
+use drivequilt_metadata::{
     IndexMode, IndexOptions, IndexRunSummary, MetadataDb, default_db_path, index_provider,
 };
-use nexus_search::{DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, SearchEngine};
+use drivequilt_search::{DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, SearchEngine};
 use tokio_util::sync::CancellationToken;
 
 use crate::cloud_cmds::{write_json, write_stdout};
 use crate::load_ctx;
 
-fn resolve_db_path(override_path: Option<&Path>) -> NexusResult<PathBuf> {
+fn resolve_db_path(override_path: Option<&Path>) -> DriveQuiltResult<PathBuf> {
     if let Some(p) = override_path {
         return Ok(p.to_path_buf());
     }
-    default_db_path().map_err(NexusError::from)
+    default_db_path().map_err(DriveQuiltError::from)
 }
 
-fn open_db(override_path: Option<&Path>, verify_integrity: bool) -> NexusResult<MetadataDb> {
+fn open_db(override_path: Option<&Path>, verify_integrity: bool) -> DriveQuiltResult<MetadataDb> {
     let db_path = resolve_db_path(override_path)?;
     if verify_integrity {
-        let report = MetadataDb::open_with_recovery(&db_path).map_err(NexusError::from)?;
+        let report = MetadataDb::open_with_recovery(&db_path).map_err(DriveQuiltError::from)?;
         if let Some(quarantined) = report.quarantined_path {
             let mut stderr = std::io::stderr().lock();
             let _ = writeln!(
@@ -49,7 +49,7 @@ pub(crate) async fn cmd_index(
     batch_size: usize,
     no_prune: bool,
     json: bool,
-) -> NexusResult<()> {
+) -> DriveQuiltResult<()> {
     let (_cfg, registry, unavailable) = load_ctx(config_path)?;
     let db = open_db(db_override, true)?;
     let cancel = CancellationToken::new();
@@ -73,14 +73,14 @@ pub(crate) async fn cmd_index(
                     &cancel,
                 )
                 .await
-                .map_err(NexusError::from)?;
+                .map_err(DriveQuiltError::from)?;
                 summaries.push(s);
             }
         } else {
             let (provider, rel_path) = registry.resolve(&vp)?;
             let s = index_provider(&db, provider.as_ref(), &rel_path, &opts, &cancel)
                 .await
-                .map_err(NexusError::from)?;
+                .map_err(DriveQuiltError::from)?;
             summaries.push(s);
         }
     } else {
@@ -94,12 +94,14 @@ pub(crate) async fn cmd_index(
                 &cancel,
             )
             .await
-            .map_err(NexusError::from)?;
+            .map_err(DriveQuiltError::from)?;
             summaries.push(s);
         }
     }
 
-    db.checkpoint_truncate().await.map_err(NexusError::from)?;
+    db.checkpoint_truncate()
+        .await
+        .map_err(DriveQuiltError::from)?;
 
     if json {
         write_json(&serde_json::json!({
@@ -140,13 +142,13 @@ pub(crate) async fn cmd_search(
     limit: usize,
     offset: usize,
     json: bool,
-) -> NexusResult<()> {
+) -> DriveQuiltResult<()> {
     let db = open_db(db_override, false)?;
     let engine = SearchEngine::new(db);
     let page = engine
         .search(query, limit.clamp(1, MAX_PAGE_SIZE), offset)
         .await
-        .map_err(|e| NexusError::InvalidConfig {
+        .map_err(|e| DriveQuiltError::InvalidConfig {
             reason: e.to_string(),
         })?;
 
@@ -182,9 +184,9 @@ pub(crate) async fn cmd_search(
 }
 
 /// Displays metadata DB statistics, duplicate-size candidate counts, and disk usage.
-pub(crate) async fn cmd_stats(db_override: Option<&Path>, json: bool) -> NexusResult<()> {
+pub(crate) async fn cmd_stats(db_override: Option<&Path>, json: bool) -> DriveQuiltResult<()> {
     let db = open_db(db_override, true)?;
-    let stats = db.stats().await.map_err(NexusError::from)?;
+    let stats = db.stats().await.map_err(DriveQuiltError::from)?;
     if json {
         write_json(&serde_json::json!({
             "db_path": db.path().display().to_string(),

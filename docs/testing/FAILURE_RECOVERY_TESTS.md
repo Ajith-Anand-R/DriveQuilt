@@ -1,6 +1,6 @@
 # Failure Recovery Tests
 
-Fault-injection scenarios automated via `nexus_testkit` mock provider wrappers:
+Fault-injection scenarios automated via `drivequilt_testkit` mock provider wrappers:
 
 1. **Mid-transfer disconnect** at 10%, 50%, and 99% -> resume or safe retry without data loss.
 2. **Process kill simulation** leaving `running` / `verifying` journal rows -> startup reconciles cleanly.

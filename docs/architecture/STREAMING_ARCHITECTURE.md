@@ -10,7 +10,7 @@ flowchart LR
     PLAYER["External Media Player / In-App Preview"] -->|HTTP GET + Range + Ephemeral Token| AXUM["Axum Server (127.0.0.1:ephemeral)"]
     AXUM --> AUTH["Per-Session Bearer/Path Token Check"]
     AUTH --> CACHE["Bounded Byte-Range Cache"]
-    CACHE --> OP["nexus_storage range_read"]
+    CACHE --> OP["drivequilt_storage range_read"]
 ```
 
 ## Security Requirements (Mandatory)

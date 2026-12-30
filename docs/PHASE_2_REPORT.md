@@ -1,6 +1,6 @@
 # Phase 2 Report — Real Cloud Storage Integration
 
-**Project:** Alpha Nexus (`One App. All Your Storage.`)
+**Project:** DriveQuilt (`One App. All Your Storage.`)
 **Version:** `0.1.0-alpha.2`
 **Date:** 2026-12-30
 **Status:** **Complete (mock-verified)** — awaiting owner approval for Phase 3 and manual live-account verification.
@@ -8,16 +8,16 @@
 ---
 
 ## 1. Implemented Features
-- **New crate `crates/nexus_auth/`:**
+- **New crate `crates/drivequilt_auth/`:**
   - Typed `CredentialId`, `GoogleDriveScope` (`DriveFile` default / `DriveFull` opt-in), `OAuthClientConfig`, redacted `AuthTokenSet` (custom `Debug` + `secrecy::SecretString`), `AuthState`, and `AuthError`.
   - `CredentialStore` trait with native `OsKeyringStore` (`keyring 4.2.0`: Windows Credential Manager, macOS Keychain, Linux Secret Service — **no plaintext fallback**) and injectable `InMemoryCredentialStore`.
   - `PkceSession` (`S256` + CSPRNG `state` + constant-time `subtle` comparison), `build_authorization_url`, `exchange_authorization_code`, `refresh_access_token`, `revoke_token`.
   - `LoopbackListener` (`127.0.0.1:0` loopback-only, one-time callback, timeout, cancellation, denied-consent, state mismatch, safe HTML, auto-shutdown) and `open_system_browser`.
   - `TokenManager` with per-account single-flight `tokio::sync::Mutex` refresh lock, 5-minute proactive refresh buffer, `force_refresh`, and best-effort `logout`.
   - Secret prompting via `rpassword 8.0.0` (`prompt_secret`, `prompt_optional_secret`).
-- **Extended `crates/nexus_core/`:**
+- **Extended `crates/drivequilt_core/`:**
   - Added `QuotaStatus` (`Available | Unlimited | Unknown`) and `QuotaInfo.{status, retrieved_at}` (`#[serde(default)]`).
-- **Extended `crates/nexus_storage/`:**
+- **Extended `crates/drivequilt_storage/`:**
   - `network.rs`: `FailureClass`, `NetworkPolicy`, `parse_retry_after`, `classify_http_status`, `execute_with_retry` (idempotent-guarded, jittered exponential backoff, `Retry-After`, semaphore limiter, cancellation).
   - `gdrive.rs`: Multi-account `GoogleDriveProvider` over Drive REST API v3 + `TokenManager` (configurable `api_base_url`/`upload_base_url`, `about.get` identity + shared quota, `pageToken` pagination, duplicate-filename ambiguity refusal, Google Workspace `VirtualDocument` classification, `trashed = false`, soft-delete trash default, HTTP range read, multipart upload, copy, rename, single `401` refresh retry, `429` backoff).
   - `webdav.rs`: `WebDavProvider` over Apache `OpenDAL 0.60.0` (`services-webdav` + explicit `opendal::install_default()` with `http-transport-reqwest-rustls`), mandatory HTTPS unless `allow_insecure_http = true`, TLS certificate validation never disabled, `disable_depth_infinity = true`, `OPTIONS` health probe, and `is_alpha_cloud` support.
@@ -26,17 +26,17 @@
   - Preserved all Phase 1 commands and added `auth configure`, `auth status`, `provider add-gdrive`, `provider add-webdav`, `provider login`, `provider reconnect`, `provider logout`, `provider quota`, `provider health`, and `storage summary`.
   - Zero CLI-arg passwords/tokens; zero secrets in JSON output or `config.toml`.
 - **Expanded Tests & Benchmarks:**
-  - Added `crates/nexus_storage/tests/regression.rs` (5 Phase 1 regression tests).
-  - Added `crates/nexus_storage/tests/cloud_mock_tests.rs` (5 `axum` mock-server integration tests).
-  - Added `crates/nexus_storage/benches/cloud_bench.rs` (Criterion mock-cloud & multi-account benchmarks).
+  - Added `crates/drivequilt_storage/tests/regression.rs` (5 Phase 1 regression tests).
+  - Added `crates/drivequilt_storage/tests/cloud_mock_tests.rs` (5 `axum` mock-server integration tests).
+  - Added `crates/drivequilt_storage/benches/cloud_bench.rs` (Criterion mock-cloud & multi-account benchmarks).
 
 ## 2. Verified Provider Capabilities
 
 | Provider | Backend | Read/Write | Server Copy | Range Read | Multipart | Resumable | Quota | Stable IDs | Verification |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Memory | OpenDAL `services-memory` | Yes | No | Yes | N/A | N/A | Unknown | No | Contract suite |
-| Local FS | OpenDAL `services-fs` | Yes | No | Yes | N/A | Atomic `.nexus-part-*` | Unknown | No | Contract + CLI E2E |
-| Google Drive | Drive REST API v3 + `nexus_auth` | Yes | Yes | Yes | Yes | **Deferred** | Yes (shared) | Yes (`fileId`) | **Mock server only** |
+| Local FS | OpenDAL `services-fs` | Yes | No | Yes | N/A | Atomic `.drivequilt-part-*` | Unknown | No | Contract + CLI E2E |
+| Google Drive | Drive REST API v3 + `drivequilt_auth` | Yes | Yes | Yes | Yes | **Deferred** | Yes (shared) | Yes (`fileId`) | **Mock server only** |
 | WebDAV / Alpha Cloud | OpenDAL `services-webdav` | Yes | Server-dep. | Server-dep. | No | No | Unknown | No | **Mock server only** |
 
 ## 3. Authentication Architecture
@@ -46,7 +46,7 @@
 - Dropped unused `oauth2` crate to avoid pulling duplicate `reqwest 0.12.x` alongside `reqwest 0.13.6`.
 
 ## 4. Credential Storage Verification
-- Live smoke test of `alpha-nexus.exe --json auth status` returned:
+- Live smoke test of `drivequilt.exe --json auth status` returned:
   ```json
   { "accounts": [], "vault_available": true, "vault_error": null }
   ```
@@ -66,12 +66,12 @@ All checks executed with `$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-msvc
 - `cargo fmt --all -- --check`: **exit `0`**
 - `cargo check --workspace --all-targets`: **exit `0`**
 - `cargo test --workspace`: **exit `0`** (**30 passed, 0 failed, 0 ignored**)
-  - `nexus_auth` unit/async: `6 passed`
-  - `nexus_core` unit + proptest: `8 passed`
-  - `nexus_storage::cloud_mock_tests`: `5 passed`
-  - `nexus_storage::regression`: `5 passed`
-  - `nexus_testkit` contract suites: `5 passed`
-  - `nexus_cli::cli_integration`: `1 passed`
+  - `drivequilt_auth` unit/async: `6 passed`
+  - `drivequilt_core` unit + proptest: `8 passed`
+  - `drivequilt_storage::cloud_mock_tests`: `5 passed`
+  - `drivequilt_storage::regression`: `5 passed`
+  - `drivequilt_testkit` contract suites: `5 passed`
+  - `drivequilt_cli::cli_integration`: `1 passed`
 - `cargo nextest run --workspace`: **exit `0`** (**30 passed, 0 skipped** in `0.569s`)
 - `cargo clippy --workspace --all-targets -- -D warnings`: **exit `0`** (including `--benches` after adding `cloud_bench.rs`)
 - `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps`: **exit `0`**
@@ -87,22 +87,22 @@ See [PHASE_2_BENCHMARKS.md](performance/PHASE_2_BENCHMARKS.md) for full CI table
 - Warm CLI startup: **`15.2 ms`** (cold first-run post-build: `1,320.1 ms`).
 
 ## 8. Binary Size
-- `target\release\alpha-nexus.exe`: **`8,416,768` bytes (`8.03 MiB`)**, unstripped (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`). Growth vs Phase 1 (`2.57 MB` stripped) is expected from `rustls`/`aws-lc-rs`, `reqwest`, `opendal-service-webdav`, and `keyring`.
+- `target\release\drivequilt.exe`: **`8,416,768` bytes (`8.03 MiB`)**, unstripped (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`). Growth vs Phase 1 (`2.57 MB` stripped) is expected from `rustls`/`aws-lc-rs`, `reqwest`, `opendal-service-webdav`, and `keyring`.
 
 ## 9. Memory Measurements
 - 100 MiB local `copy` (BLAKE3 verified) via compiled release CLI: **`PeakWorkingSet64 = 13.70 MiB`** (`240.5 ms`, `exit=0`), well below the `80 MB` provisional target.
 
 ## 10. Actual CLI Demonstrations
 Executed against an isolated temporary `--config` (removed afterward):
-- `alpha-nexus version` -> `alpha-nexus 0.1.0-alpha.2 (Rust 2024, windows/x86_64)` (`exit=0`)
-- `alpha-nexus --json auth status` -> `"vault_available": true` (`exit=0`)
-- `alpha-nexus provider add-gdrive personal --name "Google Personal"` -> restricted `drive.file` default (`exit=0`)
-- `alpha-nexus provider add-gdrive college --name "Google College" --scope drive` -> explicit full-access warning (`exit=0`)
-- `alpha-nexus provider list` -> both shown independently with `NeedsReauth` (`exit=0`)
-- `alpha-nexus --json storage summary` -> `"is_incomplete_estimate": true, "unavailable_count": 2` (`exit=0`)
-- `alpha-nexus --json doctor` -> `schema_version: 2, provider_count: 2, healthy_count: 0, unhealthy_count: 2` (`exit=0`)
+- `drivequilt version` -> `drivequilt 0.1.0-alpha.2 (Rust 2024, windows/x86_64)` (`exit=0`)
+- `drivequilt --json auth status` -> `"vault_available": true` (`exit=0`)
+- `drivequilt provider add-gdrive personal --name "Google Personal"` -> restricted `drive.file` default (`exit=0`)
+- `drivequilt provider add-gdrive college --name "Google College" --scope drive` -> explicit full-access warning (`exit=0`)
+- `drivequilt provider list` -> both shown independently with `NeedsReauth` (`exit=0`)
+- `drivequilt --json storage summary` -> `"is_incomplete_estimate": true, "unavailable_count": 2` (`exit=0`)
+- `drivequilt --json doctor` -> `schema_version: 2, provider_count: 2, healthy_count: 0, unhealthy_count: 2` (`exit=0`)
 - Inspected `config.toml` -> **zero secrets**, only opaque `credential_ref` / `oauth_client_ref` keys.
-- `alpha-nexus provider remove personal` & `college` -> cleanly removed (`exit=0`).
+- `drivequilt provider remove personal` & `college` -> cleanly removed (`exit=0`).
 
 ## 11. Alpha Cloud Integration Status
 - **Verified (read-only inspection of `C:\Users\ajith\Desktop\Alpha\Alpha Cloud`):** Alpha Cloud v7.0 already exposes a native WebDAV server at `/dav`, `/dav/`, `/dav/*path` (`OPTIONS`, `PROPFIND`, `GET`/`HEAD` HTTP `206`, `PUT`, `MKCOL`, `DELETE`, `MOVE`, `COPY`, `LOCK`/`UNLOCK`, Basic Auth / App Passwords, `SlidingRateLimiter` `20`/60 s -> `429`).
@@ -128,21 +128,21 @@ Executed against an isolated temporary `--config` (removed afterward):
 1. Follow [GOOGLE_DRIVE_SETUP.md](providers/GOOGLE_DRIVE_SETUP.md) to create a Google Cloud Console **Desktop app** OAuth Client ID and add test users.
 2. Run:
    ```bash
-   alpha-nexus auth configure
-   alpha-nexus provider add-gdrive personal --name "Google Personal"
-   alpha-nexus provider add-gdrive college --name "Google College"
-   alpha-nexus provider login personal
-   alpha-nexus provider login college
-   alpha-nexus provider quota personal
-   alpha-nexus storage summary
-   alpha-nexus ls /personal/
-   alpha-nexus copy /personal/<test-file> /college/<test-file>
+   drivequilt auth configure
+   drivequilt provider add-gdrive personal --name "Google Personal"
+   drivequilt provider add-gdrive college --name "Google College"
+   drivequilt provider login personal
+   drivequilt provider login college
+   drivequilt provider quota personal
+   drivequilt storage summary
+   drivequilt ls /personal/
+   drivequilt copy /personal/<test-file> /college/<test-file>
    ```
-3. For Alpha Cloud, follow [WEBDAV_SETUP.md](providers/WEBDAV_SETUP.md) using a Tailscale HTTPS URL (or LAN `--allow-insecure-http` for local testing) and an App Password, then run `alpha-nexus provider health alpha-cloud` and `alpha-nexus ls /alpha-cloud/`.
+3. For Alpha Cloud, follow [WEBDAV_SETUP.md](providers/WEBDAV_SETUP.md) using a Tailscale HTTPS URL (or LAN `--allow-insecure-http` for local testing) and an App Password, then run `drivequilt provider health alpha-cloud` and `drivequilt ls /alpha-cloud/`.
 
 ### GitHub Push Blocker (Root Cause Verified)
 - `git push -u origin main` failed with: `fatal: the receiving end does not support this repository's hash algorithm`.
-- `GIT_TRACE_PACKET=1 git ls-remote origin` confirmed GitHub `Ajith-Anand-R/Alpha-Nexus` was created with **`object-format=sha256`**, while this local repo uses **`sha1`**.
+- `GIT_TRACE_PACKET=1 git ls-remote origin` confirmed GitHub `Ajith-Anand-R/DriveQuilt` was created with **`object-format=sha256`**, while this local repo uses **`sha1`**.
 - **Owner decision needed** (do not rewrite history unprompted):
   - **Option A (Recommended):** Delete/recreate the empty GitHub repo using default **SHA-1**, then push existing history intact.
   - **Option B:** Initialize a fresh local SHA-256 repository (`git init --object-format=sha256`) and migrate commits.
@@ -157,8 +157,8 @@ All Phase 2 commits created locally only (no push, no release). See `git log -n 
 - Cross-provider `move` remains deferred until Phase 4 durable transfer journaling.
 - WebDAV `RFC 4331` and local OS disk quota reporting remain honestly reported as `Unknown`.
 - Linux `keyring` transitive `zbus` unmaintained warnings tracked for future upstream update.
-- `alpha-nexus.exe` is unstripped (`8.03 MiB`); enabling `strip = true` in release profile can shrink distribution binaries later.
+- `drivequilt.exe` is unstripped (`8.03 MiB`); enabling `strip = true` in release profile can shrink distribution binaries later.
 - Dedicated live internet benchmarks, cancellation-latency microbenchmark, and fuzzing remain pending.
 
 ## 16. Phase 3 Readiness
-**READY** — `nexus_core`, `nexus_auth`, `nexus_storage`, `nexus_testkit`, and `alpha-nexus` CLI form a clean, verified foundation for **Phase 3 (Unified Namespace, SQLite + Rusqlite + FTS5 Metadata & Search)**. Do **not** begin Phase 3 until the project owner explicitly approves it and reviews live Google Drive / Alpha Cloud manual test results.
+**READY** — `drivequilt_core`, `drivequilt_auth`, `drivequilt_storage`, `drivequilt_testkit`, and `drivequilt` CLI form a clean, verified foundation for **Phase 3 (Unified Namespace, SQLite + Rusqlite + FTS5 Metadata & Search)**. Do **not** begin Phase 3 until the project owner explicitly approves it and reviews live Google Drive / Alpha Cloud manual test results.

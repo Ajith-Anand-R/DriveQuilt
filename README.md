@@ -1,12 +1,12 @@
-# Alpha Nexus
+# DriveQuilt
 
 **One App. All Your Storage.**
 
-Alpha Nexus is an open-source universal storage manager built in Rust by Alpha Innovations. It connects, organizes, searches, backs up, and transfers files across cloud storage accounts, personal servers (including Alpha Cloud), object storage, network protocols, and physical drives through a single native application.
+DriveQuilt is an open-source universal storage manager built in Rust by Alpha Innovations. It connects, organizes, searches, backs up, and transfers files across cloud storage accounts, personal servers (including Alpha Cloud), object storage, network protocols, and physical drives through a single native application.
 
 > **Project Status: Phase 3 Complete (`0.1.0-alpha.3` — SQLite WAL + FTS5 Metadata & Search; Awaiting Owner Approval for Phase 4)**
 >
-> Alpha Nexus now provides a working local, in-memory, Google Drive v3 (BYO Desktop OAuth2 PKCE + OS keyring), WebDAV, and Alpha Cloud v7.0 (`/dav/`) storage engine, streaming BLAKE3-verified cross-provider transfers, SQLite WAL + FTS5 metadata indexing/search (benchmarked up to **1,000,000 records** at **`10.7–23.1 ms` p95** broad / **`0.3 ms` p95** selective), and the `alpha-nexus` CLI. The durable transfer scheduler and native Iced desktop UI are planned for Phases 4–5.
+> DriveQuilt now provides a working local, in-memory, Google Drive v3 (BYO Desktop OAuth2 PKCE + OS keyring), WebDAV, and Alpha Cloud v7.0 (`/dav/`) storage engine, streaming BLAKE3-verified cross-provider transfers, SQLite WAL + FTS5 metadata indexing/search (benchmarked up to **1,000,000 records** at **`10.7–23.1 ms` p95** broad / **`0.3 ms` p95** selective), and the `drivequilt` CLI. The durable transfer scheduler and native Iced desktop UI are planned for Phases 4–5.
 
 ## Core Principles
 
@@ -19,13 +19,13 @@ Alpha Nexus is an open-source universal storage manager built in Rust by Alpha I
 ## Workspace Layout (`0.1.0-alpha.2`)
 
 ```text
-alpha_nexus/
-├── apps/cli/              # `alpha-nexus` CLI (auth, local, Google Drive, WebDAV/Alpha Cloud, transfers, doctor)
+drivequilt/
+├── apps/cli/              # `drivequilt` CLI (auth, local, Google Drive, WebDAV/Alpha Cloud, transfers, doctor)
 ├── crates/
-│   ├── nexus_core/        # Domain types, virtual paths, quota/health metadata, and error taxonomy
-│   ├── nexus_auth/        # OAuth2 PKCE (S256) loopback flow, TokenManager, OS keyring vault, secret prompting
-│   ├── nexus_storage/     # StorageProvider trait, OpenDAL adapters (local/memory/WebDAV), Drive v3, network policy, TOML v2 config
-│   └── nexus_testkit/     # Shared provider contract suites & fault-injecting test doubles
+│   ├── drivequilt_core/        # Domain types, virtual paths, quota/health metadata, and error taxonomy
+│   ├── drivequilt_auth/        # OAuth2 PKCE (S256) loopback flow, TokenManager, OS keyring vault, secret prompting
+│   ├── drivequilt_storage/     # StorageProvider trait, OpenDAL adapters (local/memory/WebDAV), Drive v3, network policy, TOML v2 config
+│   └── drivequilt_testkit/     # Shared provider contract suites & fault-injecting test doubles
 ├── docs/                  # Complete product, architecture, security, provider, performance, UX & ADR docs
 ├── scripts/               # Verification tooling
 └── .github/workflows/     # CI, security auditing, and release provenance templates

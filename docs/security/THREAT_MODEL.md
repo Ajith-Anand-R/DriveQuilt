@@ -9,8 +9,8 @@
 ## Trust Boundaries
 - User machine <-> Remote cloud/object/protocol APIs (untrusted responses, malicious filenames, MITM attempts).
 - User OS process <-> Loopback HTTP streaming server (`127.0.0.1` — accessible to other local processes/browser tabs if unauthenticated!).
-- Alpha Nexus <-> Local filesystem & external drives (symlinks, race conditions, path traversal).
-- Alpha Nexus <-> Cargo dependency graph & GitHub Actions CI supply chain.
+- DriveQuilt <-> Local filesystem & external drives (symlinks, race conditions, path traversal).
+- DriveQuilt <-> Cargo dependency graph & GitHub Actions CI supply chain.
 
 ## Threat Matrix & Mitigations
 

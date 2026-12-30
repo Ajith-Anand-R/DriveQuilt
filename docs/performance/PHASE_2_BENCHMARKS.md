@@ -1,9 +1,9 @@
 # Phase 2 Benchmarks — Mock Cloud Network & Regression Baseline
 
-All measurements below were captured directly on the local development machine using **Criterion `0.8.2`** (`--sample-size 20`) and the compiled `target\release\alpha-nexus.exe` binary.
+All measurements below were captured directly on the local development machine using **Criterion `0.8.2`** (`--sample-size 20`) and the compiled `target\release\drivequilt.exe` binary.
 
 > **Important Methodology Caveat:**
-> Mock cloud benchmarks run against an **in-process `axum 0.8.9` HTTP server on `127.0.0.1` loopback**. They measure Alpha Nexus's client, serialization, pagination, single-flight locking, and streaming-pipeline overhead only — **never** compare loopback HTTP numbers directly with real internet transfer speeds or local filesystem throughput.
+> Mock cloud benchmarks run against an **in-process `axum 0.8.9` HTTP server on `127.0.0.1` loopback**. They measure DriveQuilt's client, serialization, pagination, single-flight locking, and streaming-pipeline overhead only — **never** compare loopback HTTP numbers directly with real internet transfer speeds or local filesystem throughput.
 
 ## Environment
 - **OS:** Windows 11 (x86_64)
@@ -12,7 +12,7 @@ All measurements below were captured directly on the local development machine u
 - **Rust Toolchain:** `stable-x86_64-pc-windows-msvc` (`rustc 1.100.1`, Edition 2024)
 - **Profile:** Criterion `bench` (optimized) / `release` (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`)
 - **Buffer Size:** `1 MiB` (`DEFAULT_BUFFER_SIZE`)
-- **Release Binary Size (`alpha-nexus.exe`):** `8,416,768` bytes (`8.03 MiB`, unstripped; includes `rustls`, `aws-lc-rs`, `reqwest`, `opendal-service-webdav`, `keyring`)
+- **Release Binary Size (`drivequilt.exe`):** `8,416,768` bytes (`8.03 MiB`, unstripped; includes `rustls`, `aws-lc-rs`, `reqwest`, `opendal-service-webdav`, `keyring`)
 
 ## Phase 2 Mock Cloud & Multi-Account Benchmarks (`cloud_bench`)
 
@@ -42,7 +42,7 @@ No regressions detected relative to Phase 1:
 
 *Note: Filesystem/OS benchmark improvements between runs reflect normal thermal/OS page-cache variance on Windows 11, not algorithmic changes in `local.rs`.*
 
-## CLI Startup & 100 MiB Peak Memory (`alpha-nexus.exe`)
+## CLI Startup & 100 MiB Peak Memory (`drivequilt.exe`)
 
 | Metric | Measurement |
 | --- | --- |
@@ -54,5 +54,5 @@ No regressions detected relative to Phase 1:
 
 ## Not Measured / Blocked in Phase 2
 - **Real internet Google Drive / Alpha Cloud throughput:** Not measured because no real Google OAuth Client ID or Alpha Cloud credentials are configured in this environment.
-- **Cancellation latency benchmark:** Functional cancellation is verified by unit/async tests in `nexus_auth` (`loopback_callback_handles_timeout_and_cancellation`) and `nexus_storage`; dedicated microbenchmark deferred.
+- **Cancellation latency benchmark:** Functional cancellation is verified by unit/async tests in `drivequilt_auth` (`loopback_callback_handles_timeout_and_cancellation`) and `drivequilt_storage`; dedicated microbenchmark deferred.
 - **Rate-limit recovery latency benchmark:** Verified functionally via mock `429` + `Retry-After: 0` in `gdrive_pagination_duplicates_vdocs_quota_and_rate_limit`.

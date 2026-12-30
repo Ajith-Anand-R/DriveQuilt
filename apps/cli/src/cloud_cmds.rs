@@ -5,18 +5,19 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
-use nexus_auth::{
+use drivequilt_auth::{
     AuthState, CredentialId, CredentialStore, DEFAULT_CALLBACK_TIMEOUT, GOOGLE_REVOKE_ENDPOINT,
     GoogleDriveScope, LoopbackListener, OAuthClientConfig, OsKeyringStore, PkceSession,
     TokenManager, build_authorization_url, exchange_authorization_code, open_system_browser,
     prompt_optional_secret, prompt_secret,
 };
-use nexus_core::{
-    AccountId, NexusError, NexusResult, ProviderHealth, ProviderId, QuotaInfo, QuotaStatus,
+use drivequilt_core::{
+    AccountId, DriveQuiltError, DriveQuiltResult, ProviderHealth, ProviderId, QuotaInfo,
+    QuotaStatus,
 };
-use nexus_storage::{
-    GdriveAccountConfig, GoogleDriveConfig, GoogleDriveProvider, LocalFsProvider, NetworkPolicy,
-    NexusConfig, StorageRegistry, WebDavConfig, WebDavProvider, WebdavAccountConfig,
+use drivequilt_storage::{
+    DriveQuiltConfig, GdriveAccountConfig, GoogleDriveConfig, GoogleDriveProvider, LocalFsProvider,
+    NetworkPolicy, StorageRegistry, WebDavConfig, WebDavProvider, WebdavAccountConfig,
 };
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
@@ -31,9 +32,9 @@ pub(crate) fn write_stdout(text: &str) {
 }
 
 /// Serializes `value` as pretty JSON to stdout.
-pub(crate) fn write_json<T: Serialize>(value: &T) -> NexusResult<()> {
+pub(crate) fn write_json<T: Serialize>(value: &T) -> DriveQuiltResult<()> {
     let rendered = serde_json::to_string_pretty(value)
-        .map_err(|err| NexusError::Internal(format!("json serialization failed: {err}")))?;
+        .map_err(|err| DriveQuiltError::Internal(format!("json serialization failed: {err}")))?;
     write_stdout(&rendered);
     Ok(())
 }
@@ -83,7 +84,7 @@ struct SummaryEntry {
 
 /// Loads all configured local, Google Drive, and `WebDAV` providers into a [`StorageRegistry`].
 pub(crate) fn load_registry(
-    config: &NexusConfig,
+    config: &DriveQuiltConfig,
     store: &Arc<dyn CredentialStore>,
     http: &reqwest::Client,
 ) -> (StorageRegistry, Vec<ProviderListItem>) {
@@ -211,7 +212,7 @@ fn unavail_item(
     name: &str,
     kind: &str,
     loc: &str,
-    err: &NexusError,
+    err: &DriveQuiltError,
 ) -> ProviderListItem {
     ProviderListItem {
         id: id.to_string(),
@@ -225,11 +226,11 @@ fn unavail_item(
 }
 
 /// Interactive BYO Google Desktop OAuth client configuration (saved in OS keyring).
-pub(crate) fn cmd_auth_configure(client_name: &str, json: bool) -> NexusResult<()> {
+pub(crate) fn cmd_auth_configure(client_name: &str, json: bool) -> DriveQuiltResult<()> {
     let store: Arc<dyn CredentialStore> = Arc::new(OsKeyringStore::default());
     store
         .is_available()
-        .map_err(|e| NexusError::ProviderUnavailable {
+        .map_err(|e| DriveQuiltError::ProviderUnavailable {
             provider: "keyring".to_owned(),
             reason: e.to_string(),
         })?;
@@ -237,7 +238,7 @@ pub(crate) fn cmd_auth_configure(client_name: &str, json: bool) -> NexusResult<(
     write_stdout("Configure Bring-Your-Own Google Desktop OAuth Client (stored in OS keyring).");
     write_stdout("Tip: Create a 'Desktop app' OAuth Client ID in Google Cloud Console.");
     let client_id_secret =
-        prompt_secret("Google OAuth Client ID: ").map_err(|e| NexusError::InvalidConfig {
+        prompt_secret("Google OAuth Client ID: ").map_err(|e| DriveQuiltError::InvalidConfig {
             reason: e.to_string(),
         })?;
     let client_id = secrecy::ExposeSecret::expose_secret(&client_id_secret)
@@ -246,7 +247,7 @@ pub(crate) fn cmd_auth_configure(client_name: &str, json: bool) -> NexusResult<(
     let client_secret = prompt_optional_secret(
         "Google OAuth Client Secret (optional, Enter to skip): ",
     )
-    .map_err(|e| NexusError::InvalidConfig {
+    .map_err(|e| DriveQuiltError::InvalidConfig {
         reason: e.to_string(),
     })?;
 
@@ -255,7 +256,7 @@ pub(crate) fn cmd_auth_configure(client_name: &str, json: bool) -> NexusResult<(
     let tokens = TokenManager::new(store, reqwest::Client::new());
     tokens
         .save_client_config(&cred_id, &cfg)
-        .map_err(|e| NexusError::InvalidConfig {
+        .map_err(|e| DriveQuiltError::InvalidConfig {
             reason: e.to_string(),
         })?;
 
@@ -274,10 +275,10 @@ pub(crate) fn cmd_auth_configure(client_name: &str, json: bool) -> NexusResult<(
 }
 
 /// Reports OS keyring availability and non-secret authentication status of all cloud accounts.
-pub(crate) fn cmd_auth_status(config_path: &Path, json: bool) -> NexusResult<()> {
+pub(crate) fn cmd_auth_status(config_path: &Path, json: bool) -> DriveQuiltResult<()> {
     let store: Arc<dyn CredentialStore> = Arc::new(OsKeyringStore::default());
     let vault_status = store.is_available();
-    let cfg = NexusConfig::load_from(config_path)?;
+    let cfg = DriveQuiltConfig::load_from(config_path)?;
     let tokens = TokenManager::new(Arc::clone(&store), reqwest::Client::new());
 
     let mut accounts = Vec::new();
@@ -342,14 +343,14 @@ pub(crate) fn cmd_add_gdrive(
     drive_id: Option<String>,
     client_name: &str,
     json: bool,
-) -> NexusResult<()> {
+) -> DriveQuiltResult<()> {
     let pid = ProviderId::new(id)?;
     let display_name = name.unwrap_or_else(|| pid.to_string());
     let account_id = AccountId::new();
     let credential_ref = CredentialId::for_provider_account(pid.as_str(), &account_id.to_string());
     let oauth_client_ref = CredentialId::for_oauth_client(client_name);
 
-    let mut cfg = NexusConfig::load_from(config_path)?;
+    let mut cfg = DriveQuiltConfig::load_from(config_path)?;
     let entry = GdriveAccountConfig {
         id: pid.clone(),
         name: display_name,
@@ -377,11 +378,11 @@ pub(crate) fn cmd_add_gdrive(
             );
         } else {
             write_stdout(
-                "Note: Restricted mode (drive.file) only accesses files created or opened by Alpha Nexus.",
+                "Note: Restricted mode (drive.file) only accesses files created or opened by DriveQuilt.",
             );
         }
         write_stdout(&format!(
-            "Next step: run `alpha-nexus provider login {pid}` to sign in via your browser."
+            "Next step: run `drivequilt provider login {pid}` to sign in via your browser."
         ));
         Ok(())
     }
@@ -392,20 +393,20 @@ pub(crate) fn cmd_add_webdav(
     config_path: &Path,
     params: &AddWebdavParams<'_>,
     json: bool,
-) -> NexusResult<()> {
+) -> DriveQuiltResult<()> {
     let pid = ProviderId::new(params.id)?;
     let display_name = params.name.clone().unwrap_or_else(|| pid.to_string());
     let store: Arc<dyn CredentialStore> = Arc::new(OsKeyringStore::default());
     store
         .is_available()
-        .map_err(|e| NexusError::ProviderUnavailable {
+        .map_err(|e| DriveQuiltError::ProviderUnavailable {
             provider: "keyring".to_owned(),
             reason: e.to_string(),
         })?;
 
     if params.endpoint.starts_with("http://") {
         if !params.allow_insecure_http {
-            return Err(NexusError::InvalidConfig {
+            return Err(DriveQuiltError::InvalidConfig {
                 reason: "plain http:// WebDAV endpoint rejected; use https:// or pass --allow-insecure-http explicitly".to_owned(),
             });
         }
@@ -419,7 +420,7 @@ pub(crate) fn cmd_add_webdav(
     } else {
         "WebDAV Password or Token: "
     };
-    let password = prompt_secret(prompt).map_err(|e| NexusError::InvalidConfig {
+    let password = prompt_secret(prompt).map_err(|e| DriveQuiltError::InvalidConfig {
         reason: e.to_string(),
     })?;
 
@@ -440,12 +441,12 @@ pub(crate) fn cmd_add_webdav(
     let credential_ref = CredentialId::for_webdav_password(pid.as_str(), &account_id.to_string());
     store
         .save(&credential_ref, &password)
-        .map_err(|e| NexusError::ProviderUnavailable {
+        .map_err(|e| DriveQuiltError::ProviderUnavailable {
             provider: "keyring".to_owned(),
             reason: e.to_string(),
         })?;
 
-    let mut cfg = NexusConfig::load_from(config_path)?;
+    let mut cfg = DriveQuiltConfig::load_from(config_path)?;
     let entry = WebdavAccountConfig {
         id: pid.clone(),
         name: display_name,
@@ -482,13 +483,13 @@ pub(crate) async fn cmd_provider_login(
     config_path: &Path,
     id: &str,
     json: bool,
-) -> NexusResult<()> {
+) -> DriveQuiltResult<()> {
     let pid = ProviderId::new(id)?;
-    let mut cfg = NexusConfig::load_from(config_path)?;
+    let mut cfg = DriveQuiltConfig::load_from(config_path)?;
     let entry = cfg
         .find_gdrive(&pid)
         .cloned()
-        .ok_or_else(|| NexusError::UnknownProvider {
+        .ok_or_else(|| DriveQuiltError::UnknownProvider {
             provider: format!("{pid} (not a configured Google Drive provider)"),
         })?;
 
@@ -497,29 +498,30 @@ pub(crate) async fn cmd_provider_login(
     let tokens = TokenManager::new(store, http.clone());
     let client_cfg = tokens
         .load_client_config(&entry.oauth_client_ref)
-        .map_err(|e| NexusError::InvalidConfig {
+        .map_err(|e| DriveQuiltError::InvalidConfig {
             reason: format!(
-                "OAuth client not configured; run `alpha-nexus auth configure` first ({e})"
+                "OAuth client not configured; run `drivequilt auth configure` first ({e})"
             ),
         })?;
 
     let pkce = PkceSession::generate();
-    let listener = LoopbackListener::bind()
-        .await
-        .map_err(|e| NexusError::ProviderUnavailable {
-            provider: pid.to_string(),
-            reason: e.to_string(),
-        })?;
+    let listener =
+        LoopbackListener::bind()
+            .await
+            .map_err(|e| DriveQuiltError::ProviderUnavailable {
+                provider: pid.to_string(),
+                reason: e.to_string(),
+            })?;
     let redirect_uri = listener.redirect_uri().to_owned();
     let auth_url =
         build_authorization_url(&client_cfg, &redirect_uri, &[entry.scope.as_uri()], &pkce)
-            .map_err(|e| NexusError::InvalidConfig {
+            .map_err(|e| DriveQuiltError::InvalidConfig {
                 reason: e.to_string(),
             })?;
 
-    write_stdout("Opening your default browser to authorize Alpha Nexus with Google...");
+    write_stdout("Opening your default browser to authorize DriveQuilt with Google...");
     write_stdout(&format!("Requested scope: {}", entry.scope.summary()));
-    open_system_browser(&auth_url).map_err(|e| NexusError::ProviderUnavailable {
+    open_system_browser(&auth_url).map_err(|e| DriveQuiltError::ProviderUnavailable {
         provider: pid.to_string(),
         reason: format!("{e}; open this URL manually: {auth_url}"),
     })?;
@@ -528,7 +530,7 @@ pub(crate) async fn cmd_provider_login(
     let code = listener
         .wait_for_code(&pkce, DEFAULT_CALLBACK_TIMEOUT, &cancel)
         .await
-        .map_err(|e| NexusError::ProviderUnavailable {
+        .map_err(|e| DriveQuiltError::ProviderUnavailable {
             provider: pid.to_string(),
             reason: e.to_string(),
         })?;
@@ -536,13 +538,13 @@ pub(crate) async fn cmd_provider_login(
     let token_set =
         exchange_authorization_code(&http, &client_cfg, &code, &redirect_uri, &pkce.verifier)
             .await
-            .map_err(|e| NexusError::ProviderUnavailable {
+            .map_err(|e| DriveQuiltError::ProviderUnavailable {
                 provider: pid.to_string(),
                 reason: e.to_string(),
             })?;
     tokens
         .save_tokens(&entry.credential_ref, &token_set)
-        .map_err(|e| NexusError::ProviderUnavailable {
+        .map_err(|e| DriveQuiltError::ProviderUnavailable {
             provider: pid.to_string(),
             reason: e.to_string(),
         })?;
@@ -601,9 +603,9 @@ pub(crate) async fn cmd_provider_logout(
     config_path: &Path,
     id: &str,
     json: bool,
-) -> NexusResult<()> {
+) -> DriveQuiltResult<()> {
     let pid = ProviderId::new(id)?;
-    let cfg = NexusConfig::load_from(config_path)?;
+    let cfg = DriveQuiltConfig::load_from(config_path)?;
     let store: Arc<dyn CredentialStore> = Arc::new(OsKeyringStore::default());
     let http = NetworkPolicy::default().build_http_client()?;
     let tokens = TokenManager::new(Arc::clone(&store), http);
@@ -612,19 +614,19 @@ pub(crate) async fn cmd_provider_logout(
         tokens
             .logout(&gd.credential_ref, Some(GOOGLE_REVOKE_ENDPOINT))
             .await
-            .map_err(|e| NexusError::ProviderUnavailable {
+            .map_err(|e| DriveQuiltError::ProviderUnavailable {
                 provider: pid.to_string(),
                 reason: e.to_string(),
             })?;
     } else if let Some(wd) = cfg.find_webdav(&pid) {
         store
             .delete(&wd.credential_ref)
-            .map_err(|e| NexusError::ProviderUnavailable {
+            .map_err(|e| DriveQuiltError::ProviderUnavailable {
                 provider: pid.to_string(),
                 reason: e.to_string(),
             })?;
     } else {
-        return Err(NexusError::UnknownProvider {
+        return Err(DriveQuiltError::UnknownProvider {
             provider: pid.to_string(),
         });
     }
@@ -644,9 +646,9 @@ pub(crate) async fn cmd_provider_quota(
     config_path: &Path,
     id: &str,
     json: bool,
-) -> NexusResult<()> {
+) -> DriveQuiltResult<()> {
     let pid = ProviderId::new(id)?;
-    let cfg = NexusConfig::load_from(config_path)?;
+    let cfg = DriveQuiltConfig::load_from(config_path)?;
     let store: Arc<dyn CredentialStore> = Arc::new(OsKeyringStore::default());
     let http = NetworkPolicy::default().build_http_client()?;
     let (registry, _) = load_registry(&cfg, &store, &http);
@@ -677,8 +679,8 @@ pub(crate) async fn cmd_provider_health(
     config_path: &Path,
     id: Option<&str>,
     json: bool,
-) -> NexusResult<()> {
-    let cfg = NexusConfig::load_from(config_path)?;
+) -> DriveQuiltResult<()> {
+    let cfg = DriveQuiltConfig::load_from(config_path)?;
     let store: Arc<dyn CredentialStore> = Arc::new(OsKeyringStore::default());
     let http = NetworkPolicy::default().build_http_client()?;
     let (registry, mut items) = load_registry(&cfg, &store, &http);
@@ -708,7 +710,7 @@ pub(crate) async fn cmd_provider_health(
     if active.is_empty()
         && let Some(filter) = id
     {
-        return Err(NexusError::UnknownProvider {
+        return Err(DriveQuiltError::UnknownProvider {
             provider: filter.to_owned(),
         });
     }
@@ -724,8 +726,8 @@ pub(crate) async fn cmd_provider_health(
 }
 
 /// Reports combined storage summary honestly, avoiding double-counting shared remote identities.
-pub(crate) async fn cmd_storage_summary(config_path: &Path, json: bool) -> NexusResult<()> {
-    let cfg = NexusConfig::load_from(config_path)?;
+pub(crate) async fn cmd_storage_summary(config_path: &Path, json: bool) -> DriveQuiltResult<()> {
+    let cfg = DriveQuiltConfig::load_from(config_path)?;
     let store: Arc<dyn CredentialStore> = Arc::new(OsKeyringStore::default());
     let http = NetworkPolicy::default().build_http_client()?;
     let (registry, unavailable) = load_registry(&cfg, &store, &http);

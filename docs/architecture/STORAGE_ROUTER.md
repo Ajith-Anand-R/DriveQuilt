@@ -1,6 +1,6 @@
 # Storage Router
 
-The Storage Router (`nexus_pool`, Phase 6) selects target accounts/providers for incoming writes according to the active operating mode and user-defined policies.
+The Storage Router (`drivequilt_pool`, Phase 6) selects target accounts/providers for incoming writes according to the active operating mode and user-defined policies.
 
 ## Routing Inputs
 

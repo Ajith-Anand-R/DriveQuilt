@@ -1,4 +1,4 @@
-# Alpha Nexus — Phase 0 Final Report
+# DriveQuilt — Phase 0 Final Report
 
 **Date:** 2026-12-30  
 **Phase Status:** **Complete (Pending Explicit Project Owner Approval to Start Phase 1)**  
@@ -8,16 +8,16 @@
 ---
 
 ## 1. Understanding of the Product
-Alpha Nexus is an open-source, local-first universal storage manager built in Rust. It connects multiple consumer cloud accounts (e.g., 4+ Google Drive accounts, OneDrive, Dropbox), personal servers (Alpha Cloud, NAS, Android personal servers), local/removable storage (folders, external HDDs, USB drives, SD cards), developer object stores (S3, R2, B2, Azure Blob, GCS), and network protocols (WebDAV, SFTP, SMB, HTTP-read, FTP with warning) through a single native desktop interface and CLI.
+DriveQuilt is an open-source, local-first universal storage manager built in Rust. It connects multiple consumer cloud accounts (e.g., 4+ Google Drive accounts, OneDrive, Dropbox), personal servers (Alpha Cloud, NAS, Android personal servers), local/removable storage (folders, external HDDs, USB drives, SD cards), developer object stores (S3, R2, B2, Azure Blob, GCS), and network protocols (WebDAV, SFTP, SMB, HTTP-read, FTP with warning) through a single native desktop interface and CLI.
 
-Alpha Nexus stays **architecturally independent from Alpha Cloud** — Alpha Cloud integrates as one optional provider adapter. All core pooling keeps ordinary files **intact** on a chosen provider (or replicated whole in Protection Mode) with zero mandatory hosted relay, subscription, or Electron/Node runtime.
+DriveQuilt stays **architecturally independent from Alpha Cloud** — Alpha Cloud integrates as one optional provider adapter. All core pooling keeps ordinary files **intact** on a chosen provider (or replicated whole in Protection Mode) with zero mandatory hosted relay, subscription, or Electron/Node runtime.
 
 ## 2. Environment Inspection Results
 Full audit: [engineering/ENVIRONMENT_AUDIT.md](engineering/ENVIRONMENT_AUDIT.md).
 
 - **Host OS & Hardware:** Windows 11 Home Insider Preview (`10.0.26340`, 64-bit), AMD Ryzen 7 7435HS (8C/16T), `15.8 GB` RAM, `97.2 GB` free on `C:`.
 - **Windows Native:** `git 2.56.0.windows.2`, `rustup 1.29.4`, `rustc 1.100.1`, `cargo 1.100.1`, `rustfmt 1.11.0-stable`, `clippy 0.1.100`, `rust-analyzer`, Visual Studio Community `2026` (`VC Tools 14.52.37025`), Windows SDK `10.0.28000.0`, `cmake 4.4.4`, `ninja 1.13.2`.
-  - Default `rustup` toolchain is `stable-x86_64-pc-windows-gnu`; `stable-x86_64-pc-windows-msvc` is also installed and used via `RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-msvc` for Alpha Nexus verification.
+  - Default `rustup` toolchain is `stable-x86_64-pc-windows-gnu`; `stable-x86_64-pc-windows-msvc` is also installed and used via `RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-msvc` for DriveQuilt verification.
 - **WSL Ubuntu 24.04.5 LTS:** Running on WSL2 kernel `6.18.58.1`. Has `gcc 13.3.0`, `clang 18.1.3`, `cmake 3.28.3`, `ninja 1.11.1`, `pkg-config 1.8.1`, `git 2.43.0`, `openssl 3.0.13`. Missing Rust toolchain and GUI/keyring/FUSE dev headers inside WSL.
 
 ## 3. Tools Already Installed
@@ -60,7 +60,7 @@ All versions queried live from `crates.io` API on `2026-12-30` (full matrix: [en
 - **`dioxus 0.7.10` (WebView mode):** Deferred; relies on system browser engine (conflicting with native-first architecture).
 - **`gpui 0.3.0`:** Deferred; younger standalone cross-platform widget ecosystem compared to Iced.
 - **`yup-oauth2 12.1.2`:** Deferred; Google-only and older release (`2026-01-07`) vs unified `oauth2 5.1.0`.
-- **`winfsp 0.13.3+winfsp-2.1`:** Excluded from default workspace due to `LGPL-3.0-only` license and WinFsp driver redistribution rules; isolated strictly to optional Phase 11 `nexus_mount`.
+- **`winfsp 0.13.3+winfsp-2.1`:** Excluded from default workspace due to `LGPL-3.0-only` license and WinFsp driver redistribution rules; isolated strictly to optional Phase 11 `drivequilt_mount`.
 - **Note on `deny.toml`:** All Phase 0–9 dependencies are compatible with `MIT OR Apache-2.0`.
 
 ## 9. Architecture Decisions
@@ -78,7 +78,7 @@ Ten ADRs authored under [decisions/README.md](decisions/README.md):
 
 ## 10. Repository Structure
 Local Git repository initialized on `main` (no remote, no push). Minimal scaffolded workspace:
-- `crates/nexus_core`, `crates/nexus_storage`, `crates/nexus_testkit`, `apps/cli` (`alpha-nexus`)
+- `crates/drivequilt_core`, `crates/drivequilt_storage`, `crates/drivequilt_testkit`, `apps/cli` (`drivequilt`)
 - Excluded isolated experiment: `experiments/compat_core`
 - Config & governance: `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `rustfmt.toml`, `clippy.toml`, `deny.toml`, `.editorconfig`, `.gitignore`, `AGENTS.md`, `README.md`, `LICENSE` (draft pending approval), `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, `CODE_OF_CONDUCT.md`
 - CI/Security/Release templates (actions pinned to verified 40-char commit SHAs): `.github/workflows/ci.yml`, `.github/workflows/security.yml`, `.github/workflows/release.yml`
@@ -143,7 +143,7 @@ All run on `stable-x86_64-pc-windows-msvc` (`rustc 1.100.1`):
 
 *Honesty note:* A passing minimal Phase 0 scaffold confirms toolchain, lint, security, and boundary health — **not** application correctness.
 
-*Minor benign warnings noted:* `cargo nextest` reports `opendal` unused in `nexus_storage` lib target (used only in its unit test during Phase 0; will move to active use in Phase 1). `cargo deny` reports expected `license-not-encountered` warnings for future-phase permissive allowlist entries and 2 upstream duplicate transitive crate warnings (`windows-link`, `windows-sys`).
+*Minor benign warnings noted:* `cargo nextest` reports `opendal` unused in `drivequilt_storage` lib target (used only in its unit test during Phase 0; will move to active use in Phase 1). `cargo deny` reports expected `license-not-encountered` warnings for future-phase permissive allowlist entries and 2 upstream duplicate transitive crate warnings (`windows-link`, `windows-sys`).
 
 ## 16. Unresolved Architectural Decisions
 1. **Google Drive OAuth Scope Strategy:** `drive.file` (sensitive, simpler verification) vs `drive` (restricted, full explorer, heavier review) vs BYO OAuth Client ID mode.
@@ -162,7 +162,7 @@ All run on `stable-x86_64-pc-windows-msvc` (`rustc 1.100.1`):
 ## 18. Rustyard Publication Requirements
 Verified live against `rustyardorg/rustyard/main/CONTRIBUTING.md` (full doc: [release/RUSTYARD_PUBLICATION.md](release/RUSTYARD_PUBLICATION.md)):
 - Public GitHub repository + OSI license + Rust ≥ 30% (top 1–2 language).
-- Data-only TOML manifest at `registry/apps/alpha-nexus.toml` (`name`, `repository`, `alternatives_to`, `category`, `gui`, `binaries`).
+- Data-only TOML manifest at `registry/apps/drivequilt.toml` (`name`, `repository`, `alternatives_to`, `category`, `gui`, `binaries`).
 - Automated checks: VirusTotal scan on release assets, automated Claude source review, package ownership check, `Cargo.lock` RustSec check (`Vulnerable dependencies` label for serious network-reachable advisories with fixes ≥ 3 months old).
 - **Verified Build** badge achieved via `actions/attest-build-provenance` (already wired into `.github/workflows/release.yml`).
 
@@ -175,8 +175,8 @@ See [PHASE_1_EXECUTION_PLAN.md](PHASE_1_EXECUTION_PLAN.md).
 ## 21. Changes Made to the Local Environment
 - Installed `rust-src` on `stable-x86_64-pc-windows-gnu` and `stable-x86_64-pc-windows-msvc`.
 - Installed `llvm-tools-preview` on `stable-x86_64-pc-windows-msvc`.
-- Created local Git repo and files strictly inside `c:\Users\ajith\Desktop\Alpha Nexus\`.
-- Stored temporary crates.io query JSON in `$env:TEMP\alpha_nexus_crates_meta.json` (harmless temp file).
+- Created local Git repo and files strictly inside `c:\Users\ajith\Desktop\DriveQuilt\`.
+- Stored temporary crates.io query JSON in `$env:TEMP\drivequilt_crates_meta.json` (harmless temp file).
 - Zero remotes added, zero commits pushed, zero cloud resources created, zero existing tools removed.
 
 ## 22. Remaining Risks
@@ -190,5 +190,5 @@ Tracked in [engineering/RISK_REGISTER.md](engineering/RISK_REGISTER.md). Highest
 Before starting **Phase 1**, please confirm:
 1. **Approve Phase 0 completion** and authorize beginning **Phase 1** (local/memory storage engine + CLI only).
 2. **Confirm License Selection:** Approve `MIT OR Apache-2.0` dual license (recommended) or specify an alternative before replacing the draft `LICENSE` notice.
-3. **Confirmed GitHub Repository:** `https://github.com/Ajith-Anand-R/Alpha-Nexus` (configured locally as `origin`; **not pushed**). Security contact email still needed prior to public release / Phase 10.
+3. **Confirmed GitHub Repository:** `https://github.com/Ajith-Anand-R/DriveQuilt` (configured locally as `origin`; **not pushed**). Security contact email still needed prior to public release / Phase 10.
 4. **Confirm Pre-Phase-2 Decisions:** Google Drive OAuth scope approach (`drive.file` vs `drive` vs BYO Client ID) and Alpha Cloud server protocol/API spec.

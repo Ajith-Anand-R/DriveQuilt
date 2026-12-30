@@ -2,7 +2,7 @@
 
 ## Scope Summary
 
-Alpha Nexus aggregates consumer cloud accounts, personal storage devices/servers, developer object stores, and standard network protocols under one capability-aware engine, desktop UI, and CLI.
+DriveQuilt aggregates consumer cloud accounts, personal storage devices/servers, developer object stores, and standard network protocols under one capability-aware engine, desktop UI, and CLI.
 
 ## Functional Requirements
 

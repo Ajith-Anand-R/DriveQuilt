@@ -1,4 +1,4 @@
-# AGENTS.md — Alpha Nexus Engineering Rules
+# AGENTS.md — DriveQuilt Engineering Rules
 
 This file governs **all** AI coding agents and automated contributors working in this repository. Follow these rules without exception.
 
@@ -27,8 +27,8 @@ This file governs **all** AI coding agents and automated contributors working in
 
 ## Architecture Quick Reference
 
-- **Target core rule:** `nexus_core` stays pure (no UI, no concrete provider SDKs, no SQLite, no OS keychain).
-- **Storage rule:** All storage access goes through capability-aware abstractions in `nexus_storage` backed by Apache OpenDAL (`0.60.0+`). Never assume all providers support identical operations.
+- **Target core rule:** `drivequilt_core` stays pure (no UI, no concrete provider SDKs, no SQLite, no OS keychain).
+- **Storage rule:** All storage access goes through capability-aware abstractions in `drivequilt_storage` backed by Apache OpenDAL (`0.60.0+`). Never assume all providers support identical operations.
 - **Security rule:** OS credential store (`keyring` / `keyring-core`) for tokens; loopback-only (`127.0.0.1` / `[::1]`) for any local HTTP/streaming API; zero plaintext token config files.
 - **Current status:** Phase 0 (Foundation). Do **not** begin Phase 1 product implementation without explicit owner approval.
 

@@ -1,6 +1,6 @@
 # Security Policy
 
-Alpha Nexus handles user credentials, OAuth tokens, encryption keys, and irreplaceable personal and business files. Security and data integrity are foundational priorities.
+DriveQuilt handles user credentials, OAuth tokens, encryption keys, and irreplaceable personal and business files. Security and data integrity are foundational priorities.
 
 ## Reporting a Vulnerability
 
@@ -28,4 +28,4 @@ Critical areas include:
 
 ## Supported Versions
 
-Alpha Nexus is currently in **Phase 0 (pre-release)**. No production binaries have been published.
+DriveQuilt is currently in **Phase 0 (pre-release)**. No production binaries have been published.

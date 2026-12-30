@@ -6,7 +6,7 @@ use assert_cmd::Command;
 use tempfile::TempDir;
 
 fn cli_cmd(cfg: &std::path::Path, db: &std::path::Path) -> Command {
-    let mut cmd = Command::cargo_bin("alpha-nexus").expect("compiled binary");
+    let mut cmd = Command::cargo_bin("drivequilt").expect("compiled binary");
     cmd.arg("--config").arg(cfg).arg("--db").arg(db);
     cmd
 }

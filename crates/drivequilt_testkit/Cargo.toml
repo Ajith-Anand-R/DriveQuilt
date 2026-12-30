@@ -1,0 +1,25 @@
+[package]
+name = "drivequilt_testkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Shared test fixtures, fault-injection wrappers, and reusable provider contract tests for DriveQuilt."
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+futures.workspace = true
+drivequilt_core.workspace = true
+drivequilt_storage.workspace = true
+tempfile.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

@@ -2,7 +2,7 @@
 
 ## Namespace Design
 
-Alpha Nexus presents a single logical hierarchy without hiding physical ownership:
+DriveQuilt presents a single logical hierarchy without hiding physical ownership:
 
 ```text
 /
@@ -20,7 +20,7 @@ Alpha Nexus presents a single logical hierarchy without hiding physical ownershi
 
 ## Path Validation & Security Invariants
 
-Every virtual path passes through a strict `VirtualPath` parser in `nexus_core`:
+Every virtual path passes through a strict `VirtualPath` parser in `drivequilt_core`:
 - UTF-8 valid, forward-slash (`/`) normalized internally.
 - Rejects NUL bytes (`\0`), control characters (`0x00..=0x1F`), and empty segments.
 - Rejects traversal segments (`.`, `..`) and Windows-style backslash smuggling (`\`).

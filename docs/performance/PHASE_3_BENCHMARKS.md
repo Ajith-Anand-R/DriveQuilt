@@ -12,7 +12,7 @@ All measurements were collected in **isolated fresh release processes** (`scale_
 | **100,000** | `3.593 s` | **`27,832 rows/s`** | `34.69 ms` | **`39.30 MiB`** | `~412 B` | `23.30 ms` | `126.61 ms` | **`56.42 MiB`** | **`51.07 MiB`** |
 | **1,000,000** | `45.700 s` | **`21,882 rows/s`** | `1.84 ms` | **`394.83 MiB`** | `~414 B` | **`12.56 ms`** | `1,346.33 ms` | `86.51 MiB` | **`76.97 MiB`** |
 
-*Note: `alpha-nexus.exe` release binary size remained `8,416,768` bytes (`8.03 MiB`). Ingest Peak RSS at 1M reflects the writer's `-65536` (`64 MiB`) SQLite page cache budget — lowering writer cache to `32 MiB` is an easy lever if desired. All WAL bytes truncated to `0` after clean checkpoint.*
+*Note: `drivequilt.exe` release binary size remained `8,416,768` bytes (`8.03 MiB`). Ingest Peak RSS at 1M reflects the writer's `-65536` (`64 MiB`) SQLite page cache budget — lowering writer cache to `32 MiB` is an easy lever if desired. All WAL bytes truncated to `0` after clean checkpoint.*
 
 ## 2. Search Latency Across Tiers (Post-Optimization: `RANK_CANDIDATE_WINDOW = 2_000`)
 
@@ -45,7 +45,7 @@ The initial benchmark caught a real bottleneck: full-corpus `ORDER BY bm25(entri
 
 ## 4. Reproducibility Commands
 ```powershell
-cargo build --release -p nexus_search --example scale_bench
+cargo build --release -p drivequilt_search --example scale_bench
 target\release\examples\scale_bench.exe ingest 1000000 C:\temp\meta_1m.db
 target\release\examples\scale_bench.exe query C:\temp\meta_1m.db
 ```

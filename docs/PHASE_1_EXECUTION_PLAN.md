@@ -3,7 +3,7 @@
 > **Status:** Planned — **DO NOT START until the project owner explicitly approves Phase 0 completion.**
 
 ## Objective
-Build the minimal, rock-solid core storage engine (`nexus_core` + `nexus_storage`), shared provider contract suite (`nexus_testkit`), and developer CLI (`alpha-nexus`) supporting `memory` and `local_fs` backends with strict safety guarantees and zero cloud/GUI dependencies.
+Build the minimal, rock-solid core storage engine (`drivequilt_core` + `drivequilt_storage`), shared provider contract suite (`drivequilt_testkit`), and developer CLI (`drivequilt`) supporting `memory` and `local_fs` backends with strict safety guarantees and zero cloud/GUI dependencies.
 
 ## Prerequisites / Entry Criteria
 - Project owner explicitly approves Phase 0 (`docs/PHASE_0_REPORT.md`).
@@ -11,17 +11,17 @@ Build the minimal, rock-solid core storage engine (`nexus_core` + `nexus_storage
 
 ## Ordered Implementation Steps
 
-### Step 1: Pure Domain Foundation (`crates/nexus_core`)
+### Step 1: Pure Domain Foundation (`crates/drivequilt_core`)
 1. Add `uuid` (`1.30.0`, `v4`, `v7`, `serde`) and `time` (`0.3.55`, `serde`) back to workspace dependencies as they become actively used.
 2. Implement strong newtypes: `AccountId`, `PoolId`, `VirtualPath`.
 3. Implement `VirtualPath` parser/validator rejecting:
    - Empty segments, `.`, `..`, `\`, NUL bytes, control chars (`0x00..=0x1F`)
    - Reserved Windows device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`9`, `LPT1`–`9`) on materialization
    - Trailing dots/spaces on Windows targets
-4. Implement `ProviderCapabilities`, `ProviderKind`, `ProviderEntry`, `EntryKind`, `Checksum`, `QuotaInfo` (with `is_shared: bool`), and typed `NexusError` variants (`thiserror`).
+4. Implement `ProviderCapabilities`, `ProviderKind`, `ProviderEntry`, `EntryKind`, `Checksum`, `QuotaInfo` (with `is_shared: bool`), and typed `DriveQuiltError` variants (`thiserror`).
 5. Write unit tests + `proptest` property tests covering hostile paths, Unicode, and checked byte arithmetic.
 
-### Step 2: Storage Abstraction & Contract Tests (`crates/nexus_storage`, `crates/nexus_testkit`)
+### Step 2: Storage Abstraction & Contract Tests (`crates/drivequilt_storage`, `crates/drivequilt_testkit`)
 1. Define the capability-aware `StorageProvider` trait wrapping `opendal::Operator` (`0.60.0`) using `async-trait`.
 2. Implement dynamic capability probing from `op.info().capability()` mapped to `ProviderCapabilities`.
 3. Implement `MemoryProvider` (`services-memory`) for fast deterministic tests.
@@ -29,18 +29,18 @@ Build the minimal, rock-solid core storage engine (`nexus_core` + `nexus_storage
    - Root containment checks and symlink-escape protection (refuse outside-root symlinks by default)
    - Safe atomic writes (sibling `.part` -> flush -> verify -> rename)
    - Honest OS volume free/total quota probing
-5. Build the reusable `nexus_testkit` provider contract suite (read, write, empty file, multi-chunk stream, range read, list, delete, missing-path `NotFound`, Unicode filenames, cancellation, unsupported error mapping).
+5. Build the reusable `drivequilt_testkit` provider contract suite (read, write, empty file, multi-chunk stream, range read, list, delete, missing-path `NotFound`, Unicode filenames, cancellation, unsupported error mapping).
 6. Run contract suite against both `MemoryProvider` and `LocalFsProvider` (including symlink-escape tests on temp dirs).
 
 ### Step 3: Minimal Developer CLI (`apps/cli`)
-1. Add `anyhow`, `serde_json`, `tokio`, and `nexus_core` back into `apps/cli`.
+1. Add `anyhow`, `serde_json`, `tokio`, and `drivequilt_core` back into `apps/cli`.
 2. Implement minimal local-only commands:
-   - `alpha-nexus ls <path> [--json]`
-   - `alpha-nexus stat <path> [--json]`
-   - `alpha-nexus cp <src> <dst> [--dry-run] [--overwrite]`
-   - `alpha-nexus mv <src> <dst> [--dry-run]` (verify dst before src delete!)
-   - `alpha-nexus rm <path> [--dry-run] --yes`
-   - `alpha-nexus health <path> [--json]`
+   - `drivequilt ls <path> [--json]`
+   - `drivequilt stat <path> [--json]`
+   - `drivequilt cp <src> <dst> [--dry-run] [--overwrite]`
+   - `drivequilt mv <src> <dst> [--dry-run]` (verify dst before src delete!)
+   - `drivequilt rm <path> [--dry-run] --yes`
+   - `drivequilt health <path> [--json]`
 3. Keep `stdout` strictly for command output / JSON; send `tracing` logs to `stderr`.
 4. Add CLI integration tests using `tempfile`.
 

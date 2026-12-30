@@ -1,6 +1,6 @@
 # Storage Pooling Modes
 
-Alpha Nexus offers **three explicit modes**, keeping every ordinary file intact on a single provider unless replication is requested.
+DriveQuilt offers **three explicit modes**, keeping every ordinary file intact on a single provider unless replication is requested.
 
 ## 1. Namespace Mode (Default / Manual)
 - Every connected account appears as an independent root under `/accounts/<label>/`.

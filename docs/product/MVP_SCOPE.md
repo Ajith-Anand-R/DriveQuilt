@@ -4,7 +4,7 @@
 
 A credible, trustworthy public v0.1 release focuses on depth and reliability over provider count:
 
-1. **Core Engine + CLI** (`alpha-nexus`): Local filesystem, removable drives, memory test backend, capability-based provider trait.
+1. **Core Engine + CLI** (`drivequilt`): Local filesystem, removable drives, memory test backend, capability-based provider trait.
 2. **Primary Remote Providers:** Google Drive (multi-account via official OAuth2 + PKCE) and Alpha Cloud (optional adapter).
 3. **Unified Namespace & Offline Index:** SQLite WAL + FTS5 metadata database with fast global search and offline browsing of indexed drives.
 4. **Reliable Cross-Provider Transfers:** Streaming bounded-memory pipeline, persistent SQLite queue, safe cancellation, retry with backoff, and non-destructive moves.

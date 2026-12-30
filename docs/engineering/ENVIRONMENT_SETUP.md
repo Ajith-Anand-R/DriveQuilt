@@ -5,7 +5,7 @@
 ### Primary (Windows 11 / 10 x86_64)
 1. **Rust Toolchain:** `stable-x86_64-pc-windows-msvc` (`1.95+`; audited at `1.100.1`).
    - Components: `rustfmt`, `clippy`, `rust-src`, `llvm-tools-preview`, `rust-analyzer`.
-   - Note: Even if `stable-x86_64-pc-windows-gnu` is set as global default, prefer `RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-msvc` for Alpha Nexus on Windows due to MSVC ABI alignment with Win32, Windows Credential Manager, wgpu/Iced, and future WinFsp.
+   - Note: Even if `stable-x86_64-pc-windows-gnu` is set as global default, prefer `RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-msvc` for DriveQuilt on Windows due to MSVC ABI alignment with Win32, Windows Credential Manager, wgpu/Iced, and future WinFsp.
 2. **Visual Studio Build Tools / Community** with C++ desktop workload and Windows 10/11 SDK (needed for `bundled-full` SQLite C compilation and Windows linker).
 3. **Git** (`2.40+`) configured with `core.autocrlf = false` and `core.eol = lf` (set locally in repo).
 

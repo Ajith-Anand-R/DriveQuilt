@@ -44,7 +44,7 @@ Estimated language split (application code): **Rust ~98%**, **SQL ~2%**, **JavaS
 | Loopback API (Phase 8) | `axum` + `tower` + `tower-http` | `0.8.9` + `0.5.3` + `0.7.1` | Clean Tokio-native HTTP range streaming |
 
 ## Native (Non-Rust) Dependency Transparency
-Alpha Nexus requires **no Electron, Node.js, or JavaScript frontend**, but transparently includes native C/OS components where justified:
+DriveQuilt requires **no Electron, Node.js, or JavaScript frontend**, but transparently includes native C/OS components where justified:
 - SQLite C amalgamation (compiled statically via `rusqlite` `bundled-full`, Public Domain).
 - OS graphics drivers & windowing APIs (`wgpu` -> DirectX 12 / Vulkan / Metal).
 - OS credential vaults (Windows Credential Manager, macOS Keychain, Linux Secret Service).
@@ -56,4 +56,4 @@ Alpha Nexus requires **no Electron, Node.js, or JavaScript frontend**, but trans
 - **`dioxus` (`0.7.10`):** Deferred; WebView mode introduces system browser engine dependency (conflicting with native-first goal).
 - **`egui` (`0.38.1`):** Strong fallback for dev tools, but immediate-mode layout is less ergonomic for complex consumer desktop styling and AccessKit data tables.
 - **`yup-oauth2` (`12.1.2`):** Deferred; Google-only and last updated `2026-01-07`. Using `oauth2` (`5.1.0`) gives one consistent PKCE flow across Google, OneDrive, and Dropbox.
-- **`winfsp` (`0.13.3+winfsp-2.1`):** Excluded from core due to `LGPL-3.0-only` crate license + GPLv3/FLOSS-exception driver installer. Isolated strictly to optional Phase 11 `nexus_mount`.
+- **`winfsp` (`0.13.3+winfsp-2.1`):** Excluded from core due to `LGPL-3.0-only` crate license + GPLv3/FLOSS-exception driver installer. Isolated strictly to optional Phase 11 `drivequilt_mount`.

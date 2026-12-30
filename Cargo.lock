@@ -838,6 +838,143 @@ dependencies = [
 ]
 
 [[package]]
+name = "drivequilt_auth"
+version = "0.1.0-alpha.3"
+dependencies = [
+ "base64",
+ "keyring",
+ "open",
+ "rand",
+ "reqwest",
+ "rpassword",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "thiserror",
+ "time",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "drivequilt_cli"
+version = "0.1.0-alpha.3"
+dependencies = [
+ "assert_cmd",
+ "clap",
+ "drivequilt_auth",
+ "drivequilt_core",
+ "drivequilt_metadata",
+ "drivequilt_search",
+ "drivequilt_storage",
+ "predicates",
+ "reqwest",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "drivequilt_core"
+version = "0.1.0-alpha.3"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "drivequilt_metadata"
+version = "0.1.0-alpha.3"
+dependencies = [
+ "blake3",
+ "bytes",
+ "drivequilt_core",
+ "drivequilt_storage",
+ "drivequilt_testkit",
+ "futures",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "time",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "drivequilt_search"
+version = "0.1.0-alpha.3"
+dependencies = [
+ "drivequilt_core",
+ "drivequilt_metadata",
+ "rusqlite",
+ "serde",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "drivequilt_storage"
+version = "0.1.0-alpha.3"
+dependencies = [
+ "async-trait",
+ "axum",
+ "blake3",
+ "bytes",
+ "criterion",
+ "drivequilt_auth",
+ "drivequilt_core",
+ "drivequilt_testkit",
+ "futures",
+ "opendal",
+ "rand",
+ "reqwest",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "drivequilt_testkit"
+version = "0.1.0-alpha.3"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "drivequilt_core",
+ "drivequilt_storage",
+ "futures",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1700,143 +1837,6 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "nexus_auth"
-version = "0.1.0-alpha.3"
-dependencies = [
- "base64",
- "keyring",
- "open",
- "rand",
- "reqwest",
- "rpassword",
- "secrecy",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "thiserror",
- "time",
- "tokio",
- "tokio-util",
- "tracing",
- "url",
- "zeroize",
-]
-
-[[package]]
-name = "nexus_cli"
-version = "0.1.0-alpha.3"
-dependencies = [
- "assert_cmd",
- "clap",
- "nexus_auth",
- "nexus_core",
- "nexus_metadata",
- "nexus_search",
- "nexus_storage",
- "predicates",
- "reqwest",
- "secrecy",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "nexus_core"
-version = "0.1.0-alpha.3"
-dependencies = [
- "proptest",
- "serde",
- "serde_json",
- "thiserror",
- "time",
- "uuid",
-]
-
-[[package]]
-name = "nexus_metadata"
-version = "0.1.0-alpha.3"
-dependencies = [
- "blake3",
- "bytes",
- "futures",
- "nexus_core",
- "nexus_storage",
- "nexus_testkit",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "time",
- "tokio",
- "tokio-util",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "nexus_search"
-version = "0.1.0-alpha.3"
-dependencies = [
- "nexus_core",
- "nexus_metadata",
- "rusqlite",
- "serde",
- "tempfile",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "nexus_storage"
-version = "0.1.0-alpha.3"
-dependencies = [
- "async-trait",
- "axum",
- "blake3",
- "bytes",
- "criterion",
- "futures",
- "nexus_auth",
- "nexus_core",
- "nexus_testkit",
- "opendal",
- "rand",
- "reqwest",
- "secrecy",
- "serde",
- "serde_json",
- "tempfile",
- "time",
- "tokio",
- "tokio-util",
- "toml",
- "tracing",
- "url",
- "uuid",
-]
-
-[[package]]
-name = "nexus_testkit"
-version = "0.1.0-alpha.3"
-dependencies = [
- "async-trait",
- "bytes",
- "futures",
- "nexus_core",
- "nexus_storage",
- "tempfile",
- "tokio",
- "tokio-util",
 ]
 
 [[package]]

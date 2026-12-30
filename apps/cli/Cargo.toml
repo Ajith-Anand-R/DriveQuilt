@@ -1,5 +1,5 @@
 [package]
-name = "nexus_cli"
+name = "drivequilt_cli"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,10 +7,10 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "Command-line interface for Alpha Nexus universal storage manager."
+description = "Command-line interface for DriveQuilt universal storage manager."
 
 [[bin]]
-name = "alpha-nexus"
+name = "drivequilt"
 path = "src/main.rs"
 
 [lints]
@@ -18,11 +18,11 @@ workspace = true
 
 [dependencies]
 clap.workspace = true
-nexus_auth.workspace = true
-nexus_core.workspace = true
-nexus_metadata.workspace = true
-nexus_search.workspace = true
-nexus_storage.workspace = true
+drivequilt_auth.workspace = true
+drivequilt_core.workspace = true
+drivequilt_metadata.workspace = true
+drivequilt_search.workspace = true
+drivequilt_storage.workspace = true
 reqwest.workspace = true
 secrecy.workspace = true
 serde.workspace = true

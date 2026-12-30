@@ -1,4 +1,4 @@
-//! Compiled-binary integration tests for the `alpha-nexus` CLI.
+//! Compiled-binary integration tests for the `drivequilt` CLI.
 
 // Integration test harness only; production crates enforce `clippy::expect_used`.
 #![allow(clippy::expect_used)]
@@ -8,7 +8,7 @@ use predicates::prelude::*;
 use tempfile::TempDir;
 
 fn cli_cmd(config_path: &std::path::Path) -> Command {
-    let mut cmd = Command::cargo_bin("alpha-nexus").expect("alpha-nexus binary built");
+    let mut cmd = Command::cargo_bin("drivequilt").expect("drivequilt binary built");
     cmd.arg("--config").arg(config_path);
     cmd
 }
@@ -59,7 +59,7 @@ fn end_to_end_cli_workflow_with_two_local_roots() {
     std::fs::create_dir_all(&root_backup).expect("create backup root");
 
     let local_upload = tmp.path().join("input.txt");
-    let payload = b"Alpha Nexus Phase 1 CLI end-to-end verified payload!";
+    let payload = b"DriveQuilt Phase 1 CLI end-to-end verified payload!";
     std::fs::write(&local_upload, payload).expect("write local input");
     let local_download = tmp.path().join("downloaded.txt");
 
@@ -67,7 +67,7 @@ fn end_to_end_cli_workflow_with_two_local_roots() {
         .arg("version")
         .assert()
         .success()
-        .stdout(predicate::str::contains("alpha-nexus"));
+        .stdout(predicate::str::contains("drivequilt"));
 
     cli_cmd(&cfg)
         .args(["doctor", "--json"])
@@ -120,7 +120,7 @@ fn end_to_end_cli_workflow_with_two_local_roots() {
         .args(["stat", "/documents/reports/note.txt", "--json"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("\"size_bytes\": 52"));
+        .stdout(predicate::str::contains("\"size_bytes\": 51"));
 
     cli_cmd(&cfg)
         .args([

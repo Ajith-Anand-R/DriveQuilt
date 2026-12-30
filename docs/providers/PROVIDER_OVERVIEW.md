@@ -1,6 +1,6 @@
 # Provider Overview
 
-Alpha Nexus organizes storage providers into four categories unified behind `nexus_storage` and Apache OpenDAL (`0.60.0`):
+DriveQuilt organizes storage providers into four categories unified behind `drivequilt_storage` and Apache OpenDAL (`0.60.0`):
 
 1. **Consumer Cloud Storage:** Google Drive (multi-account), Microsoft OneDrive, Dropbox, Box (future), MEGA (future), pCloud (future).
 2. **Personal Storage:** Alpha Cloud (optional first-party integration), local folders, external HDDs, USB drives, SD cards, NAS devices, Android personal servers (via WebDAV/SFTP/Alpha Cloud).

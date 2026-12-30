@@ -4,18 +4,18 @@
 
 ```mermaid
 flowchart BT
-    CORE["nexus_core (pure)"]
-    CFG["nexus_config"]
-    AUTH["nexus_auth"]
-    CRYPTO["nexus_crypto"]
-    STORE["nexus_storage"]
-    META["nexus_metadata"]
-    SEARCH["nexus_search"]
-    POOL["nexus_pool"]
-    XFER["nexus_transfer"]
-    SYNC["nexus_sync"]
-    STREAM["nexus_stream"]
-    MOUNT["nexus_mount (optional)"]
+    CORE["drivequilt_core (pure)"]
+    CFG["drivequilt_config"]
+    AUTH["drivequilt_auth"]
+    CRYPTO["drivequilt_crypto"]
+    STORE["drivequilt_storage"]
+    META["drivequilt_metadata"]
+    SEARCH["drivequilt_search"]
+    POOL["drivequilt_pool"]
+    XFER["drivequilt_transfer"]
+    SYNC["drivequilt_sync"]
+    STREAM["drivequilt_stream"]
+    MOUNT["drivequilt_mount (optional)"]
     CLI["apps/cli"]
     GUI["apps/desktop"]
 
@@ -59,8 +59,8 @@ flowchart BT
 
 ## Strict Rules
 
-1. **`nexus_core` has zero I/O crates:** No `tokio`, `reqwest`, `opendal`, `rusqlite`, `keyring`, or `iced`. Only data types (`serde`, `uuid`, `time`, `thiserror`).
-2. **Provider logic stays in `nexus_storage`:** Provider-specific quirks (e.g., Google Drive `fileId`, S3 eventual consistency, Dropbox case-insensitivity) must be normalized inside adapter modules.
-3. **Secrets stay in `nexus_auth`:** Other crates handle opaque `AccountId` references and short-lived scoped auth callbacks—never raw refresh tokens.
+1. **`drivequilt_core` has zero I/O crates:** No `tokio`, `reqwest`, `opendal`, `rusqlite`, `keyring`, or `iced`. Only data types (`serde`, `uuid`, `time`, `thiserror`).
+2. **Provider logic stays in `drivequilt_storage`:** Provider-specific quirks (e.g., Google Drive `fileId`, S3 eventual consistency, Dropbox case-insensitivity) must be normalized inside adapter modules.
+3. **Secrets stay in `drivequilt_auth`:** Other crates handle opaque `AccountId` references and short-lived scoped auth callbacks—never raw refresh tokens.
 4. **UI is thin:** `apps/desktop` holds view state and sends typed commands; it never builds SQL queries, constructs HTTP requests, or performs blocking disk I/O.
-5. **Optional native drivers isolated:** `nexus_mount` is never a default dependency of `cli` or `desktop`.
+5. **Optional native drivers isolated:** `drivequilt_mount` is never a default dependency of `cli` or `desktop`.

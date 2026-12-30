@@ -27,13 +27,13 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            bin: alpha-nexus.exe
+            bin: drivequilt.exe
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            bin: alpha-nexus
+            bin: drivequilt
           - os: macos-latest
             target: aarch64-apple-darwin
-            bin: alpha-nexus
+            bin: drivequilt
     steps:
       - name: Checkout tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,7 +49,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }} -p nexus_cli
+        run: cargo build --release --locked --target ${{ matrix.target }} -p drivequilt_cli
 
       - name: Generate SHA-256 checksum
         shell: bash

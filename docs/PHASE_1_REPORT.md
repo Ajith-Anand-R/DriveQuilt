@@ -1,4 +1,4 @@
-# Alpha Nexus — Phase 1 Final Report
+# DriveQuilt — Phase 1 Final Report
 
 **Date:** 2026-12-30  
 **Phase Status:** **Complete (Pending Explicit Project Owner Approval to Start Phase 2)**  
@@ -7,36 +7,36 @@
 ---
 
 ## 1. Phase Completion Summary
-Alpha Nexus now has a real, production-structured Rust storage engine and usable CLI (`alpha-nexus` `0.1.0-alpha.1`) capable of managing multiple independent local filesystem and in-memory storage providers through a unified virtual namespace, with bounded-memory streaming transfers, BLAKE3 integrity verification, symlink-escape protection, atomic write staging, and safe conflict/confirmation policies.
+DriveQuilt now has a real, production-structured Rust storage engine and usable CLI (`drivequilt` `0.1.0-alpha.1`) capable of managing multiple independent local filesystem and in-memory storage providers through a unified virtual namespace, with bounded-memory streaming transfers, BLAKE3 integrity verification, symlink-escape protection, atomic write staging, and safe conflict/confirmation policies.
 
 ## 2. Foundation Finalization
 - Created verbatim official [LICENSE-MIT](../LICENSE-MIT) and [LICENSE-APACHE](../LICENSE-APACHE) files and updated [LICENSE](../LICENSE), [Cargo.toml](../Cargo.toml), [README.md](../README.md), [ADR_0009_LICENSE_SELECTION.md](decisions/ADR_0009_LICENSE_SELECTION.md), and [LICENSE_COMPLIANCE.md](release/LICENSE_COMPLIANCE.md) to reflect the approved **`MIT OR Apache-2.0`** dual license.
-- Scanned workspace for secrets (zero matches) and created clean local foundation commit `c9c2a69` (`chore: establish Alpha Nexus engineering foundation`).
+- Scanned workspace for secrets (zero matches) and created clean local foundation commit `c9c2a69` (`chore: establish DriveQuilt engineering foundation`).
 
 ## 3. Implemented Features
 
-### `crates/nexus_core` (Pure Domain — Zero I/O / SDKs / Runtime)
+### `crates/drivequilt_core` (Pure Domain — Zero I/O / SDKs / Runtime)
 - `ids.rs`: `ProviderId` (validated slug), `AccountId` (`UUIDv7`), `FileId`, `DirId`, `ProviderKind`
 - `path.rs`: `VirtualPath`, `ProviderPath`, Unicode support, normalization, traversal/backslash/NUL/control-char rejection, `is_windows_unsafe_segment`
 - `metadata.rs`: `EntryKind`, `ChecksumAlgorithm`, `Checksum`, `EntryMetadata`, `ProviderCapabilities`, `QuotaInfo`, `ProviderHealth`, `ProviderDescriptor`
-- `error.rs`: Structured `NexusError` taxonomy, retryability flag, stable CLI exit codes, `Redacted` debug wrapper
+- `error.rs`: Structured `DriveQuiltError` taxonomy, retryability flag, stable CLI exit codes, `Redacted` debug wrapper
 - `transfer.rs`: `StorageMode`, `OverwritePolicy`, `TransferOptions` (clamped 4 KiB–16 MiB buffer), `TransferProgress`, `TransferSummary`
 
-### `crates/nexus_storage` (Apache `OpenDAL 0.60.0` Facade)
+### `crates/drivequilt_storage` (Apache `OpenDAL 0.60.0` Facade)
 - `provider.rs`: Capability-based async `StorageProvider` and `StorageWriter` traits
 - `opendal_adapter.rs`: Capability, metadata, error, streaming reader (`into_stream` preserving `opendal::ErrorKind`), byte-range read, and writer adapters
-- `local.rs`: `LocalFsProvider` with canonical root containment, symlink-escape blocking (including broken symlinks), Windows reserved-name validation, atomic sibling staging (`.alpha-nexus-stage`), and honest capability/quota reporting
+- `local.rs`: `LocalFsProvider` with canonical root containment, symlink-escape blocking (including broken symlinks), Windows reserved-name validation, atomic sibling staging (`.drivequilt-stage`), and honest capability/quota reporting
 - `memory.rs`: `MemoryProvider` with prefix-based virtual directory semantics matching object-store behavior (`S3`/`R2`/`B2`)
 - `registry.rs`: Thread-safe `StorageRegistry` (`RwLock<BTreeMap<...>>`, zero locks held across `.await`), duplicate rejection, virtual path resolution
-- `transfer.rs`: `TransferEndpoint`, `copy_between_providers`, `upload_local_file`, `download_to_local_file`, `hash_provider_file`, `hash_local_file` — bounded memory, progress callback, `CancellationToken`, BLAKE3 post-transfer verification, atomic `.nexus-part-*` download staging, writer abort cleanup, zero-byte file safety
-- `config.rs`: Secret-free TOML `NexusConfig` (`schema_version = 1`), cross-platform OS config path resolver (`ALPHA_NEXUS_CONFIG` override), atomic save via temp file + rename
+- `transfer.rs`: `TransferEndpoint`, `copy_between_providers`, `upload_local_file`, `download_to_local_file`, `hash_provider_file`, `hash_local_file` — bounded memory, progress callback, `CancellationToken`, BLAKE3 post-transfer verification, atomic `.drivequilt-part-*` download staging, writer abort cleanup, zero-byte file safety
+- `config.rs`: Secret-free TOML `DriveQuiltConfig` (`schema_version = 1`), cross-platform OS config path resolver (`DRIVEQUILT_CONFIG` override), atomic save via temp file + rename
 
-### `crates/nexus_testkit`
+### `crates/drivequilt_testkit`
 - Reusable `run_provider_contract_suite` & `run_cross_provider_contract_suite` validating both `LocalFsProvider` and `MemoryProvider`
 - `FaultInjectingProvider` wrapper verifying cleanup on read/write failures and cancellation
 - Symlink-escape test (automatically skips symlink creation if OS user lacks privilege)
 
-### `apps/cli` (`alpha-nexus`)
+### `apps/cli` (`drivequilt`)
 - Real commands: `--help`, `version`, `provider add-local`, `provider list`, `provider remove`, `provider info`, `ls`, `stat`, `mkdir`, `upload`, `download`, `copy`, `rename`, `delete` (requires `--yes`), `doctor`
 - Global flags: `--config <PATH>`, `--json`
 - Logs and transfer progress strictly on `stderr`; results and JSON strictly on `stdout`
@@ -53,15 +53,15 @@ Alpha Nexus now has a real, production-structured Rust storage engine and usable
 | --- | --- |
 | `cargo fmt --all -- --check` | PASS (exit `0`) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | PASS (exit `0`, pedantic enabled) |
-| `cargo test --workspace` | PASS (exit `0`: `nexus_core` 8/8, `nexus_testkit` 5/5, `cli_integration` 1/1 = **14 passed, 0 failed**) |
+| `cargo test --workspace` | PASS (exit `0`: `drivequilt_core` 8/8, `drivequilt_testkit` 5/5, `cli_integration` 1/1 = **14 passed, 0 failed**) |
 | `cargo nextest run --workspace` | PASS (exit `0`: **14 passed, 0 skipped** in `0.454s`) |
 | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | PASS (exit `0`) |
 | `cargo deny check` | PASS (exit `0`: `advisories ok, bans ok, licenses ok, sources ok`) |
 | `cargo audit` | PASS (exit `0`: 1,712 advisories, 229 crates scanned, 0 vulnerabilities) |
-| `cargo build --release --workspace` | PASS (exit `0`: `target/release/alpha-nexus.exe` = **`2.57 MB`**) |
-| `cargo bench -p nexus_storage --bench storage_bench` | PASS (exit `0`) |
+| `cargo build --release --workspace` | PASS (exit `0`: `target/release/drivequilt.exe` = **`2.57 MB`**) |
+| `cargo bench -p drivequilt_storage --bench storage_bench` | PASS (exit `0`) |
 
-## 6. Live 10-Step End-to-End CLI Demo (`target/release/alpha-nexus.exe`)
+## 6. Live 10-Step End-to-End CLI Demo (`target/release/drivequilt.exe`)
 Executed in isolated temp directory (cleaned up afterward):
 1. Registered `docs` and `backup` local roots (`\\?\...`).
 2. Listed both providers (`Online`).
@@ -72,7 +72,7 @@ Executed in isolated temp directory (cleaned up afterward):
 7. Downloaded `/backup/hello.txt` -> `Content match: True`.
 8. Renamed `/backup/hello.txt` -> `/backup/hello-renamed.txt`.
 9. Deleted files and empty directory cleanly with `--yes`.
-10. Ran `alpha-nexus doctor` -> `2 total (2 healthy, 0 unhealthy)`.
+10. Ran `drivequilt doctor` -> `2 total (2 healthy, 0 unhealthy)`.
 
 ## 7. Performance Snapshot
 Full measurements: [performance/PHASE_1_BENCHMARKS.md](performance/PHASE_1_BENCHMARKS.md).

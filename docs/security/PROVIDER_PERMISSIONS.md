@@ -10,7 +10,7 @@ Always request the **minimum OAuth scopes and IAM permissions** needed for the f
 | `https://www.googleapis.com/auth/drive` | **Restricted** | Full read/write access to ALL Drive files | Rigorous verification + annual third-party security assessment (CASA/RAMP) if server-backed/broadly distributed |
 | `https://www.googleapis.com/auth/drive.readonly` | **Restricted** | Read-only access to ALL Drive files | Same restricted-scope requirements |
 
-*Note:* For a full universal file explorer over existing Google Drive folders, `drive.file` alone cannot browse pre-existing arbitrary files unless explicitly picked. Alpha Nexus must document this tradeoff clearly and decide between (a) pursuing verified `drive` scope, (b) `drive.file` default + optional user-supplied BYO OAuth Client ID, or (c) both (recommended to evaluate before Phase 2!).
+*Note:* For a full universal file explorer over existing Google Drive folders, `drive.file` alone cannot browse pre-existing arbitrary files unless explicitly picked. DriveQuilt must document this tradeoff clearly and decide between (a) pursuing verified `drive` scope, (b) `drive.file` default + optional user-supplied BYO OAuth Client ID, or (c) both (recommended to evaluate before Phase 2!).
 
 ## Other Providers
 - **OneDrive:** `Files.ReadWrite`, `User.Read`, `offline_access` (avoid broader tenant/mail scopes).

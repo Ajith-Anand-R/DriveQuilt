@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to Alpha Nexus will be documented in this file.
+All notable changes to DriveQuilt will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project intends to adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) starting at `0.1.0`.
 
@@ -8,9 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Phase 3 — Unified Namespace, SQLite WAL & FTS5 Metadata Search (2026-12-30)
 
-- Added `nexus_metadata` crate: `rusqlite 0.44.0` (`bundled-full` + `cache`, `default-features = false`), dedicated single-writer WAL actor + concurrent read-only readers, versioned forward-only migrations (`0001_initial.sql`), strict partial unique indexes for nullable Google Drive `native_id`, atomic FTS5 trigger sync, `PRAGMA quick_check(1)` corruption quarantine/recovery, and Spacedrive-inspired tiered indexer (`Shallow`, `Content` fast partial/full `blake3` fingerprint, `Deep` reserved) with `index_runs` checkpointing.
-- Added `nexus_search` crate: structured query parser (`ext:`, `account:`, `kind:`, `size:`, `offline:`, `trashed:`, quoted phrases, safe FTS5 escaping) and paginated flat-memory search engine with bounded BM25 ranking (`RANK_CANDIDATE_WINDOW = 2_000`).
-- Extended `alpha-nexus` CLI with `--db`, `index`, `search`, and `stats`.
+- Added `drivequilt_metadata` crate: `rusqlite 0.44.0` (`bundled-full` + `cache`, `default-features = false`), dedicated single-writer WAL actor + concurrent read-only readers, versioned forward-only migrations (`0001_initial.sql`), strict partial unique indexes for nullable Google Drive `native_id`, atomic FTS5 trigger sync, `PRAGMA quick_check(1)` corruption quarantine/recovery, and Spacedrive-inspired tiered indexer (`Shallow`, `Content` fast partial/full `blake3` fingerprint, `Deep` reserved) with `index_runs` checkpointing.
+- Added `drivequilt_search` crate: structured query parser (`ext:`, `account:`, `kind:`, `size:`, `offline:`, `trashed:`, quoted phrases, safe FTS5 escaping) and paginated flat-memory search engine with bounded BM25 ranking (`RANK_CANDIDATE_WINDOW = 2_000`).
+- Extended `drivequilt` CLI with `--db`, `index`, `search`, and `stats`.
 - Benchmarked at **10,000 / 100,000 / 1,000,000** records in isolated release processes: 1M ingested at `21,882 rows/s` (`394.83 MiB` DB, `12.56 ms` fast open, `76.97 MiB` query Peak RSS); bounded BM25 tuning cut broad 100k-hit p95 latency **12×–24×** (`225–285 ms` → **`10.7–23.1 ms`**, selective **`0.31 ms`**).
 - Verified `38/38` tests (`cargo nextest`), `clippy -D warnings`, `doc -D warnings`, `cargo deny check`, `cargo audit` (`0` vulnerabilities / 388 crates).
 - Investigated Git object-format mismatch (`origin` = `sha256` empty repo vs local `sha1`), created verified backup bundle, and verified lossless dry-run `fast-export`/`fast-import` (15/15 commits, `fsck --strict` exit `0`) without modifying the active repo.
@@ -18,10 +18,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Phase 2 — Real Cloud Storage Integration (2026-12-30)
 
-- Added `nexus_auth` crate: typed `CredentialId`, `GoogleDriveScope` (`drive.file` default / `drive` opt-in), `OAuthClientConfig`, redacted `AuthTokenSet`, `AuthState`, `CredentialStore` (`OsKeyringStore` via `keyring 4.2.0` + `InMemoryCredentialStore`), PKCE `S256` + CSPRNG `state` + loopback listener (`127.0.0.1:0`), single-flight `TokenManager`, and `rpassword` secret prompting.
-- Extended `nexus_core` with `QuotaStatus` (`Available | Unlimited | Unknown`) and `QuotaInfo.{status, retrieved_at}`.
-- Extended `nexus_storage` with `network.rs` retry/backoff/`Retry-After`/rate-limit policy, `GoogleDriveProvider` (Drive REST API v3 with multi-account support, `about.get` shared quota, pagination, duplicate ambiguity refusal, `VirtualDocument` handling, soft-delete trash, range read, multipart upload, single `401` refresh retry, `429` backoff), `WebDavProvider` (OpenDAL `0.60.0` `services-webdav` + explicit `opendal::install_default()` rustls transport, HTTPS-mandatory default, Alpha Cloud v7.0 `/dav/` support), and secret-free TOML config `schema_version = 2` (reads `v1`).
-- Extended `alpha-nexus` CLI with `auth configure`, `auth status`, `provider add-gdrive`, `provider add-webdav`, `provider login`, `provider reconnect`, `provider logout`, `provider quota`, `provider health`, and `storage summary`.
+- Added `drivequilt_auth` crate: typed `CredentialId`, `GoogleDriveScope` (`drive.file` default / `drive` opt-in), `OAuthClientConfig`, redacted `AuthTokenSet`, `AuthState`, `CredentialStore` (`OsKeyringStore` via `keyring 4.2.0` + `InMemoryCredentialStore`), PKCE `S256` + CSPRNG `state` + loopback listener (`127.0.0.1:0`), single-flight `TokenManager`, and `rpassword` secret prompting.
+- Extended `drivequilt_core` with `QuotaStatus` (`Available | Unlimited | Unknown`) and `QuotaInfo.{status, retrieved_at}`.
+- Extended `drivequilt_storage` with `network.rs` retry/backoff/`Retry-After`/rate-limit policy, `GoogleDriveProvider` (Drive REST API v3 with multi-account support, `about.get` shared quota, pagination, duplicate ambiguity refusal, `VirtualDocument` handling, soft-delete trash, range read, multipart upload, single `401` refresh retry, `429` backoff), `WebDavProvider` (OpenDAL `0.60.0` `services-webdav` + explicit `opendal::install_default()` rustls transport, HTTPS-mandatory default, Alpha Cloud v7.0 `/dav/` support), and secret-free TOML config `schema_version = 2` (reads `v1`).
+- Extended `drivequilt` CLI with `auth configure`, `auth status`, `provider add-gdrive`, `provider add-webdav`, `provider login`, `provider reconnect`, `provider logout`, `provider quota`, `provider health`, and `storage summary`.
 - Added Phase 1 regression suite (`regression.rs`), `axum` mock-network integration suite (`cloud_mock_tests.rs`), and Criterion mock-cloud benchmark suite (`cloud_bench.rs`).
 - Verified `30/30` tests (`cargo test` & `cargo nextest`), `clippy -D warnings`, `doc -D warnings`, `cargo deny check` (added `CDLA-Permissive-2.0` for `webpki-root-certs`), `cargo audit` (`0` vulnerabilities; `3` Linux-only transitive `zbus` unmaintained warnings), and `0` secret-scan hits.
 - Added `docs/PHASE_2_REPORT.md`, `docs/PHASE_3_EXECUTION_PLAN.md`, `docs/providers/GOOGLE_DRIVE_SETUP.md`, `docs/providers/WEBDAV_SETUP.md`, `docs/security/OAUTH_VERIFICATION_PLAN.md`, and `docs/performance/PHASE_2_BENCHMARKS.md`.
@@ -30,10 +30,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Phase 1 — Core Storage Engine & CLI (2026-12-30)
 
 - Finalized approved dual **`MIT OR Apache-2.0`** license (`LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`).
-- Implemented `nexus_core`: strongly typed IDs (`ProviderId`, `AccountId`, `FileId`, `DirId`), validated `VirtualPath` and `ProviderPath` with Windows reserved-name and traversal protection, metadata/capability/quota/health types, structured `NexusError` taxonomy, and transfer options.
-- Implemented `nexus_storage`: capability-based `StorageProvider` / `StorageWriter` traits, Apache `OpenDAL 0.60.0` adapters (`LocalFsProvider` with atomic staging + symlink-escape guard, `MemoryProvider` with prefix-based virtual dirs), thread-safe `StorageRegistry`, bounded-memory streaming transfer engine with BLAKE3 verification and cancellation, and secret-free TOML config store.
-- Implemented `nexus_testkit`: reusable single-provider and cross-provider contract suites plus `FaultInjectingProvider`.
-- Implemented `alpha-nexus` CLI (`version`, `provider add-local/list/remove/info`, `ls`, `stat`, `mkdir`, `upload`, `download`, `copy`, `rename`, `delete --yes`, `doctor`) with `--json`, `--config`, exit codes, and `stderr` progress reporting.
+- Implemented `drivequilt_core`: strongly typed IDs (`ProviderId`, `AccountId`, `FileId`, `DirId`), validated `VirtualPath` and `ProviderPath` with Windows reserved-name and traversal protection, metadata/capability/quota/health types, structured `DriveQuiltError` taxonomy, and transfer options.
+- Implemented `drivequilt_storage`: capability-based `StorageProvider` / `StorageWriter` traits, Apache `OpenDAL 0.60.0` adapters (`LocalFsProvider` with atomic staging + symlink-escape guard, `MemoryProvider` with prefix-based virtual dirs), thread-safe `StorageRegistry`, bounded-memory streaming transfer engine with BLAKE3 verification and cancellation, and secret-free TOML config store.
+- Implemented `drivequilt_testkit`: reusable single-provider and cross-provider contract suites plus `FaultInjectingProvider`.
+- Implemented `drivequilt` CLI (`version`, `provider add-local/list/remove/info`, `ls`, `stat`, `mkdir`, `upload`, `download`, `copy`, `rename`, `delete --yes`, `doctor`) with `--json`, `--config`, exit codes, and `stderr` progress reporting.
 - Added compiled-binary CLI integration tests, property tests (`proptest`), and Criterion benchmark suite (`storage_bench`).
 - Added `docs/PHASE_1_REPORT.md`, `docs/PHASE_2_EXECUTION_PLAN.md`, `docs/engineering/CLI_REFERENCE.md`, and `docs/performance/PHASE_1_BENCHMARKS.md`.
 
@@ -43,7 +43,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Audited Windows and WSL Ubuntu 24.04 development environments and Cargo utilities.
 - Verified live `crates.io` metadata, licenses, MSRVs, and upstream compatibility for candidate dependencies.
 - Verified upstream Rustyard `CONTRIBUTING.md` manifest schema and Verified Build requirements (`actions/attest-build-provenance`).
-- Scaffolded minimal Cargo workspace (`nexus_core`, `nexus_storage`, `nexus_testkit`, `apps/cli`) with Rust 2024 edition and MSRV `1.95`.
+- Scaffolded minimal Cargo workspace (`drivequilt_core`, `drivequilt_storage`, `drivequilt_testkit`, `apps/cli`) with Rust 2024 edition and MSRV `1.95`.
 - Configured `rustfmt.toml`, `clippy.toml`, `deny.toml`, `rust-toolchain.toml`, `.editorconfig`, `.gitignore`, and GitHub Actions workflow definitions (CI, Security, Release template).
 - Authored complete product, architecture, engineering, security, provider, performance, design, testing, release, and ADR documentation under `docs/`.
 - Created `AGENTS.md`, `docs/PHASE_0_REPORT.md`, and `docs/PHASE_1_EXECUTION_PLAN.md`.

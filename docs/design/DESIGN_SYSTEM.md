@@ -1,6 +1,6 @@
 # Design System (Planned — Phase 5)
 
-Alpha Nexus aims for a calm, fast, high-trust native desktop aesthetic inspired by mature file managers and developer utilities—clean hierarchy, zero clutter, unmistakable data-status indicators.
+DriveQuilt aims for a calm, fast, high-trust native desktop aesthetic inspired by mature file managers and developer utilities—clean hierarchy, zero clutter, unmistakable data-status indicators.
 
 ## Visual Principles
 - **Clarity Over Decoration:** File names, sizes, physical provider badges, and offline/sync status take priority over decorative gradients.

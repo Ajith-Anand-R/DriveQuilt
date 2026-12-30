@@ -1,12 +1,12 @@
 # Google OAuth Verification Plan (Public Release — Phase 10)
 
-Alpha Nexus currently supports **Bring Your Own Client ID** mode for development and personal testing. Publishing a built-in official Alpha Nexus Google OAuth identity to general users requires completing Google's OAuth verification process.
+DriveQuilt currently supports **Bring Your Own Client ID** mode for development and personal testing. Publishing a built-in official DriveQuilt Google OAuth identity to general users requires completing Google's OAuth verification process.
 
 ## Scope Classification Comparison
 
 | Scope | Google Tier | User Access | Verification Requirements |
 | --- | --- | --- | --- |
-| `https://www.googleapis.com/auth/drive.file` | **Sensitive** (NOT restricted) | Files/folders created or explicitly selected with Alpha Nexus | Basic brand + sensitive-scope verification, hosted Privacy Policy & Terms, authorized domain, demo video, justification. **No mandatory CASA third-party audit.** |
+| `https://www.googleapis.com/auth/drive.file` | **Sensitive** (NOT restricted) | Files/folders created or explicitly selected with DriveQuilt | Basic brand + sensitive-scope verification, hosted Privacy Policy & Terms, authorized domain, demo video, justification. **No mandatory CASA third-party audit.** |
 | `https://www.googleapis.com/auth/drive` | **Restricted** | Full read/write access to all Drive files | Full restricted-scope review, Limited Use compliance declaration, demo video, plus potential annual third-party security assessment (**CASA/RAMP**) depending on architecture/data handling. |
 
 ## Recommended Rollout Strategy
@@ -21,5 +21,5 @@ Alpha Nexus currently supports **Bring Your Own Client ID** mode for development
 - [ ] Privacy Policy URL live (explicitly discloses local-only storage, zero Alpha Innovations servers, Limited Use compliance, and token revocation instructions).
 - [ ] Terms of Service URL live.
 - [ ] Unlisted YouTube demo video showing real desktop browser OAuth consent screen, `drive.file` usage, and multi-account management.
-- [ ] Exact written scope justification explaining why Alpha Nexus requests no Gmail/Contacts/Photos scopes.
-- [ ] Clear confirmation that Alpha Nexus never stores user tokens or files on any central server.
+- [ ] Exact written scope justification explaining why DriveQuilt requests no Gmail/Contacts/Photos scopes.
+- [ ] Clear confirmation that DriveQuilt never stores user tokens or files on any central server.

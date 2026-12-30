@@ -1,8 +1,8 @@
 # Competitor Analysis
 
-Comparisons reflect publicly documented capabilities verified during Phase 0 research (December 2026). All products have genuine strengths; Alpha Nexus aims for a focused combination rather than claiming universal superiority.
+Comparisons reflect publicly documented capabilities verified during Phase 0 research (December 2026). All products have genuine strengths; DriveQuilt aims for a focused combination rather than claiming universal superiority.
 
-| Product | Type & License | Primary Strength | Key Limitations / Gaps | Alpha Nexus Opportunity |
+| Product | Type & License | Primary Strength | Key Limitations / Gaps | DriveQuilt Opportunity |
 | --- | --- | --- | --- | --- |
 | **Rclone (+ union)** | CLI / Open source (MIT) | Industry gold standard; 50+ backends, union pooling, crypt, rock-solid reliability | Steep CLI learning curve; no first-party polished desktop explorer | Accessible native desktop GUI + global offline index + guided pool policies |
 | **Cyberduck** | Desktop / Open source (GPLv2+) | Mature SFTP/FTP/cloud browser, Cryptomator support | Single-pane browsing; lacks intelligent pooling, global cross-account index, unified analytics | Cross-account search, pooling modes, durable queue, duplicate finder |
@@ -13,7 +13,7 @@ Comparisons reflect publicly documented capabilities verified during Phase 0 res
 
 ## Defensible Competitive Position
 
-Alpha Nexus competes at the intersection of:
+DriveQuilt competes at the intersection of:
 1. **Simplicity:** Consumer-friendly native GUI alongside a developer CLI.
 2. **Privacy:** Local-first execution with no mandatory server or OAuth broker.
 3. **Performance:** Lightweight Rust engine with instant offline SQLite FTS5 indexing.

@@ -34,7 +34,7 @@ secrets/
 *.part
 *.tmp
 *.partial
-.nexus_cache/
+.drivequilt_cache/
 .cache/
 /tmp/
 

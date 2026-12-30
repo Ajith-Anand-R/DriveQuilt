@@ -1,6 +1,6 @@
 # Provider Interface
 
-Alpha Nexus exposes a capability-based `StorageProvider` abstraction in `nexus_storage`, wrapping Apache OpenDAL (`0.60.0`) with Alpha Nexus domain semantics.
+DriveQuilt exposes a capability-based `StorageProvider` abstraction in `drivequilt_storage`, wrapping Apache OpenDAL (`0.60.0`) with DriveQuilt domain semantics.
 
 ## Capability Descriptor
 

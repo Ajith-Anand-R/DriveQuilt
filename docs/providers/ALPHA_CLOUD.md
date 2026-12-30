@@ -11,7 +11,7 @@ Read-only inspection of the local Alpha Cloud v7.0 source tree (`rust-server/src
   - *Cloudflare Tunnel note:* Free Cloudflare Tunnel plans enforce a **100 MB** single HTTP request body limit even though Alpha Cloud removes its internal Axum limit.
 
 ## Integration Decision
-- Alpha Nexus connects directly to Alpha Cloud via `nexus_storage::WebDavProvider` (Apache OpenDAL `0.60.0` `services-webdav`) with `is_alpha_cloud = true` and `disable_depth_infinity = true`.
+- DriveQuilt connects directly to Alpha Cloud via `drivequilt_storage::WebDavProvider` (Apache OpenDAL `0.60.0` `services-webdav`) with `is_alpha_cloud = true` and `disable_depth_infinity = true`.
 - **Zero modifications** were made to Alpha Cloud.
 - **Zero production uploads or destructive tests** were executed against the user's personal server.
 - Automated verification runs exclusively against an in-process mock WebDAV server mirroring Alpha Cloud's Basic Auth + `OPTIONS` + `PROPFIND` + `PUT`/`GET`/`DELETE` contract.

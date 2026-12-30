@@ -1,10 +1,10 @@
 # Code of Conduct
 
-Alpha Nexus adopts the principles of the [Contributor Covenant](https://www.contributor-covenant.org/version/2/1/code_of_conduct/) (version 2.1).
+DriveQuilt adopts the principles of the [Contributor Covenant](https://www.contributor-covenant.org/version/2/1/code_of_conduct/) (version 2.1).
 
 ## Our Pledge
 
-We are committed to providing a welcoming, respectful, and harassment-free experience for everyone contributing to or using Alpha Nexus, regardless of background, experience level, identity, or platform preference.
+We are committed to providing a welcoming, respectful, and harassment-free experience for everyone contributing to or using DriveQuilt, regardless of background, experience level, identity, or platform preference.
 
 ## Expected Behavior
 

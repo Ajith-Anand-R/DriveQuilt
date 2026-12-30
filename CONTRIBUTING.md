@@ -1,8 +1,8 @@
-# Contributing to Alpha Nexus
+# Contributing to DriveQuilt
 
-Thank you for your interest in contributing to Alpha Nexus.
+Thank you for your interest in contributing to DriveQuilt.
 
-> **Current Phase:** Alpha Nexus is in **Phase 0 (Foundation)**. Do not submit production feature pull requests until Phase 1 is explicitly approved.
+> **Current Phase:** DriveQuilt is in **Phase 0 (Foundation)**. Do not submit production feature pull requests until Phase 1 is explicitly approved.
 
 ## Prerequisites
 
@@ -28,7 +28,7 @@ cargo deny check
 ## Coding & Architecture Rules
 
 1. Read [AGENTS.md](AGENTS.md) and the relevant document under `docs/` before changing code.
-2. Keep `nexus_core` free of concrete storage SDKs, UI code, databases, and OS credential stores.
+2. Keep `drivequilt_core` free of concrete storage SDKs, UI code, databases, and OS credential stores.
 3. Never commit secrets, OAuth client secrets, tokens, `.env` files, or private databases.
 4. Keep `unsafe_code = "forbid"` intact unless an ADR explicitly approves a narrowly scoped exception.
 5. Update relevant documentation and ADRs when architectural behavior changes.

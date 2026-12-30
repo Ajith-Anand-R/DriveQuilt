@@ -7,7 +7,7 @@
 - **Unsafe:** `unsafe_code = "forbid"` workspace-wide.
 
 ## Naming & Style
-- Crate names: `nexus_<domain>` (`nexus_core`, `nexus_storage`), binaries: `alpha-nexus`.
+- Crate names: `drivequilt_<domain>` (`drivequilt_core`, `drivequilt_storage`), binaries: `drivequilt`.
 - Async functions express cancellation safety and ownership clearly in doc comments.
 - Prefer explicit domain newtypes (`AccountId`, `VirtualPath`, `PoolId`) over bare `String` or `Uuid`.
 - Keep functions focused (`too-many-lines-threshold = 120`, `cognitive-complexity-threshold = 25` in `clippy.toml`).

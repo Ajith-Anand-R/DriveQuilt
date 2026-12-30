@@ -10,14 +10,14 @@ flowchart TD
     MOUNT["Virtual Drive Mount (WinFsp/FUSE — Phase 11, optional)"]
 
     CORE["Application Services & Storage Router"]
-    POOL["Pool Policy Engine (nexus_pool)"]
-    XFER["Transfer Engine & Scheduler (nexus_transfer)"]
+    POOL["Pool Policy Engine (drivequilt_pool)"]
+    XFER["Transfer Engine & Scheduler (drivequilt_transfer)"]
     SEARCH["Search Engine (SQLite FTS5 / Tantivy opt.)"]
-    SYNC["Sync & Backup Engine (nexus_sync)"]
-    CRYPTO["Client-Side Crypto (nexus_crypto)"]
-    META["Metadata DB (SQLite WAL — nexus_metadata)"]
-    AUTH["OAuth2 + OS Keyring (nexus_auth)"]
-    STORE["Capability-Based Storage Facade (nexus_storage)"]
+    SYNC["Sync & Backup Engine (drivequilt_sync)"]
+    CRYPTO["Client-Side Crypto (drivequilt_crypto)"]
+    META["Metadata DB (SQLite WAL — drivequilt_metadata)"]
+    AUTH["OAuth2 + OS Keyring (drivequilt_auth)"]
+    STORE["Capability-Based Storage Facade (drivequilt_storage)"]
     ODAL["Apache OpenDAL 0.60"]
 
     UI --> CORE
@@ -46,7 +46,7 @@ flowchart TD
 
 ## Architectural Principles
 
-1. **Strict Layering:** UI (`apps/desktop`) and CLI (`apps/cli`) never call provider SDKs or SQLite directly; they invoke async application services backed by domain types in `nexus_core`.
+1. **Strict Layering:** UI (`apps/desktop`) and CLI (`apps/cli`) never call provider SDKs or SQLite directly; they invoke async application services backed by domain types in `drivequilt_core`.
 2. **Non-Blocking UI:** All filesystem, network, hashing, and database operations execute on dedicated Tokio/blocking worker pools. UI threads only render view state and dispatch messages.
 3. **Single Source of Truth for Local State:** SQLite (WAL mode) owns metadata catalog, transfer journal, sync state, and pool placement manifests. Loss of the local DB never renders ordinary unencrypted remote files inaccessible.
 4. **Capability-Aware Abstraction:** Every provider reports exact capabilities (`read`, `write`, `range_read`, `multipart`, `server_side_copy`, `quota`, etc.). Missing capabilities trigger explicit fallbacks or clear `UnsupportedCapability` errors.

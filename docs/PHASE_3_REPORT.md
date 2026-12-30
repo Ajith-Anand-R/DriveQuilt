@@ -1,6 +1,6 @@
 # Phase 3 Report — Unified Namespace, SQLite WAL & FTS5 Metadata Search
 
-**Project:** Alpha Nexus (`One App. All Your Storage.`)
+**Project:** DriveQuilt (`One App. All Your Storage.`)
 **Version:** `0.1.0-alpha.3`
 **Date:** 2026-12-30
 **Status:** **Complete & benchmarked at 10k / 100k / 1M records** — awaiting owner approval for Phase 4 and GitHub push resolution.
@@ -8,7 +8,7 @@
 ---
 
 ## 1. Delivered Crates & Features
-- **New crate `crates/nexus_metadata/`** (`rusqlite 0.44.0`, `default-features = false, features = ["bundled-full", "cache"]`, zero external DB server):
+- **New crate `crates/drivequilt_metadata/`** (`rusqlite 0.44.0`, `default-features = false, features = ["bundled-full", "cache"]`, zero external DB server):
   - **WAL architecture:** Dedicated single-writer OS thread (`sync_channel(64)`) so Tokio workers never block on SQLite disk I/O + concurrent `SQLITE_OPEN_READ_ONLY` reader connections.
   - **Forward-only versioned migrations (`0001_initial.sql`):** `schema_migrations`, `accounts`, `entries`, `pool_entries` (prep for Phase 6), `index_runs`, `transfer_jobs` (reserved for Phase 4), and external-content FTS5 table `entries_fts` (`tokenize='unicode61 remove_diacritics 2'`) synced atomically via `AFTER INSERT/UPDATE/DELETE` triggers.
   - **Partial unique indexes:** Enforces strict uniqueness handling SQLite's distinct-NULL behavior (`(account_id, native_id) WHERE native_id IS NOT NULL` for Google Drive duplicate filenames + `(account_id, logical_path) WHERE native_id IS NULL` for local/path providers).
@@ -19,23 +19,23 @@
     - `IndexMode::Deep` honestly returns `MetadataError::Unsupported` (reserved for Phase 8 thumbnails/EXIF).
     - Durable `index_runs` checkpointing of progress and pending directory queue; cancellation **never prunes** unvisited rows.
   - **Offline browsing:** `list_accounts()` and `list_children_offline()` serve indexed records even when drives are disconnected or cloud accounts are offline.
-- **New crate `crates/nexus_search/`:**
+- **New crate `crates/drivequilt_search/`:**
   - Safe structured query parser (`ParsedQuery`): free-text terms, exact `"phrases"`, `ext:`, `account:`, `kind:`, `size:` (`>`, `>=`, `<`, `<=`, `=`, binary KiB/MiB/GiB/TiB & decimal KB/MB/GB/TB), `offline:`, `trashed:`. Escapes FTS5 punctuation cleanly so malformed user queries never crash.
   - Paginated flat-memory `SearchEngine` (`LIMIT <= 100`, `has_more` via `LIMIT + 1`).
   - **Bounded BM25 ranking optimization (`RANK_CANDIDATE_WINDOW = 2_000`)** delivering **12×–24× faster** 1M-row broad queries with zero extra dependencies.
 - **Extended `apps/cli/`:**
-  - Global `--db <PATH>` option (defaults to `ALPHA_NEXUS_DB` or OS data dir `metadata.db`).
-  - `alpha-nexus index [virtual_path] [--mode shallow|content] [--batch-size N] [--no-prune]`
-  - `alpha-nexus search <query> [--limit N] [--offset N]` (uses fast open without 1.3s `quick_check`, auto-recovers on corruption)
-  - `alpha-nexus stats` (schema version, account/offline counts, entry counts, duplicate-size candidate groups, DB/WAL/SHM disk usage).
+  - Global `--db <PATH>` option (defaults to `DRIVEQUILT_DB` or OS data dir `metadata.db`).
+  - `drivequilt index [virtual_path] [--mode shallow|content] [--batch-size N] [--no-prune]`
+  - `drivequilt search <query> [--limit N] [--offset N]` (uses fast open without 1.3s `quick_check`, auto-recovers on corruption)
+  - `drivequilt stats` (schema version, account/offline counts, entry counts, duplicate-size candidate groups, DB/WAL/SHM disk usage).
 
 ## 2. Git Object Format Investigation & Verified Backup
 - **Root cause confirmed via `GIT_TRACE_PACKET=1 git ls-remote origin`:**
-  - Local repository (`c:\Users\ajith\Desktop\Alpha Nexus`): **`sha1`** (`HEAD` = `22ec2466e0b02c5d106c5d9f598911b08c1bb98f` before Phase 3 commits).
-  - Remote `origin` (`https://github.com/Ajith-Anand-R/Alpha-Nexus.git`): **`object-format=sha256`** with **`unborn HEAD`** (0 commits — completely empty).
+  - Local repository (`c:\Users\ajith\Desktop\DriveQuilt`): **`sha1`** (`HEAD` = `22ec2466e0b02c5d106c5d9f598911b08c1bb98f` before Phase 3 commits).
+  - Remote `origin` (`https://github.com/Ajith-Anand-R/DriveQuilt.git`): **`object-format=sha256`** with **`unborn HEAD`** (0 commits — completely empty).
   - Duplicate typo remote `remote.orgin` also exists in `.git/config` pointing to the same URL (untouched pending approval).
 - **Verified full backup bundle created BEFORE any migration attempt:**
-  - `C:\Users\ajith\Desktop\Alpha Nexus-backups\alpha-nexus-sha1-20261230-211019.bundle` (`312,491` bytes).
+  - `C:\Users\ajith\Desktop\DriveQuilt-backups\drivequilt-sha1-20261230-211019.bundle` (`312,491` bytes).
   - `git bundle verify`: `is okay`, `records a complete history`, contains `refs/heads/main` and `HEAD`, `sha1`.
 - **Dry-run lossless migration verified in an isolated temp directory (active repo untouched!):**
   - `git fast-export --all` → `git init --bare --object-format=sha256` → `git fast-import`
@@ -63,7 +63,7 @@ Full tables and before/after tuning analysis: [PHASE_3_BENCHMARKS.md](performanc
 - `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps`: **exit `0`**
 - `cargo deny check`: **exit `0`** (all `rusqlite` deps MIT/permissive compatible)
 - `cargo audit`: **exit `0`** (**0 vulnerabilities** across `388` crates; same 3 Linux-only transitive `zbus` unmaintained warnings from `keyring 4.2.0`)
-- `cargo build --release --workspace --examples`: **exit `0`** (`alpha-nexus.exe` = `8,416,768` bytes / `8.03 MiB`)
+- `cargo build --release --workspace --examples`: **exit `0`** (`drivequilt.exe` = `8,416,768` bytes / `8.03 MiB`)
 - **Zero `unsafe` Rust** (`unsafe_code = "forbid"`).
 
 ## 5. Known Limitations & Remaining Work

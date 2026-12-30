@@ -1,6 +1,6 @@
 # Provider Contract Tests
 
-Every storage provider adapter must pass the shared `nexus_testkit` conformance suite before being marked ready:
+Every storage provider adapter must pass the shared `drivequilt_testkit` conformance suite before being marked ready:
 
 1. Create, read, overwrite (with explicit flag), and delete a small file.
 2. Empty file (`0` bytes) round-trip.

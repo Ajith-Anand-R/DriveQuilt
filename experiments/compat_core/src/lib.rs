@@ -25,7 +25,7 @@ fn blake3_and_xchacha20poly1305_link() {
     use chacha20poly1305::aead::{Aead, KeyInit};
     use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 
-    let digest = blake3::hash(b"alpha-nexus-phase0");
+    let digest = blake3::hash(b"drivequilt-phase0");
     assert_eq!(digest.as_bytes().len(), 32);
 
     let key = *digest.as_bytes();

@@ -4,7 +4,7 @@ All metrics below are **evaluation criteria** for future releases, not achieved 
 
 ## Engineering Quality Metrics
 - **CI Reliability:** ≥ 99% green builds on `main` across Windows, Linux, and macOS.
-- **Test Coverage:** Core domain (`nexus_core`), routing (`nexus_pool`), transfer journal (`nexus_transfer`), and crypto (`nexus_crypto`) target ≥ 80% branch/line coverage via `cargo-llvm-cov`.
+- **Test Coverage:** Core domain (`drivequilt_core`), routing (`drivequilt_pool`), transfer journal (`drivequilt_transfer`), and crypto (`drivequilt_crypto`) target ≥ 80% branch/line coverage via `cargo-llvm-cov`.
 - **Security Posture:** Zero unresolved high/critical RustSec advisories older than 30 days; zero `unsafe` blocks outside approved ADRs.
 - **Contract Compliance:** 100% of enabled storage adapters pass the shared provider contract suite.
 

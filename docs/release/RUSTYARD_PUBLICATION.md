@@ -10,14 +10,14 @@ Verified directly against upstream `https://github.com/rustyardorg/rustyard/blob
 - **Unambiguous release assets:** At most one matching release file per platform/arch (use `asset_pattern` if needed).
 - **Installable artifact:** Must provide at least one release asset or verified package manager entry.
 
-## Draft Manifest (`registry/apps/alpha-nexus.toml` — DO NOT SUBMIT UNTIL PHASE 10)
+## Draft Manifest (`registry/apps/drivequilt.toml` — DO NOT SUBMIT UNTIL PHASE 10)
 
 ```toml
-name = "Alpha Nexus"
-repository = "https://github.com/Ajith-Anand-R/Alpha-Nexus"
+name = "DriveQuilt"
+repository = "https://github.com/Ajith-Anand-R/DriveQuilt"
 category = "files" # verify valid category slug in Rustyard before PR
 gui = true
-binaries = ["alpha-nexus"]
+binaries = ["drivequilt"]
 alternatives_to = [
   { name = "rclone", relation = "partial",
     notes = "Placeholder: update honestly at Phase 10 with exact missing backends/features.",
@@ -35,7 +35,7 @@ alternatives_to = [
 
 ## Local Pre-Submission Verification Command
 ```bash
-GITHUB_TOKEN=... cargo run -p rustyard-core --bin rustyard-registry -- check registry alpha-nexus
+GITHUB_TOKEN=... cargo run -p rustyard-core --bin rustyard-registry -- check registry drivequilt
 ```
 
 ## Unresolved Prerequisites

@@ -1,4 +1,4 @@
-# Alpha Nexus — Product Vision
+# DriveQuilt — Product Vision
 
 ## Mission
 
@@ -6,12 +6,12 @@
 
 People scatter files across free consumer clouds (multiple Google accounts, OneDrive, Dropbox), external drives, USB sticks, home NAS boxes, personal servers (such as Alpha Cloud), and developer object stores (S3, R2, B2). Every vendor ships a separate client, siloed search, and conflicting quotas.
 
-Alpha Nexus unifies all of them into a single, fast, private, open-source native application written in Rust—with **no mandatory subscription** and **no mandatory centralized server**.
+DriveQuilt unifies all of them into a single, fast, private, open-source native application written in Rust—with **no mandatory subscription** and **no mandatory centralized server**.
 
 ## Strategic Separation from Alpha Cloud
 
 - **Alpha Cloud** is a personal storage server product solving self-hosted storage.
-- **Alpha Nexus** is an independent universal storage manager for everyone.
+- **DriveQuilt** is an independent universal storage manager for everyone.
 - **Relationship:** Alpha Cloud integrates as one optional provider adapter alongside Google Drive, OneDrive, Dropbox, S3, WebDAV, SFTP, and local disks. Neither product depends exclusively on the other.
 
 ## Product Pillars

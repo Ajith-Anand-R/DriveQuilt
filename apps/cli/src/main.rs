@@ -1,4 +1,4 @@
-//! Alpha Nexus CLI (`alpha-nexus`) — Phase 2 storage & cloud manager interface.
+//! `DriveQuilt` CLI (`drivequilt`) — Phase 2 storage & cloud manager interface.
 //!
 //! Structured logs and progress are written exclusively to `stderr`.
 //! Command results and `--json` payloads are written cleanly to `stdout`.
@@ -18,33 +18,33 @@ use cloud_cmds::{
     cmd_provider_logout, cmd_provider_quota, cmd_storage_summary, load_registry, write_json,
     write_stdout,
 };
-use nexus_auth::{CredentialStore, GoogleDriveScope, OsKeyringStore};
-use nexus_core::{
-    DEFAULT_BUFFER_SIZE, EntryKind, NexusError, NexusResult, OverwritePolicy, ProviderId,
+use drivequilt_auth::{CredentialStore, GoogleDriveScope, OsKeyringStore};
+use drivequilt_core::{
+    DEFAULT_BUFFER_SIZE, DriveQuiltError, DriveQuiltResult, EntryKind, OverwritePolicy, ProviderId,
     ProviderPath, TransferOptions, VirtualPath,
 };
-use nexus_storage::{
-    LocalFsProvider, LocalProviderConfig, NetworkPolicy, NexusConfig, ProgressCallback,
+use drivequilt_storage::{
+    DriveQuiltConfig, LocalFsProvider, LocalProviderConfig, NetworkPolicy, ProgressCallback,
     StorageProvider, TransferEndpoint, copy_between_providers, default_config_path,
     download_to_local_file, upload_local_file,
 };
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
-/// Alpha Nexus — One App. All Your Storage.
+/// `DriveQuilt` — One App. All Your Storage.
 #[derive(Debug, Parser)]
 #[command(
-    name = "alpha-nexus",
+    name = "drivequilt",
     version,
     about = "One App. All Your Storage. (Phase 2 cloud & local storage CLI)",
-    after_help = "Examples:\n  alpha-nexus auth configure\n  alpha-nexus provider add-gdrive personal\n  alpha-nexus provider login personal\n  alpha-nexus provider add-webdav alpha-cloud https://cloud.example/dav --username you --alpha-cloud\n  alpha-nexus storage summary\n  alpha-nexus copy /personal/report.pdf /alpha-cloud/report.pdf"
+    after_help = "Examples:\n  drivequilt auth configure\n  drivequilt provider add-gdrive personal\n  drivequilt provider login personal\n  drivequilt provider add-webdav alpha-cloud https://cloud.example/dav --username you --alpha-cloud\n  drivequilt storage summary\n  drivequilt copy /personal/report.pdf /alpha-cloud/report.pdf"
 )]
 struct Cli {
-    /// Override configuration file path (defaults to OS config directory or `ALPHA_NEXUS_CONFIG`).
+    /// Override configuration file path (defaults to OS config directory or `DRIVEQUILT_CONFIG`).
     #[arg(long, global = true)]
     config: Option<PathBuf>,
 
-    /// Override metadata SQLite database path (defaults to OS data dir or `ALPHA_NEXUS_DB`).
+    /// Override metadata SQLite database path (defaults to OS data dir or `DRIVEQUILT_DB`).
     #[arg(long, global = true)]
     db: Option<PathBuf>,
 
@@ -87,7 +87,7 @@ enum Commands {
         #[arg(long, value_enum, default_value_t = IndexModeArg::Shallow)]
         mode: IndexModeArg,
         /// Number of entries committed per `SQLite` transaction.
-        #[arg(long, default_value_t = nexus_metadata::DEFAULT_BATCH_SIZE)]
+        #[arg(long, default_value_t = drivequilt_metadata::DEFAULT_BATCH_SIZE)]
         batch_size: usize,
         /// Keep previously indexed entries even if missing from this scan.
         #[arg(long)]
@@ -195,7 +195,7 @@ enum IndexModeArg {
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum DriveScopeArg {
-    /// Restricted access (`drive.file`): files created/opened by Alpha Nexus only (default).
+    /// Restricted access (`drive.file`): files created/opened by `DriveQuilt` only (default).
     DriveFile,
     /// Full access (`drive`): full read/write access to all Drive files.
     Drive,
@@ -321,7 +321,7 @@ fn make_progress_cb(enabled: bool) -> Option<ProgressCallback> {
     if !enabled {
         return None;
     }
-    Some(Arc::new(|p: nexus_core::TransferProgress| {
+    Some(Arc::new(|p: drivequilt_core::TransferProgress| {
         let mut err = std::io::stderr().lock();
         if let Some(total) = p.total_bytes
             && total > 0
@@ -351,19 +351,19 @@ fn overwrite_from_flags(overwrite: bool, skip: bool) -> OverwritePolicy {
 
 fn load_ctx(
     config_path: &std::path::Path,
-) -> NexusResult<(
-    NexusConfig,
-    nexus_storage::StorageRegistry,
+) -> DriveQuiltResult<(
+    DriveQuiltConfig,
+    drivequilt_storage::StorageRegistry,
     Vec<ProviderListItem>,
 )> {
-    let cfg = NexusConfig::load_from(config_path)?;
+    let cfg = DriveQuiltConfig::load_from(config_path)?;
     let store: Arc<dyn CredentialStore> = Arc::new(OsKeyringStore::default());
     let http = NetworkPolicy::default().build_http_client()?;
     let (registry, unavail) = load_registry(&cfg, &store, &http);
     Ok((cfg, registry, unavail))
 }
 
-async fn run_command(cli: Cli) -> NexusResult<()> {
+async fn run_command(cli: Cli) -> DriveQuiltResult<()> {
     let config_path = match cli.config {
         Some(p) => p,
         None => default_config_path()?,
@@ -388,8 +388,8 @@ async fn run_command(cli: Cli) -> NexusResult<()> {
             no_prune,
         } => {
             let mapped = match mode {
-                IndexModeArg::Shallow => nexus_metadata::IndexMode::Shallow,
-                IndexModeArg::Content => nexus_metadata::IndexMode::Content,
+                IndexModeArg::Shallow => drivequilt_metadata::IndexMode::Shallow,
+                IndexModeArg::Content => drivequilt_metadata::IndexMode::Content,
             };
             metadata_cmds::cmd_index(
                 &config_path,
@@ -457,9 +457,9 @@ async fn run_command(cli: Cli) -> NexusResult<()> {
     }
 }
 
-fn cmd_version(json: bool) -> NexusResult<()> {
+fn cmd_version(json: bool) -> DriveQuiltResult<()> {
     let info = VersionOutput {
-        name: "alpha-nexus",
+        name: "drivequilt",
         version: env!("CARGO_PKG_VERSION"),
         edition: "2024",
         target: "phase-2-cloud-storage",
@@ -481,7 +481,7 @@ async fn cmd_provider(
     config_path: &std::path::Path,
     command: ProviderCommands,
     json: bool,
-) -> NexusResult<()> {
+) -> DriveQuiltResult<()> {
     match command {
         ProviderCommands::AddLocal { id, path, name } => {
             let pid = ProviderId::new(&id)?;
@@ -489,7 +489,7 @@ async fn cmd_provider(
             let provider = LocalFsProvider::new(pid.clone(), &display_name, &path)?;
             let canonical = provider.canonical_root().to_path_buf();
 
-            let mut cfg = NexusConfig::load_from(config_path)?;
+            let mut cfg = DriveQuiltConfig::load_from(config_path)?;
             cfg.add_local(LocalProviderConfig {
                 id: pid.clone(),
                 name: display_name.clone(),
@@ -554,7 +554,7 @@ async fn cmd_provider(
         ProviderCommands::List => cmd_provider_list(config_path, json).await,
         ProviderCommands::Remove { id } => {
             let pid = ProviderId::new(&id)?;
-            let mut cfg = NexusConfig::load_from(config_path)?;
+            let mut cfg = DriveQuiltConfig::load_from(config_path)?;
             let removed_cred = cfg.remove_any(&pid)?;
             cfg.save_to(config_path)?;
             if let Some(cred_id) = removed_cred {
@@ -574,7 +574,7 @@ async fn cmd_provider(
     }
 }
 
-async fn cmd_provider_list(config_path: &std::path::Path, json: bool) -> NexusResult<()> {
+async fn cmd_provider_list(config_path: &std::path::Path, json: bool) -> DriveQuiltResult<()> {
     let (_cfg, registry, mut unavailable) = load_ctx(config_path)?;
     let mut items = Vec::new();
     for desc in registry.descriptors()? {
@@ -594,7 +594,7 @@ async fn cmd_provider_list(config_path: &std::path::Path, json: bool) -> NexusRe
         write_json(&items)
     } else if items.is_empty() {
         write_stdout(
-            "No providers configured. Add one with: alpha-nexus provider add-local <id> <path>",
+            "No providers configured. Add one with: drivequilt provider add-local <id> <path>",
         );
         Ok(())
     } else {
@@ -608,7 +608,11 @@ async fn cmd_provider_list(config_path: &std::path::Path, json: bool) -> NexusRe
     }
 }
 
-async fn cmd_provider_info(config_path: &std::path::Path, id: &str, json: bool) -> NexusResult<()> {
+async fn cmd_provider_info(
+    config_path: &std::path::Path,
+    id: &str,
+    json: bool,
+) -> DriveQuiltResult<()> {
     let pid = ProviderId::new(id)?;
     let (_cfg, registry, _) = load_ctx(config_path)?;
     let provider = registry.get(&pid)?;
@@ -618,9 +622,9 @@ async fn cmd_provider_info(config_path: &std::path::Path, id: &str, json: bool) 
     if json {
         #[derive(Serialize)]
         struct InfoOut {
-            descriptor: nexus_core::ProviderDescriptor,
-            health: nexus_core::ProviderHealth,
-            quota: nexus_core::QuotaInfo,
+            descriptor: drivequilt_core::ProviderDescriptor,
+            health: drivequilt_core::ProviderHealth,
+            quota: drivequilt_core::QuotaInfo,
         }
         write_json(&InfoOut {
             descriptor: desc,
@@ -651,7 +655,7 @@ async fn cmd_provider_info(config_path: &std::path::Path, id: &str, json: bool) 
     }
 }
 
-async fn cmd_ls(config_path: &std::path::Path, path: &str, json: bool) -> NexusResult<()> {
+async fn cmd_ls(config_path: &std::path::Path, path: &str, json: bool) -> DriveQuiltResult<()> {
     let vp = VirtualPath::parse(path)?;
     let (_cfg, registry, _) = load_ctx(config_path)?;
     if vp.is_root() {
@@ -690,7 +694,7 @@ async fn cmd_ls(config_path: &std::path::Path, path: &str, json: bool) -> NexusR
     }
 }
 
-async fn cmd_stat(config_path: &std::path::Path, path: &str, json: bool) -> NexusResult<()> {
+async fn cmd_stat(config_path: &std::path::Path, path: &str, json: bool) -> DriveQuiltResult<()> {
     let vp = VirtualPath::parse(path)?;
     let (_cfg, registry, _) = load_ctx(config_path)?;
     let (provider, rel_path) = registry.resolve(&vp)?;
@@ -716,7 +720,7 @@ async fn cmd_stat(config_path: &std::path::Path, path: &str, json: bool) -> Nexu
     }
 }
 
-async fn cmd_mkdir(config_path: &std::path::Path, path: &str, json: bool) -> NexusResult<()> {
+async fn cmd_mkdir(config_path: &std::path::Path, path: &str, json: bool) -> DriveQuiltResult<()> {
     let vp = VirtualPath::parse(path)?;
     let (_cfg, registry, _) = load_ctx(config_path)?;
     let (provider, rel_path) = registry.resolve(&vp)?;
@@ -736,7 +740,7 @@ async fn cmd_upload(
     transfer: &TransferFlags,
     json: bool,
     cancel: &CancellationToken,
-) -> NexusResult<()> {
+) -> DriveQuiltResult<()> {
     let dst_vp = VirtualPath::parse(virtual_dst)?;
     let (_cfg, registry, _) = load_ctx(config_path)?;
     let (dst_provider, dst_rel) = registry.resolve(&dst_vp)?;
@@ -778,7 +782,7 @@ async fn cmd_download(
     transfer: &TransferFlags,
     json: bool,
     cancel: &CancellationToken,
-) -> NexusResult<()> {
+) -> DriveQuiltResult<()> {
     let src_vp = VirtualPath::parse(virtual_src)?;
     let (_cfg, registry, _) = load_ctx(config_path)?;
     let (src_provider, src_rel) = registry.resolve(&src_vp)?;
@@ -824,7 +828,7 @@ async fn cmd_copy(
     transfer: &TransferFlags,
     json: bool,
     cancel: &CancellationToken,
-) -> NexusResult<()> {
+) -> DriveQuiltResult<()> {
     let src_vp = VirtualPath::parse(src)?;
     let dst_vp = VirtualPath::parse(dst)?;
     let (_cfg, registry, _) = load_ctx(config_path)?;
@@ -872,25 +876,25 @@ async fn cmd_rename(
     overwrite: bool,
     skip: bool,
     json: bool,
-) -> NexusResult<()> {
+) -> DriveQuiltResult<()> {
     let src_vp = VirtualPath::parse(src)?;
     let dst_vp = VirtualPath::parse(dst)?;
     let (src_id, src_rel): (ProviderId, ProviderPath) =
         src_vp
             .resolve()?
-            .ok_or_else(|| NexusError::InvalidVirtualPath {
+            .ok_or_else(|| DriveQuiltError::InvalidVirtualPath {
                 path: src_vp.to_string(),
                 reason: "cannot rename namespace root".to_owned(),
             })?;
     let (dst_id, dst_rel): (ProviderId, ProviderPath) =
         dst_vp
             .resolve()?
-            .ok_or_else(|| NexusError::InvalidVirtualPath {
+            .ok_or_else(|| DriveQuiltError::InvalidVirtualPath {
                 path: dst_vp.to_string(),
                 reason: "cannot rename to namespace root".to_owned(),
             })?;
     if src_id != dst_id {
-        return Err(NexusError::UnsupportedOperation {
+        return Err(DriveQuiltError::UnsupportedOperation {
             provider: src_id.to_string(),
             operation: "cross-provider rename/move is deferred until Phase 4 durable journal; use 'copy' then verified 'delete'".to_owned(),
         });
@@ -914,10 +918,10 @@ async fn cmd_delete(
     dir: bool,
     yes: bool,
     json: bool,
-) -> NexusResult<()> {
+) -> DriveQuiltResult<()> {
     let vp = VirtualPath::parse(path)?;
     if !yes {
-        return Err(NexusError::ConfirmationRequired {
+        return Err(DriveQuiltError::ConfirmationRequired {
             action: format!(
                 "re-run with --yes to delete {}{}",
                 if dir { "empty directory " } else { "file " },
@@ -940,14 +944,14 @@ async fn cmd_delete(
     }
 }
 
-async fn cmd_doctor(config_path: &std::path::Path, json: bool) -> NexusResult<()> {
+async fn cmd_doctor(config_path: &std::path::Path, json: bool) -> DriveQuiltResult<()> {
     let config_exists = config_path.exists();
     let (cfg, registry, mut unavailable) = load_ctx(config_path)?;
     let mut items = Vec::new();
     let mut healthy_count = 0usize;
     for desc in registry.descriptors()? {
         let health = registry.get(&desc.id)?.health().await;
-        if health == nexus_core::ProviderHealth::Online {
+        if health == drivequilt_core::ProviderHealth::Online {
             healthy_count += 1;
         }
         items.push(ProviderListItem {
@@ -961,7 +965,7 @@ async fn cmd_doctor(config_path: &std::path::Path, json: bool) -> NexusResult<()
     let unhealthy_count = unavailable.len()
         + items
             .iter()
-            .filter(|i| i.health != nexus_core::ProviderHealth::Online)
+            .filter(|i| i.health != drivequilt_core::ProviderHealth::Online)
             .count();
     items.append(&mut unavailable);
     items.sort_by(|a, b| a.id.cmp(&b.id));
@@ -981,7 +985,7 @@ async fn cmd_doctor(config_path: &std::path::Path, json: bool) -> NexusResult<()
     if json {
         write_json(&report)
     } else {
-        write_stdout("Alpha Nexus Doctor");
+        write_stdout("DriveQuilt Doctor");
         write_stdout(&format!(
             "  Config:    {} ({})",
             report.config_path,

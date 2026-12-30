@@ -9,7 +9,7 @@ All measurements recorded directly from this machine — zero synthetic or extra
 - **Buffer Size:** `1 MiB` (`1,048,576` bytes)
 - **Criterion Flags:** `--sample-size 20 --warm-up-time 1 --measurement-time 2`
 
-## Criterion Microbenchmarks (`cargo bench -p nexus_storage --bench storage_bench`)
+## Criterion Microbenchmarks (`cargo bench -p drivequilt_storage --bench storage_bench`)
 
 | Benchmark | Mean Estimate | 95% Confidence Interval | Throughput |
 | --- | ---: | --- | ---: |
@@ -22,7 +22,7 @@ All measurements recorded directly from this machine — zero synthetic or extra
 | `blake3_local_hash / 1 KiB` | `309.45 µs` | `[289.75 µs, 325.74 µs]` | `3.16 MiB/s` |
 | `blake3_local_hash / 1 MiB` | `821.00 µs` | `[780.53 µs, 856.08 µs]` | `1.19 GiB/s` |
 
-## Release Binary CLI Measurements (`target/release/alpha-nexus.exe`)
+## Release Binary CLI Measurements (`target/release/drivequilt.exe`)
 
 | Metric | Measured Value | Notes |
 | --- | ---: | --- |
@@ -33,7 +33,7 @@ All measurements recorded directly from this machine — zero synthetic or extra
 | 100 MiB copy peak RSS (`PeakWorkingSet64`) | `11.93 MB` | Bounded 1 MiB buffer — flat w.r.t. file size |
 
 ## Notes & Optimization Observations
-1. **No premature comparisons:** These figures measure Alpha Nexus alone on a single NTFS volume. We make **no** speed claims relative to Rclone or other tools without equivalent side-by-side benchmarks.
+1. **No premature comparisons:** These figures measure DriveQuilt alone on a single NTFS volume. We make **no** speed claims relative to Rclone or other tools without equivalent side-by-side benchmarks.
 2. **1 KiB copy latency (`4.54 ms`):** Dominated by NTFS file creation, atomic staging directory rename, and post-write re-read verification + Windows Defender real-time scanning.
 3. **1 GiB benchmark:** Not executed in Phase 1 to avoid unnecessary disk wear/consumption during automated runs; planned for Phase 4/9 macro-benchmark harness.
 4. **Future `local_list` improvement:** Moving `list()` metadata enrichment off sequential `symlink_metadata` calls (if profiled on 10k+ entry directories) will be measured before optimizing.

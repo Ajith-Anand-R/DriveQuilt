@@ -1,7 +1,7 @@
 # Error Handling Strategy
 
 ## Library vs Binary Boundaries
-- **Library crates (`nexus_*`):** Structured, typed enums using `thiserror` (`2.0.27`). Never return opaque `anyhow::Error` from public library APIs.
+- **Library crates (`drivequilt_*`):** Structured, typed enums using `thiserror` (`2.0.27`). Never return opaque `anyhow::Error` from public library APIs.
 - **Binaries (`apps/cli`, `apps/desktop`):** `anyhow` (`1.0.105`) at top-level command dispatch; user-facing presentation maps typed errors to actionable guidance.
 
 ## Error Taxonomy
