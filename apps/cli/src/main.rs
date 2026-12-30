@@ -5,6 +5,7 @@
 
 mod cloud_cmds;
 mod metadata_cmds;
+mod pool_cmds;
 mod transfer_cmds;
 
 use std::io::Write;
@@ -78,6 +79,12 @@ enum Commands {
     Storage {
         #[command(subcommand)]
         command: StorageCommands,
+    },
+
+    /// Create and use intelligent storage pools across multiple accounts.
+    Pool {
+        #[command(subcommand)]
+        command: PoolCommands,
     },
 
     /// Index metadata from one virtual path or all online providers into `SQLite` + FTS5.
@@ -202,6 +209,105 @@ enum AuthCommands {
 enum StorageCommands {
     /// Display combined storage quota summary (marks incomplete/shared estimates honestly).
     Summary,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum PoolModeArg {
+    Namespace,
+    IntelligentPool,
+    Protection,
+}
+
+impl PoolModeArg {
+    const fn to_core(self) -> drivequilt_core::PoolMode {
+        match self {
+            Self::Namespace => drivequilt_core::PoolMode::Namespace,
+            Self::IntelligentPool => drivequilt_core::PoolMode::IntelligentPool,
+            Self::Protection => drivequilt_core::PoolMode::Protection,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+enum PoolCommands {
+    /// List configured storage pools and their deduplicated capacity.
+    List,
+    /// Create a new storage pool spanning multiple accounts.
+    Create {
+        id: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, value_enum, default_value_t = PoolModeArg::IntelligentPool)]
+        mode: PoolModeArg,
+        #[arg(long, default_value = "mfs")]
+        policy: String,
+        #[arg(long, default_value_t = 1)]
+        min_replicas: u32,
+        #[arg(long, default_value_t = true)]
+        distinct_failure_domains: bool,
+        #[arg(long, value_delimiter = ',')]
+        members: Vec<String>,
+        #[arg(long, default_value_t = 0)]
+        reserve_bytes: u64,
+    },
+    /// Add or update a member account inside a storage pool.
+    AddMember {
+        pool_id: String,
+        account_id: String,
+        #[arg(long, default_value_t = 0)]
+        priority: i32,
+        #[arg(long, default_value_t = 0)]
+        reserve_bytes: u64,
+        #[arg(long)]
+        failure_domain: Option<String>,
+        #[arg(long, value_delimiter = ',')]
+        tags: Vec<String>,
+        #[arg(long)]
+        max_file_size_bytes: Option<u64>,
+    },
+    /// Safely remove a member account from a pool (never deletes files).
+    RemoveMember { pool_id: String, account_id: String },
+    /// Delete a pool definition (never deletes user files).
+    Delete { pool_id: String },
+    /// Inspect pool health and deduplicated capacity across members.
+    Health { pool_id: String },
+    /// Explain which account would receive a file without uploading it.
+    Route {
+        pool_id: String,
+        name: String,
+        #[arg(long)]
+        size_bytes: Option<u64>,
+        #[arg(long)]
+        parent: Option<String>,
+        #[arg(long, value_delimiter = ',')]
+        tags: Vec<String>,
+    },
+    /// Upload a local file directly into a pool using its placement policy.
+    Put {
+        pool_id: String,
+        local_src: PathBuf,
+        pool_path: String,
+        #[arg(long, value_delimiter = ',')]
+        tags: Vec<String>,
+        #[command(flatten)]
+        transfer: TransferFlags,
+    },
+    /// Browse merged directory contents across all pool members (with offline cache fallback).
+    Ls {
+        pool_id: String,
+        #[arg(default_value = "/")]
+        path: String,
+    },
+    /// Locate which provider(s) currently hold a pooled file.
+    Locate { pool_id: String, pool_path: String },
+    /// Download a pooled file from the first online provider holding it.
+    Get {
+        pool_id: String,
+        pool_path: String,
+        local_dst: PathBuf,
+        #[command(flatten)]
+        transfer: TransferFlags,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -457,6 +563,7 @@ fn load_ctx(
     Ok((cfg, registry, unavail))
 }
 
+#[allow(clippy::too_many_lines)]
 async fn run_command(cli: Cli) -> DriveQuiltResult<()> {
     let config_path = match cli.config {
         Some(p) => p,
@@ -475,6 +582,150 @@ async fn run_command(cli: Cli) -> DriveQuiltResult<()> {
         Commands::Storage {
             command: StorageCommands::Summary,
         } => cmd_storage_summary(&config_path, json).await,
+        Commands::Pool { command } => match command {
+            PoolCommands::List => {
+                pool_cmds::cmd_pool_list(&config_path, cli.db.as_deref(), json).await
+            }
+            PoolCommands::Create {
+                id,
+                name,
+                mode,
+                policy,
+                min_replicas,
+                distinct_failure_domains,
+                members,
+                reserve_bytes,
+            } => {
+                pool_cmds::cmd_pool_create(&pool_cmds::PoolCreateParams {
+                    config_path: &config_path,
+                    db_override: cli.db.as_deref(),
+                    id: &id,
+                    name: name.as_deref(),
+                    mode: mode.to_core(),
+                    policy: &policy,
+                    min_replicas,
+                    distinct_failure_domains,
+                    members: &members,
+                    reserve_bytes,
+                    json,
+                })
+                .await
+            }
+            PoolCommands::AddMember {
+                pool_id,
+                account_id,
+                priority,
+                reserve_bytes,
+                failure_domain,
+                tags,
+                max_file_size_bytes,
+            } => {
+                pool_cmds::cmd_pool_add_member(&pool_cmds::PoolAddMemberParams {
+                    config_path: &config_path,
+                    db_override: cli.db.as_deref(),
+                    pool_id: &pool_id,
+                    account_id: &account_id,
+                    priority,
+                    reserve_bytes,
+                    failure_domain: failure_domain.as_deref(),
+                    tags: &tags,
+                    max_file_size_bytes,
+                    json,
+                })
+                .await
+            }
+            PoolCommands::RemoveMember {
+                pool_id,
+                account_id,
+            } => {
+                pool_cmds::cmd_pool_remove_member(
+                    &config_path,
+                    cli.db.as_deref(),
+                    &pool_id,
+                    &account_id,
+                    json,
+                )
+                .await
+            }
+            PoolCommands::Delete { pool_id } => {
+                pool_cmds::cmd_pool_delete(&config_path, cli.db.as_deref(), &pool_id, json).await
+            }
+            PoolCommands::Health { pool_id } => {
+                pool_cmds::cmd_pool_health(&config_path, cli.db.as_deref(), &pool_id, json).await
+            }
+            PoolCommands::Route {
+                pool_id,
+                name,
+                size_bytes,
+                parent,
+                tags,
+            } => {
+                pool_cmds::cmd_pool_route(
+                    &config_path,
+                    &pool_id,
+                    &name,
+                    size_bytes,
+                    parent.as_deref(),
+                    &tags,
+                    json,
+                )
+                .await
+            }
+            PoolCommands::Put {
+                pool_id,
+                local_src,
+                pool_path,
+                tags,
+                transfer,
+            } => {
+                let opts = transfer.to_options();
+                pool_cmds::cmd_pool_put(&pool_cmds::PoolPutParams {
+                    config_path: &config_path,
+                    db_override: cli.db.as_deref(),
+                    pool_id: &pool_id,
+                    local_src: &local_src,
+                    pool_path: &pool_path,
+                    required_tags: &tags,
+                    overwrite: opts.overwrite,
+                    buffer_size: opts.buffer_size,
+                    verify_blake3: opts.verify_blake3,
+                    json,
+                })
+                .await
+            }
+            PoolCommands::Ls { pool_id, path } => {
+                pool_cmds::cmd_pool_ls(&config_path, cli.db.as_deref(), &pool_id, &path, json).await
+            }
+            PoolCommands::Locate { pool_id, pool_path } => {
+                pool_cmds::cmd_pool_locate(
+                    &config_path,
+                    cli.db.as_deref(),
+                    &pool_id,
+                    &pool_path,
+                    json,
+                )
+                .await
+            }
+            PoolCommands::Get {
+                pool_id,
+                pool_path,
+                local_dst,
+                transfer,
+            } => {
+                let opts = transfer.to_options();
+                pool_cmds::cmd_pool_get(&pool_cmds::PoolGetParams {
+                    config_path: &config_path,
+                    pool_id: &pool_id,
+                    pool_path: &pool_path,
+                    local_dst: &local_dst,
+                    overwrite: opts.overwrite,
+                    buffer_size: opts.buffer_size,
+                    verify_blake3: opts.verify_blake3,
+                    json,
+                })
+                .await
+            }
+        },
         Commands::Index {
             path,
             mode,

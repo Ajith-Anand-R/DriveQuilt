@@ -5,6 +5,7 @@ mod analytics;
 mod dashboard;
 mod explorer;
 mod onboarding;
+mod pools;
 mod recent;
 mod search;
 mod settings;
@@ -51,6 +52,7 @@ pub(crate) fn view(app: &DriveQuiltApp) -> Element<'_, Message> {
         NavTab::Search => search::view(app, dark),
         NavTab::Transfers => transfers::view(app, dark),
         NavTab::Storage => storage::view(app, dark),
+        NavTab::Pools => pools::view(app, dark),
         NavTab::Analytics => analytics::view(app, dark),
         NavTab::Settings => settings::view(app, dark),
     };
@@ -97,6 +99,10 @@ pub(crate) fn view(app: &DriveQuiltApp) -> Element<'_, Message> {
 
     if let Some(dialog) = &app.confirm_dialog {
         layers.push(build_confirm_modal(dialog, dark));
+    }
+
+    if app.create_pool_modal {
+        layers.push(pools::create_pool_modal_overlay(app, dark));
     }
 
     stack(layers)
@@ -159,7 +165,7 @@ fn build_sidebar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
     };
 
     let active_xfer = app.active_transfer_count();
-    let nav_items: [(NavTab, Icon, &'static str, Option<usize>); 8] = [
+    let nav_items: [(NavTab, Icon, &'static str, Option<usize>); 9] = [
         (NavTab::Home, Icon::Home, "Home", None),
         (NavTab::Files, Icon::Folder, "All Files", None),
         (NavTab::Recent, Icon::Clock, "Recent Files", None),
@@ -171,6 +177,7 @@ fn build_sidebar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
             (active_xfer > 0).then_some(active_xfer),
         ),
         (NavTab::Storage, Icon::HardDrive, "Connected Storage", None),
+        (NavTab::Pools, Icon::Layers, "Storage Pools", None),
         (NavTab::Analytics, Icon::BarChart, "Storage Analytics", None),
         (NavTab::Settings, Icon::Settings, "Settings", None),
     ];
@@ -440,6 +447,7 @@ fn build_topbar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
             NavTab::Search => "Global Search",
             NavTab::Transfers => "Transfers",
             NavTab::Storage => "Connected Storage",
+            NavTab::Pools => "Storage Pools",
             NavTab::Analytics => "Storage Analytics",
             NavTab::Settings => "Settings",
         };

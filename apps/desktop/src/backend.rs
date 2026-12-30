@@ -337,7 +337,8 @@ pub(crate) async fn save_ui_prefs(prefs: UiPreferences) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
-fn load_runtime() -> Result<(DriveQuiltConfig, StorageRegistry, Vec<ProviderSummary>), String> {
+pub(crate) fn load_runtime()
+-> Result<(DriveQuiltConfig, StorageRegistry, Vec<ProviderSummary>), String> {
     let cfg_path = default_config_path().map_err(|e| e.to_string())?;
     let cfg = DriveQuiltConfig::load_from(&cfg_path).map_err(|e| e.to_string())?;
     let store: Arc<dyn CredentialStore> = Arc::new(OsKeyringStore::default());
@@ -507,7 +508,7 @@ fn unavail_summary(id: &str, name: &str, kind: &str, loc: &str, reason: &str) ->
     }
 }
 
-fn open_metadata_db(verify: bool) -> Result<MetadataDb, String> {
+pub(crate) fn open_metadata_db(verify: bool) -> Result<MetadataDb, String> {
     let db_path = default_db_path().map_err(|e| e.to_string())?;
     if verify {
         let report = MetadataDb::open_with_recovery(&db_path).map_err(|e| e.to_string())?;

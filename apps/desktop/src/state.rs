@@ -34,6 +34,8 @@ pub(crate) enum NavTab {
     Transfers,
     /// Connected storage accounts and guided connection workflows.
     Storage,
+    /// Intelligent storage pools across multiple accounts.
+    Pools,
     /// Storage analytics, provider/category distribution, and index history.
     Analytics,
     /// Appearance, defaults, database maintenance, shortcuts, and about.
@@ -325,6 +327,28 @@ pub(crate) struct DriveQuiltApp {
     pub(crate) add_dav_allow_http: bool,
     /// Test connection before saving checkbox (on by default).
     pub(crate) add_dav_test_first: bool,
+
+    // Storage Pools state
+    /// Loaded storage pools.
+    pub(crate) pools: Vec<crate::pool_backend::PoolView>,
+    /// Currently selected pool ID for browsing pooled files.
+    pub(crate) selected_pool_id: Option<String>,
+    /// Merged pooled file entries for `selected_pool_id`.
+    pub(crate) pooled_files: Vec<crate::pool_backend::PooledFileView>,
+    /// Create pool modal open flag.
+    pub(crate) create_pool_modal: bool,
+    /// New pool slug ID input.
+    pub(crate) new_pool_id: String,
+    /// New pool display name input.
+    pub(crate) new_pool_name: String,
+    /// New pool placement policy.
+    pub(crate) new_pool_policy: String,
+    /// New pool reserved capacity in MiB.
+    pub(crate) new_pool_reserve_mib: String,
+    /// New pool member priority weight.
+    pub(crate) new_pool_priority: String,
+    /// Selected member provider IDs for the new pool.
+    pub(crate) new_pool_members: BTreeSet<String>,
 }
 
 impl DriveQuiltApp {
@@ -472,6 +496,16 @@ impl Default for DriveQuiltApp {
             add_dav_password: String::new(),
             add_dav_allow_http: false,
             add_dav_test_first: true,
+            pools: Vec::new(),
+            selected_pool_id: None,
+            pooled_files: Vec::new(),
+            create_pool_modal: false,
+            new_pool_id: String::new(),
+            new_pool_name: String::new(),
+            new_pool_policy: "mfs".to_owned(),
+            new_pool_reserve_mib: "0".to_owned(),
+            new_pool_priority: "0".to_owned(),
+            new_pool_members: BTreeSet::new(),
         }
     }
 }
@@ -597,6 +631,27 @@ pub(crate) enum Message {
 
     // Result of persisting non-secret UI preferences.
     PrefsSaved(Result<(), String>),
+
+    // Storage Pools messages
+    RefreshPools,
+    PoolsLoaded(Result<Vec<crate::pool_backend::PoolView>, String>),
+    SelectPool(String),
+    PooledFilesLoaded(Result<Vec<crate::pool_backend::PooledFileView>, String>),
+    OpenCreatePoolModal,
+    CloseCreatePoolModal,
+    PoolIdInput(String),
+    PoolNameInput(String),
+    PoolPolicySelected(String),
+    PoolReserveInput(String),
+    PoolPriorityInput(String),
+    PoolMemberToggled(String, bool),
+    CreatePoolSubmit,
+    RemovePoolMember(String, String),
+    DeletePool(String),
+    UploadToPoolPick(String),
+    DownloadPooledFile(String, String),
+    LocatePooledFile(String, String),
+    PoolActionDone(Result<String, String>),
 }
 
 /// Initializes state and fires non-blocking initial backend loads.
@@ -788,6 +843,167 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
                 format!("Could not save appearance settings: {err}"),
             ),
         },
+        Message::RefreshPools => {
+            Task::perform(crate::pool_backend::load_pools(), Message::PoolsLoaded)
+        }
+        Message::PoolsLoaded(Ok(pools)) => {
+            app.pools = pools;
+            if app.selected_pool_id.is_none()
+                && let Some(first) = app.pools.first()
+            {
+                let pid = first.id.clone();
+                app.selected_pool_id = Some(pid.clone());
+                return Task::perform(
+                    crate::pool_backend::list_pooled_files(pid, "/".to_owned()),
+                    Message::PooledFilesLoaded,
+                );
+            }
+            Task::none()
+        }
+        Message::PoolsLoaded(Err(err)) => push_notice(
+            app,
+            NoticeSeverity::Error,
+            format!("Pools load failed: {err}"),
+        ),
+        Message::SelectPool(pool_id) => {
+            app.selected_pool_id = Some(pool_id.clone());
+            Task::perform(
+                crate::pool_backend::list_pooled_files(pool_id, "/".to_owned()),
+                Message::PooledFilesLoaded,
+            )
+        }
+        Message::PooledFilesLoaded(Ok(files)) => {
+            app.pooled_files = files;
+            Task::none()
+        }
+        Message::PooledFilesLoaded(Err(err)) => push_notice(
+            app,
+            NoticeSeverity::Error,
+            format!("Pooled listing failed: {err}"),
+        ),
+        Message::OpenCreatePoolModal => {
+            app.create_pool_modal = true;
+            Task::none()
+        }
+        Message::CloseCreatePoolModal => {
+            app.create_pool_modal = false;
+            Task::none()
+        }
+        Message::PoolIdInput(s) => {
+            app.new_pool_id = s;
+            Task::none()
+        }
+        Message::PoolNameInput(s) => {
+            app.new_pool_name = s;
+            Task::none()
+        }
+        Message::PoolPolicySelected(p) => {
+            app.new_pool_policy = p;
+            Task::none()
+        }
+        Message::PoolReserveInput(s) => {
+            app.new_pool_reserve_mib = s;
+            Task::none()
+        }
+        Message::PoolPriorityInput(s) => {
+            app.new_pool_priority = s;
+            Task::none()
+        }
+        Message::PoolMemberToggled(id, on) => {
+            if on {
+                app.new_pool_members.insert(id);
+            } else {
+                app.new_pool_members.remove(&id);
+            }
+            Task::none()
+        }
+        Message::CreatePoolSubmit => {
+            let reserve_mib = app.new_pool_reserve_mib.trim().parse::<u64>().unwrap_or(0);
+            let priority = app.new_pool_priority.trim().parse::<i32>().unwrap_or(0);
+            let members: Vec<String> = app.new_pool_members.iter().cloned().collect();
+            let id = app.new_pool_id.clone();
+            let name = app.new_pool_name.clone();
+            let policy = app.new_pool_policy.clone();
+            app.create_pool_modal = false;
+            app.new_pool_id.clear();
+            app.new_pool_name.clear();
+            app.new_pool_members.clear();
+            Task::perform(
+                crate::pool_backend::create_pool(id, name, policy, members, reserve_mib, priority),
+                Message::PoolActionDone,
+            )
+        }
+        Message::RemovePoolMember(pool_id, acct) => Task::perform(
+            crate::pool_backend::remove_member_safe(pool_id, acct),
+            Message::PoolActionDone,
+        ),
+        Message::DeletePool(pool_id) => {
+            if app.selected_pool_id.as_deref() == Some(pool_id.as_str()) {
+                app.selected_pool_id = None;
+                app.pooled_files.clear();
+            }
+            Task::perform(
+                crate::pool_backend::delete_pool_safe(pool_id),
+                Message::PoolActionDone,
+            )
+        }
+        Message::UploadToPoolPick(pool_id) => Task::perform(
+            async move {
+                let picked = rfd::AsyncFileDialog::new()
+                    .set_title("Choose File to Upload into Pool")
+                    .pick_file()
+                    .await;
+                let Some(handle) = picked else {
+                    return Ok("Upload cancelled.".to_owned());
+                };
+                crate::pool_backend::upload_to_pool(pool_id, handle.path().to_path_buf()).await
+            },
+            Message::PoolActionDone,
+        ),
+        Message::DownloadPooledFile(pool_id, pool_path) => {
+            let suggested = basename(&pool_path).to_owned();
+            Task::perform(
+                async move {
+                    let picked = rfd::AsyncFileDialog::new()
+                        .set_title("Save Pooled File As")
+                        .set_file_name(&suggested)
+                        .save_file()
+                        .await;
+                    let Some(handle) = picked else {
+                        return Ok("Download cancelled.".to_owned());
+                    };
+                    crate::pool_backend::download_from_pool(
+                        pool_id,
+                        pool_path,
+                        handle.path().to_path_buf(),
+                    )
+                    .await
+                },
+                Message::PoolActionDone,
+            )
+        }
+        Message::LocatePooledFile(pool_id, pool_path) => Task::perform(
+            crate::pool_backend::locate_in_pool(pool_id, pool_path),
+            Message::PoolActionDone,
+        ),
+        Message::PoolActionDone(Ok(msg)) => {
+            set_status(app, msg.clone(), false, false);
+            let t1 = push_notice(app, NoticeSeverity::Success, msg);
+            let t2 = Task::perform(crate::pool_backend::load_pools(), Message::PoolsLoaded);
+            let t3 = if let Some(pid) = app.selected_pool_id.clone() {
+                Task::perform(
+                    crate::pool_backend::list_pooled_files(pid, "/".to_owned()),
+                    Message::PooledFilesLoaded,
+                )
+            } else {
+                Task::none()
+            };
+            Task::batch([t1, t2, t3])
+        }
+        Message::PoolActionDone(Err(err)) => {
+            set_status(app, err.clone(), true, false);
+            push_notice(app, NoticeSeverity::Error, err)
+        }
         Message::NavigateTo(_)
         | Message::NavigateBack
         | Message::NavigateForward
@@ -968,6 +1184,10 @@ fn handle_switch_tab(app: &mut DriveQuiltApp, tab: NavTab) -> Task<Message> {
             Task::perform(backend::load_recent_files(60), Message::RecentLoaded)
         }
         NavTab::Transfers => Task::perform(backend::list_transfers(), Message::TransfersLoaded),
+        NavTab::Pools => Task::batch([
+            Task::perform(backend::load_dashboard(), Message::DashboardLoaded),
+            Task::perform(crate::pool_backend::load_pools(), Message::PoolsLoaded),
+        ]),
         NavTab::Analytics => {
             app.analytics_loading = true;
             Task::perform(backend::load_analytics(), Message::AnalyticsLoaded)
