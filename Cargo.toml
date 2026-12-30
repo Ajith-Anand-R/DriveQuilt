@@ -6,6 +6,7 @@ members = [
     "crates/drivequilt_storage",
     "crates/drivequilt_metadata",
     "crates/drivequilt_search",
+    "crates/drivequilt_transfer",
     "crates/drivequilt_testkit",
     "apps/cli",
 ]
@@ -14,7 +15,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 edition = "2024"
 rust-version = "1.95"
 authors = ["Alpha Innovations"]
@@ -31,15 +32,18 @@ drivequilt_auth = { path = "crates/drivequilt_auth" }
 drivequilt_storage = { path = "crates/drivequilt_storage" }
 drivequilt_metadata = { path = "crates/drivequilt_metadata" }
 drivequilt_search = { path = "crates/drivequilt_search" }
+drivequilt_transfer = { path = "crates/drivequilt_transfer" }
 drivequilt_testkit = { path = "crates/drivequilt_testkit" }
 
 # Core runtime, errors, serialization, observability (verified 2026-12-30 on crates.io)
 async-trait = "0.1.95"
+backon = { version = "1.7.1", default-features = false, features = ["std", "tokio-sleep"] }
 base64 = "0.23.1"
 blake3 = "1.8.9"
 bytes = "1.12.2"
 clap = { version = "4.6.10", features = ["derive"] }
 futures = "0.3.34"
+indicatif = "0.18.6"
 keyring = "4.2.0"
 open = "5.4.5"
 rand = "0.10.5"
