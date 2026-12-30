@@ -4,6 +4,7 @@
 //! Command results and `--json` payloads are written cleanly to `stdout`.
 
 mod cloud_cmds;
+mod metadata_cmds;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -43,6 +44,10 @@ struct Cli {
     #[arg(long, global = true)]
     config: Option<PathBuf>,
 
+    /// Override metadata SQLite database path (defaults to OS data dir or `ALPHA_NEXUS_DB`).
+    #[arg(long, global = true)]
+    db: Option<PathBuf>,
+
     /// Emit machine-readable JSON output to stdout where supported.
     #[arg(long, global = true)]
     json: bool,
@@ -73,6 +78,36 @@ enum Commands {
         #[command(subcommand)]
         command: StorageCommands,
     },
+
+    /// Index metadata from one virtual path or all online providers into `SQLite` + FTS5.
+    Index {
+        /// Optional virtual path (defaults to all online providers).
+        path: Option<String>,
+        /// Tiered indexing depth (`shallow` default; `content` computes `blake3` fingerprint).
+        #[arg(long, value_enum, default_value_t = IndexModeArg::Shallow)]
+        mode: IndexModeArg,
+        /// Number of entries committed per `SQLite` transaction.
+        #[arg(long, default_value_t = nexus_metadata::DEFAULT_BATCH_SIZE)]
+        batch_size: usize,
+        /// Keep previously indexed entries even if missing from this scan.
+        #[arg(long)]
+        no_prune: bool,
+    },
+
+    /// Search indexed files globally via `SQLite` FTS5 (works offline).
+    Search {
+        /// Query string (supports `ext:`, `account:`, `kind:`, `size:`, `offline:`, `trashed:`).
+        query: String,
+        /// Maximum results returned per page (`1..=100`).
+        #[arg(long, default_value_t = metadata_cmds::default_search_limit())]
+        limit: usize,
+        /// Result offset for pagination.
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+    },
+
+    /// Display metadata database statistics, duplicate candidates, and disk usage.
+    Stats,
 
     /// List namespace root or entries inside a virtual directory.
     Ls {
@@ -148,6 +183,14 @@ enum AuthCommands {
 enum StorageCommands {
     /// Display combined storage quota summary (marks incomplete/shared estimates honestly).
     Summary,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum IndexModeArg {
+    /// Fast metadata-only scan (names, paths, sizes, timestamps).
+    Shallow,
+    /// Metadata plus fast partial/full `blake3` content identity fingerprint.
+    Content,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -338,6 +381,33 @@ async fn run_command(cli: Cli) -> NexusResult<()> {
         Commands::Storage {
             command: StorageCommands::Summary,
         } => cmd_storage_summary(&config_path, json).await,
+        Commands::Index {
+            path,
+            mode,
+            batch_size,
+            no_prune,
+        } => {
+            let mapped = match mode {
+                IndexModeArg::Shallow => nexus_metadata::IndexMode::Shallow,
+                IndexModeArg::Content => nexus_metadata::IndexMode::Content,
+            };
+            metadata_cmds::cmd_index(
+                &config_path,
+                cli.db.as_deref(),
+                path.as_deref(),
+                mapped,
+                batch_size,
+                no_prune,
+                json,
+            )
+            .await
+        }
+        Commands::Search {
+            query,
+            limit,
+            offset,
+        } => metadata_cmds::cmd_search(cli.db.as_deref(), &query, limit, offset, json).await,
+        Commands::Stats => metadata_cmds::cmd_stats(cli.db.as_deref(), json).await,
         Commands::Ls { path } => cmd_ls(&config_path, &path, json).await,
         Commands::Stat { path } => cmd_stat(&config_path, &path, json).await,
         Commands::Mkdir { path } => cmd_mkdir(&config_path, &path, json).await,
