@@ -1,0 +1,33 @@
+[package]
+name = "drivequilt_desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Native GPU-accelerated Iced desktop application for DriveQuilt (One App. All Your Storage.)."
+
+[[bin]]
+name = "drivequilt-desktop"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+drivequilt_auth.workspace = true
+drivequilt_core.workspace = true
+drivequilt_metadata.workspace = true
+drivequilt_search.workspace = true
+drivequilt_storage.workspace = true
+drivequilt_transfer.workspace = true
+iced.workspace = true
+reqwest.workspace = true
+rfd.workspace = true
+time.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
