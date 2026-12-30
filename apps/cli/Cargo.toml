@@ -1,0 +1,23 @@
+[package]
+name = "nexus_cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Command-line interface for Alpha Nexus."
+
+[[bin]]
+name = "alpha-nexus"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+clap.workspace = true
+nexus_storage.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "nexus_storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Provider-agnostic storage abstraction boundary for Alpha Nexus (Apache OpenDAL facade)."
+
+[lints]
+workspace = true
+
+[dependencies]
+opendal.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

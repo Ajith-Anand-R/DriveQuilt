@@ -1,0 +1,75 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nexus_core",
+    "crates/nexus_storage",
+    "crates/nexus_testkit",
+    "apps/cli",
+]
+exclude = [
+    "experiments/compat_core",
+]
+
+[workspace.package]
+version = "0.0.0-phase0"
+edition = "2024"
+rust-version = "1.95"
+authors = ["Alpha Innovations"]
+# Dual-licensed under MIT OR Apache-2.0 (approved by project owner 2026-12-30).
+# See LICENSE, LICENSE-MIT, LICENSE-APACHE, and docs/decisions/ADR_0009_LICENSE_SELECTION.md.
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Ajith-Anand-R/Alpha-Nexus"
+publish = false
+
+[workspace.dependencies]
+# Internal workspace crates
+nexus_storage = { path = "crates/nexus_storage" }
+
+# Core runtime, errors, serialization, observability (verified 2026-12-30 on crates.io)
+# Note: Only crates actively consumed by Phase 0 scaffold members are listed here
+# to satisfy Rust 1.100's `cargo::unused_workspace_dependencies` lint.
+# Full planned dependency matrix: docs/engineering/DEPENDENCY_MATRIX.md
+clap = { version = "4.6.10", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
+thiserror = "2.0.27"
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time", "signal"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt"] }
+
+# Storage abstraction (verified 2026-12-30; MSRV 1.95)
+opendal = { version = "0.60.0", default-features = false, features = ["services-memory", "services-fs", "executors-tokio"] }
+
+# Testing (dev-dependencies)
+tempfile = "3.27.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+# Pragmatic allows for readability across domain & async code
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
+[profile.dev.package."*"]
+opt-level = 2

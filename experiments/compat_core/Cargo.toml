@@ -1,0 +1,40 @@
+[package]
+name = "compat_core"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+# Isolated Phase 0 compatibility experiment — excluded from the main workspace.
+# Verifies that proposed Phase 1-8 dependencies resolve and compile together
+# cleanly under Rust 2024 / rustc 1.100.1 on Windows MSVC.
+
+[dependencies]
+opendal = { version = "0.60.0", default-features = false, features = [
+    "services-memory",
+    "services-fs",
+    "services-gdrive",
+    "services-onedrive",
+    "services-dropbox",
+    "services-s3",
+    "services-webdav",
+    "services-http",
+    "executors-tokio",
+    "layers-retry",
+    "layers-throttle",
+    "layers-timeout",
+] }
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros"] }
+reqwest = { version = "0.13.6", default-features = false, features = ["rustls", "json"] }
+rusqlite = { version = "0.44.0", features = ["bundled-full"] }
+oauth2 = "5.1.0"
+keyring = "4.2.0"
+secrecy = "0.10.3"
+zeroize = "1.9.2"
+blake3 = "1.8.9"
+sha2 = "0.11.3"
+chacha20poly1305 = "0.11.0"
+argon2 = "0.6.0"
+axum = "0.8.9"
+tower = "0.5.3"
+tower-http = "0.7.1"

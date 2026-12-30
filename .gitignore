@@ -1,0 +1,61 @@
+# Build artifacts
+/target/
+/experiments/**/target/
+*.rs.bk
+*.pdb
+
+# Local databases & indexes
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+/data/
+/index/
+/tantivy/
+
+# Credentials, tokens, secrets & environment files
+.env
+.env.*
+!.env.example
+*credentials*.json
+*client_secret*.json
+*token*.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.kdbx
+secrets/
+
+# Temporary transfer files, caches & staging
+*.part
+*.tmp
+*.partial
+.nexus_cache/
+.cache/
+/tmp/
+
+# Logs (may contain private filenames, paths, or request metadata)
+*.log
+/logs/
+
+# Criterion benchmarks & coverage reports
+/target/criterion/
+lcov.info
+coverage/
+*.profraw
+*.profdata
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/
+*.swp
+*~

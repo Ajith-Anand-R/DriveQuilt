@@ -1,0 +1,49 @@
+# Provider Interface
+
+Alpha Nexus exposes a capability-based `StorageProvider` abstraction in `nexus_storage`, wrapping Apache OpenDAL (`0.60.0`) with Alpha Nexus domain semantics.
+
+## Capability Descriptor
+
+Rather than assuming POSIX semantics everywhere, every provider publishes a `ProviderCapabilities` struct queried dynamically from OpenDAL (`op.info().capability()`) plus adapter-level overrides:
+
+| Capability | Meaning | Fallback When Unsupported |
+| --- | --- | --- |
+| `read` | Full or streamed object read | Fatal / read-only unsupported |
+| `write` | Create/overwrite file | Mark account read-only (e.g., `http`) |
+| `list` | Directory/prefix listing | Single-item stat only |
+| `delete` | Permanent delete | Surface `UnsupportedCapability` |
+| `rename` | Native move/rename within account | Copy + verify + delete only if explicit |
+| `copy` | Server-side copy within account | Stream read -> write via transfer engine |
+| `range_read` | Byte-range reads for streaming/resume | Full sequential read (disable seek) |
+| `multipart_upload` | Chunked upload for large files | Single-shot upload with provider size limit |
+| `resumable_upload` | Durable pause/resume upload sessions | Restart upload from byte 0 on drop |
+| `quota_reporting` | Total/used/free bytes + shared-quota flag | Display `Quota unavailable` honestly |
+| `change_notifications` | Delta/changes cursor API (e.g., Drive Changes) | Periodic incremental scan |
+| `file_versioning` | Historical object revisions | Disable version restore UI |
+| `trash_recovery` | Soft delete / restore from trash | Prompt extra confirmation on delete |
+| `auth_refresh` | Automatic OAuth token renewal | Prompt user re-authentication |
+| `checksums` | Server-reported strong hashes (SHA-256, MD5, etc.) | Compute BLAKE3 locally during stream |
+| `stable_file_ids` | Immutable IDs independent of path (Google Drive) | Key metadata by normalized `(account_id, path)` |
+
+## Why OpenDAL Alone Is Not Enough
+
+OpenDAL provides outstanding uniform byte I/O and 50+ backends, **but** a consumer storage manager also needs:
+- Quota/shared-usage inspection (e.g., Google Drive `about.get` showing Gmail + Photos + Drive)
+- Google Drive duplicate-name / immutable `fileId` / Google Docs native MIME export awareness
+- Multi-account credential isolation & coordinated token refresh
+- Resumable upload session URI persistence across app restarts
+
+Therefore, `StorageProvider` wraps OpenDAL `Operator` for data-plane operations and allows small, well-scoped provider extensions for control-plane metadata (quota, changes cursor, native IDs).
+
+## Normalized Entry Model
+
+Every listed entry maps to `ProviderEntry`:
+- `account_id`: UUID referencing the connected account
+- `native_id`: Optional immutable provider ID (e.g., Google Drive file ID)
+- `display_name`: Raw provider filename (untreated as OS path until sanitized)
+- `logical_path`: Normalized virtual path within the account
+- `kind`: `File | Directory | VirtualDocument | Symlink`
+- `size_bytes`: `Option<u64>` (Google Docs native files may have no raw byte size)
+- `modified_at`: `Option<OffsetDateTime>`
+- `checksum`: Optional typed digest (`Md5`, `Sha1`, `Sha256`, `Blake3`, `ETag`)
+- `trashed`: `bool`
