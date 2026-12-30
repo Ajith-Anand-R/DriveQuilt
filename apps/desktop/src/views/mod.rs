@@ -10,6 +10,7 @@ mod recent;
 mod search;
 mod settings;
 mod storage;
+mod sync;
 mod transfers;
 
 use iced::widget::{
@@ -53,6 +54,7 @@ pub(crate) fn view(app: &DriveQuiltApp) -> Element<'_, Message> {
         NavTab::Transfers => transfers::view(app, dark),
         NavTab::Storage => storage::view(app, dark),
         NavTab::Pools => pools::view(app, dark),
+        NavTab::Sync => sync::view(app, dark),
         NavTab::Analytics => analytics::view(app, dark),
         NavTab::Settings => settings::view(app, dark),
     };
@@ -103,6 +105,10 @@ pub(crate) fn view(app: &DriveQuiltApp) -> Element<'_, Message> {
 
     if app.create_pool_modal {
         layers.push(pools::create_pool_modal_overlay(app, dark));
+    }
+
+    if app.create_sync_modal {
+        layers.push(sync::create_sync_modal_overlay(app, dark));
     }
 
     stack(layers)
@@ -165,7 +171,7 @@ fn build_sidebar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
     };
 
     let active_xfer = app.active_transfer_count();
-    let nav_items: [(NavTab, Icon, &'static str, Option<usize>); 9] = [
+    let nav_items: [(NavTab, Icon, &'static str, Option<usize>); 10] = [
         (NavTab::Home, Icon::Home, "Home", None),
         (NavTab::Files, Icon::Folder, "All Files", None),
         (NavTab::Recent, Icon::Clock, "Recent Files", None),
@@ -178,6 +184,7 @@ fn build_sidebar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
         ),
         (NavTab::Storage, Icon::HardDrive, "Connected Storage", None),
         (NavTab::Pools, Icon::Layers, "Storage Pools", None),
+        (NavTab::Sync, Icon::Refresh, "Sync & Backup", None),
         (NavTab::Analytics, Icon::BarChart, "Storage Analytics", None),
         (NavTab::Settings, Icon::Settings, "Settings", None),
     ];
@@ -448,6 +455,7 @@ fn build_topbar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
             NavTab::Transfers => "Transfers",
             NavTab::Storage => "Connected Storage",
             NavTab::Pools => "Storage Pools",
+            NavTab::Sync => "Sync & Backup",
             NavTab::Analytics => "Storage Analytics",
             NavTab::Settings => "Settings",
         };

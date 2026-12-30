@@ -6,6 +6,7 @@
 mod cloud_cmds;
 mod metadata_cmds;
 mod pool_cmds;
+mod sync_cmds;
 mod transfer_cmds;
 
 use std::io::Write;
@@ -85,6 +86,12 @@ enum Commands {
     Pool {
         #[command(subcommand)]
         command: PoolCommands,
+    },
+
+    /// Configure and execute safe backup and bidirectional sync jobs.
+    Sync {
+        #[command(subcommand)]
+        command: SyncCommands,
     },
 
     /// Index metadata from one virtual path or all online providers into `SQLite` + FTS5.
@@ -308,6 +315,86 @@ enum PoolCommands {
         #[command(flatten)]
         transfer: TransferFlags,
     },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum SyncModeArg {
+    OneWayBackup,
+    Bidirectional,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum DeletePolicyArg {
+    Preserve,
+    TrashOrArchive,
+    Mirror,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ConflictResArg {
+    #[value(name = "keep-local")]
+    Local,
+    #[value(name = "keep-remote")]
+    Remote,
+    #[value(name = "keep-both")]
+    Both,
+}
+
+#[derive(Debug, Subcommand)]
+enum SyncCommands {
+    /// List configured sync and backup pairs.
+    List,
+    /// Create a new sync/backup pair (defaults to preserving deletions safely).
+    Create {
+        id: String,
+        local_root: PathBuf,
+        remote_account: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value = "")]
+        remote_root: String,
+        #[arg(long, value_enum, default_value_t = SyncModeArg::OneWayBackup)]
+        mode: SyncModeArg,
+        #[arg(long, value_enum, default_value_t = DeletePolicyArg::Preserve)]
+        delete_policy: DeletePolicyArg,
+        #[arg(long, value_delimiter = ',')]
+        ignore: Vec<String>,
+        #[arg(long, default_value_t = 20)]
+        delete_guard_pct: u8,
+    },
+    /// Preview proposed sync changes without modifying any files or DB state.
+    Preview { pair_id: String },
+    /// Execute a sync pair run.
+    Run {
+        pair_id: String,
+        #[arg(long)]
+        allow_large_delete: bool,
+    },
+    /// Pause a sync pair.
+    Pause { pair_id: String },
+    /// Resume a paused sync pair.
+    Resume { pair_id: String },
+    /// Inspect sync run history.
+    History {
+        pair_id: String,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// List unresolved (or all) sync conflicts.
+    Conflicts {
+        pair_id: String,
+        #[arg(long)]
+        all: bool,
+    },
+    /// Resolve a recorded sync conflict explicitly.
+    Resolve {
+        pair_id: String,
+        conflict_id: String,
+        #[arg(value_enum)]
+        resolution: ConflictResArg,
+    },
+    /// Delete a sync pair configuration (never deletes files).
+    Delete { pair_id: String },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -724,6 +811,123 @@ async fn run_command(cli: Cli) -> DriveQuiltResult<()> {
                     json,
                 })
                 .await
+            }
+        },
+        Commands::Sync { command } => match command {
+            SyncCommands::List => {
+                sync_cmds::cmd_sync_list(&config_path, cli.db.as_deref(), json).await
+            }
+            SyncCommands::Create {
+                id,
+                local_root,
+                remote_account,
+                name,
+                remote_root,
+                mode,
+                delete_policy,
+                ignore,
+                delete_guard_pct,
+            } => {
+                let mapped_mode = match mode {
+                    SyncModeArg::OneWayBackup => drivequilt_sync::SyncMode::OneWayBackup,
+                    SyncModeArg::Bidirectional => drivequilt_sync::SyncMode::Bidirectional,
+                };
+                let mapped_del = match delete_policy {
+                    DeletePolicyArg::Preserve => drivequilt_sync::DeletePolicy::Preserve,
+                    DeletePolicyArg::TrashOrArchive => {
+                        drivequilt_sync::DeletePolicy::TrashOrArchive
+                    }
+                    DeletePolicyArg::Mirror => drivequilt_sync::DeletePolicy::Mirror,
+                };
+                sync_cmds::cmd_sync_create(&sync_cmds::SyncCreateParams {
+                    config_path: &config_path,
+                    db_override: cli.db.as_deref(),
+                    id: &id,
+                    name: name.as_deref(),
+                    local_root: &local_root,
+                    remote_account: &remote_account,
+                    remote_root: &remote_root,
+                    mode: mapped_mode,
+                    delete_policy: mapped_del,
+                    ignore_patterns: &ignore,
+                    delete_guard_pct,
+                    json,
+                })
+                .await
+            }
+            SyncCommands::Preview { pair_id } => {
+                sync_cmds::cmd_sync_run(
+                    &config_path,
+                    cli.db.as_deref(),
+                    &pair_id,
+                    true,
+                    false,
+                    json,
+                )
+                .await
+            }
+            SyncCommands::Run {
+                pair_id,
+                allow_large_delete,
+            } => {
+                sync_cmds::cmd_sync_run(
+                    &config_path,
+                    cli.db.as_deref(),
+                    &pair_id,
+                    false,
+                    allow_large_delete,
+                    json,
+                )
+                .await
+            }
+            SyncCommands::Pause { pair_id } => {
+                sync_cmds::cmd_sync_set_enabled(
+                    &config_path,
+                    cli.db.as_deref(),
+                    &pair_id,
+                    false,
+                    json,
+                )
+                .await
+            }
+            SyncCommands::Resume { pair_id } => {
+                sync_cmds::cmd_sync_set_enabled(
+                    &config_path,
+                    cli.db.as_deref(),
+                    &pair_id,
+                    true,
+                    json,
+                )
+                .await
+            }
+            SyncCommands::History { pair_id, limit } => {
+                sync_cmds::cmd_sync_history(cli.db.as_deref(), &pair_id, limit, json).await
+            }
+            SyncCommands::Conflicts { pair_id, all } => {
+                sync_cmds::cmd_sync_conflicts(cli.db.as_deref(), &pair_id, all, json).await
+            }
+            SyncCommands::Resolve {
+                pair_id,
+                conflict_id,
+                resolution,
+            } => {
+                let res = match resolution {
+                    ConflictResArg::Local => drivequilt_sync::ConflictResolution::KeepLocal,
+                    ConflictResArg::Remote => drivequilt_sync::ConflictResolution::KeepRemote,
+                    ConflictResArg::Both => drivequilt_sync::ConflictResolution::KeepBoth,
+                };
+                sync_cmds::cmd_sync_resolve(
+                    &config_path,
+                    cli.db.as_deref(),
+                    &pair_id,
+                    &conflict_id,
+                    res,
+                    json,
+                )
+                .await
+            }
+            SyncCommands::Delete { pair_id } => {
+                sync_cmds::cmd_sync_delete(&config_path, cli.db.as_deref(), &pair_id, json).await
             }
         },
         Commands::Index {

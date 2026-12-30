@@ -15,6 +15,7 @@ mod format;
 mod icons;
 mod pool_backend;
 mod state;
+mod sync_backend;
 mod theme;
 mod views;
 
@@ -36,6 +37,7 @@ fn title(app: &DriveQuiltApp) -> String {
         state::NavTab::Transfers => "Transfers",
         state::NavTab::Storage => "Connected Storage",
         state::NavTab::Pools => "Storage Pools",
+        state::NavTab::Sync => "Sync & Backup",
         state::NavTab::Analytics => "Storage Analytics",
         state::NavTab::Settings => "Settings",
     };

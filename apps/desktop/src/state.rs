@@ -36,6 +36,8 @@ pub(crate) enum NavTab {
     Storage,
     /// Intelligent storage pools across multiple accounts.
     Pools,
+    /// Backup and bidirectional synchronization jobs.
+    Sync,
     /// Storage analytics, provider/category distribution, and index history.
     Analytics,
     /// Appearance, defaults, database maintenance, shortcuts, and about.
@@ -349,6 +351,26 @@ pub(crate) struct DriveQuiltApp {
     pub(crate) new_pool_priority: String,
     /// Selected member provider IDs for the new pool.
     pub(crate) new_pool_members: BTreeSet<String>,
+
+    // Sync & Backup state
+    /// Loaded sync and backup pairs.
+    pub(crate) sync_pairs: Vec<crate::sync_backend::SyncPairView>,
+    /// Create sync modal open flag.
+    pub(crate) create_sync_modal: bool,
+    /// New sync pair slug ID input.
+    pub(crate) new_sync_id: String,
+    /// New sync pair display name input.
+    pub(crate) new_sync_name: String,
+    /// New sync pair local root path input.
+    pub(crate) new_sync_local_root: String,
+    /// New sync pair remote provider ID input.
+    pub(crate) new_sync_remote_account: String,
+    /// New sync pair remote subfolder input.
+    pub(crate) new_sync_remote_root: String,
+    /// New sync pair ignore patterns CSV input.
+    pub(crate) new_sync_ignore: String,
+    /// Bidirectional toggle (default false = one-way backup).
+    pub(crate) new_sync_bidirectional: bool,
 }
 
 impl DriveQuiltApp {
@@ -506,6 +528,15 @@ impl Default for DriveQuiltApp {
             new_pool_reserve_mib: "0".to_owned(),
             new_pool_priority: "0".to_owned(),
             new_pool_members: BTreeSet::new(),
+            sync_pairs: Vec::new(),
+            create_sync_modal: false,
+            new_sync_id: String::new(),
+            new_sync_name: String::new(),
+            new_sync_local_root: String::new(),
+            new_sync_remote_account: String::new(),
+            new_sync_remote_root: String::new(),
+            new_sync_ignore: String::new(),
+            new_sync_bidirectional: false,
         }
     }
 }
@@ -652,6 +683,28 @@ pub(crate) enum Message {
     DownloadPooledFile(String, String),
     LocatePooledFile(String, String),
     PoolActionDone(Result<String, String>),
+
+    // Sync & Backup messages
+    RefreshSync,
+    SyncLoaded(Result<Vec<crate::sync_backend::SyncPairView>, String>),
+    OpenCreateSyncModal,
+    CloseCreateSyncModal,
+    SyncIdInput(String),
+    SyncNameInput(String),
+    SyncLocalRootInput(String),
+    BrowseSyncLocalRoot,
+    SyncLocalRootPicked(Option<PathBuf>),
+    SyncRemoteAccountInput(String),
+    SyncRemoteRootInput(String),
+    SyncIgnoreInput(String),
+    SyncBidirectionalToggled(bool),
+    CreateSyncSubmit,
+    PreviewSyncPair(String),
+    RunSyncPair(String),
+    ToggleSyncPairEnabled(String, bool),
+    ResolveSyncConflict(String, String, bool),
+    DeleteSyncPair(String),
+    SyncActionDone(Result<String, String>),
 }
 
 /// Initializes state and fires non-blocking initial backend loads.
@@ -1000,9 +1053,123 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
             };
             Task::batch([t1, t2, t3])
         }
-        Message::PoolActionDone(Err(err)) => {
+        Message::PoolActionDone(Err(err)) | Message::SyncActionDone(Err(err)) => {
             set_status(app, err.clone(), true, false);
             push_notice(app, NoticeSeverity::Error, err)
+        }
+        Message::RefreshSync => {
+            Task::perform(crate::sync_backend::load_sync_pairs(), Message::SyncLoaded)
+        }
+        Message::SyncLoaded(Ok(pairs)) => {
+            app.sync_pairs = pairs;
+            Task::none()
+        }
+        Message::SyncLoaded(Err(err)) => push_notice(
+            app,
+            NoticeSeverity::Error,
+            format!("Sync load failed: {err}"),
+        ),
+        Message::OpenCreateSyncModal => {
+            app.create_sync_modal = true;
+            Task::none()
+        }
+        Message::CloseCreateSyncModal => {
+            app.create_sync_modal = false;
+            Task::none()
+        }
+        Message::SyncIdInput(s) => {
+            app.new_sync_id = s;
+            Task::none()
+        }
+        Message::SyncNameInput(s) => {
+            app.new_sync_name = s;
+            Task::none()
+        }
+        Message::SyncLocalRootInput(s) => {
+            app.new_sync_local_root = s;
+            Task::none()
+        }
+        Message::BrowseSyncLocalRoot => Task::perform(
+            async {
+                rfd::AsyncFileDialog::new()
+                    .set_title("Choose Local Source Folder for Sync")
+                    .pick_folder()
+                    .await
+                    .map(|h| h.path().to_path_buf())
+            },
+            Message::SyncLocalRootPicked,
+        ),
+        Message::SyncLocalRootPicked(Some(path)) => {
+            app.new_sync_local_root = path.display().to_string();
+            Task::none()
+        }
+        Message::SyncLocalRootPicked(None) => Task::none(),
+        Message::SyncRemoteAccountInput(s) => {
+            app.new_sync_remote_account = s;
+            Task::none()
+        }
+        Message::SyncRemoteRootInput(s) => {
+            app.new_sync_remote_root = s;
+            Task::none()
+        }
+        Message::SyncIgnoreInput(s) => {
+            app.new_sync_ignore = s;
+            Task::none()
+        }
+        Message::SyncBidirectionalToggled(on) => {
+            app.new_sync_bidirectional = on;
+            Task::none()
+        }
+        Message::CreateSyncSubmit => {
+            let id = app.new_sync_id.clone();
+            let name = app.new_sync_name.clone();
+            let local_root = PathBuf::from(app.new_sync_local_root.trim());
+            let remote_account = app.new_sync_remote_account.clone();
+            let remote_root = app.new_sync_remote_root.clone();
+            let bidirectional = app.new_sync_bidirectional;
+            let ignore_csv = app.new_sync_ignore.clone();
+            app.create_sync_modal = false;
+            app.new_sync_id.clear();
+            app.new_sync_name.clear();
+            Task::perform(
+                crate::sync_backend::create_sync_pair(
+                    id,
+                    name,
+                    local_root,
+                    remote_account,
+                    remote_root,
+                    bidirectional,
+                    ignore_csv,
+                ),
+                Message::SyncActionDone,
+            )
+        }
+        Message::PreviewSyncPair(id) => Task::perform(
+            crate::sync_backend::run_sync_pair(id, true),
+            Message::SyncActionDone,
+        ),
+        Message::RunSyncPair(id) => Task::perform(
+            crate::sync_backend::run_sync_pair(id, false),
+            Message::SyncActionDone,
+        ),
+        Message::ToggleSyncPairEnabled(id, enabled) => Task::perform(
+            crate::sync_backend::set_sync_pair_enabled(id, enabled),
+            Message::SyncActionDone,
+        ),
+        Message::ResolveSyncConflict(pair_id, conflict_id, keep_local) => Task::perform(
+            crate::sync_backend::resolve_sync_conflict(pair_id, conflict_id, keep_local),
+            Message::SyncActionDone,
+        ),
+        Message::DeleteSyncPair(id) => Task::perform(
+            crate::sync_backend::delete_sync_pair(id),
+            Message::SyncActionDone,
+        ),
+        Message::SyncActionDone(Ok(msg)) => {
+            set_status(app, msg.clone(), false, false);
+            Task::batch([
+                push_notice(app, NoticeSeverity::Success, msg),
+                Task::perform(crate::sync_backend::load_sync_pairs(), Message::SyncLoaded),
+            ])
         }
         Message::NavigateTo(_)
         | Message::NavigateBack
@@ -1188,6 +1355,7 @@ fn handle_switch_tab(app: &mut DriveQuiltApp, tab: NavTab) -> Task<Message> {
             Task::perform(backend::load_dashboard(), Message::DashboardLoaded),
             Task::perform(crate::pool_backend::load_pools(), Message::PoolsLoaded),
         ]),
+        NavTab::Sync => Task::perform(crate::sync_backend::load_sync_pairs(), Message::SyncLoaded),
         NavTab::Analytics => {
             app.analytics_loading = true;
             Task::perform(backend::load_analytics(), Message::AnalyticsLoaded)
