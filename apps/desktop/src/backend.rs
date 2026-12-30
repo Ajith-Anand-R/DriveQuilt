@@ -1,14 +1,18 @@
 //! Non-blocking async backend bridge for `DriveQuilt` Desktop.
 //!
-//! All filesystem, network, keyring, and `SQLite` operations run on Tokio tasks
-//! invoked via `iced::Task::perform` — zero blocking calls ever touch the UI thread.
+//! All filesystem, network, keyring, OAuth, and `SQLite` operations run on Tokio tasks
+//! invoked via `iced::Task` — zero blocking calls ever touch the UI thread.
+//! Credentials are strictly stored in the OS keyring and never logged or displayed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use drivequilt_auth::{
-    CredentialId, CredentialStore, GoogleDriveScope, OsKeyringStore, TokenManager,
+    CredentialId, CredentialStore, DEFAULT_CALLBACK_TIMEOUT, GoogleDriveScope, LoopbackListener,
+    OAuthClientConfig, OsKeyringStore, PkceSession, TokenManager, build_authorization_url,
+    exchange_authorization_code, open_system_browser,
 };
 use drivequilt_core::{
     AccountId, EntryKind, OverwritePolicy, ProviderHealth, ProviderId, ProviderPath, QuotaStatus,
@@ -21,13 +25,22 @@ use drivequilt_metadata::{
 use drivequilt_search::{DEFAULT_PAGE_SIZE, SearchEngine, SearchHit};
 use drivequilt_storage::{
     DriveQuiltConfig, GdriveAccountConfig, GoogleDriveConfig, GoogleDriveProvider, LocalFsProvider,
-    LocalProviderConfig, NetworkPolicy, StorageRegistry, WebDavConfig, WebDavProvider,
-    default_config_path,
+    LocalProviderConfig, NetworkPolicy, StorageProvider, StorageRegistry, WebDavConfig,
+    WebDavProvider, WebdavAccountConfig, default_config_path,
 };
-use drivequilt_transfer::{TransferEngine, TransferEngineConfig};
+use drivequilt_transfer::{JobEventCallback, TransferEngine, TransferEngineConfig};
+use iced::futures::SinkExt;
 use tokio_util::sync::CancellationToken;
 
-/// Snapshot of a single configured provider displayed in Dashboard & Accounts.
+use crate::format::file_category;
+
+/// Default vault key name for the BYO Google Desktop OAuth client configuration.
+const DEFAULT_GOOGLE_CLIENT_NAME: &str = "google-desktop-default";
+
+/// Maximum byte length loaded for inline text preview in the Explorer details panel.
+const MAX_PREVIEW_BYTES: usize = 16 * 1024;
+
+/// Snapshot of a single configured provider displayed across the app.
 #[derive(Debug, Clone)]
 pub(crate) struct ProviderSummary {
     /// Stable provider slug.
@@ -42,12 +55,103 @@ pub(crate) struct ProviderSummary {
     pub(crate) health: String,
     /// Whether the provider is online.
     pub(crate) is_online: bool,
+    /// Whether the provider requires authentication / reauthentication.
+    pub(crate) needs_reauth: bool,
     /// Total quota bytes when known.
     pub(crate) total_bytes: Option<u64>,
     /// Used quota bytes when known.
     pub(crate) used_bytes: Option<u64>,
+    /// Available quota bytes when known.
+    pub(crate) available_bytes: Option<u64>,
     /// Whether quota is shared (e.g., Google Drive + Gmail + Photos).
     pub(crate) is_shared: bool,
+    /// Non-secret quota status label.
+    pub(crate) quota_status: String,
+    /// Optional cached remote account email (Google Drive).
+    pub(crate) remote_email: Option<String>,
+    /// Optional scope summary (Google Drive).
+    pub(crate) scope_label: Option<String>,
+}
+
+/// Recent indexed file row displayed on Dashboard and Recent Files screens.
+#[derive(Debug, Clone)]
+pub(crate) struct RecentFileEntry {
+    /// Provider slug.
+    pub(crate) account_label: String,
+    /// Provider display name.
+    pub(crate) provider_name: String,
+    /// File display name.
+    pub(crate) name: String,
+    /// Full unified virtual path.
+    pub(crate) virtual_path: String,
+    /// Size in bytes when known.
+    pub(crate) size_bytes: Option<u64>,
+    /// Modified timestamp (epoch ms).
+    pub(crate) modified_at: Option<i64>,
+    /// Indexed timestamp (epoch ms).
+    pub(crate) indexed_at: i64,
+    /// Whether owning account was offline at last check.
+    pub(crate) is_offline: bool,
+}
+
+/// Summary of one historical indexing run from `index_runs`.
+#[derive(Debug, Clone)]
+pub(crate) struct IndexRunItem {
+    /// Account label.
+    pub(crate) account_label: String,
+    /// Scan mode (`shallow`, `content`).
+    pub(crate) mode: String,
+    /// State (`running`, `completed`, `cancelled`, `failed`).
+    pub(crate) state: String,
+    /// Entries written.
+    pub(crate) entries_written: u64,
+    /// Bytes scanned.
+    pub(crate) bytes_scanned: u64,
+    /// Start epoch ms.
+    pub(crate) started_at: i64,
+    /// Finish epoch ms if finished.
+    pub(crate) finished_at: Option<i64>,
+}
+
+/// Storage breakdown row for charts and tables.
+#[derive(Debug, Clone)]
+pub(crate) struct DistributionRow {
+    /// Label (provider name, category, or extension).
+    pub(crate) label: String,
+    /// Number of indexed files in this bucket.
+    pub(crate) file_count: u64,
+    /// Sum of indexed bytes in this bucket.
+    pub(crate) bytes: u64,
+}
+
+/// Duplicate-size candidate group (size match only; not content-verified).
+#[derive(Debug, Clone)]
+pub(crate) struct DuplicateGroup {
+    /// File size in bytes.
+    pub(crate) size_bytes: u64,
+    /// Number of indexed files sharing this exact size.
+    pub(crate) count: u64,
+    /// Upper-bound potential reclaimable bytes (`size * (count - 1)`).
+    pub(crate) potential_reclaim_bytes: u64,
+    /// Representative filename.
+    pub(crate) sample_name: String,
+}
+
+/// Complete analytics snapshot loaded from `SQLite`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct AnalyticsSnapshot {
+    /// Aggregate database stats.
+    pub(crate) db_stats: Option<DbStats>,
+    /// Bytes & file counts per provider account.
+    pub(crate) by_provider: Vec<DistributionRow>,
+    /// Bytes & file counts per consumer file category.
+    pub(crate) by_category: Vec<DistributionRow>,
+    /// Top extensions by byte footprint.
+    pub(crate) top_extensions: Vec<DistributionRow>,
+    /// Top duplicate-size candidate groups.
+    pub(crate) duplicate_groups: Vec<DuplicateGroup>,
+    /// Recent indexing runs.
+    pub(crate) recent_runs: Vec<IndexRunItem>,
 }
 
 /// Complete dashboard snapshot loaded asynchronously.
@@ -55,14 +159,34 @@ pub(crate) struct ProviderSummary {
 pub(crate) struct DashboardSnapshot {
     /// OS credential vault availability.
     pub(crate) vault_available: bool,
+    /// Whether BYO Google Desktop OAuth client credentials exist in the vault.
+    pub(crate) oauth_client_configured: bool,
     /// All configured providers with live health and quota.
     pub(crate) providers: Vec<ProviderSummary>,
-    /// Combined estimated available capacity.
-    pub(crate) estimated_available_bytes: u64,
+    /// Sum of known total capacity across deduplicated providers.
+    pub(crate) known_total_bytes: u64,
+    /// Sum of known used capacity across deduplicated providers.
+    pub(crate) known_used_bytes: u64,
+    /// Sum of known available capacity across deduplicated providers.
+    pub(crate) known_available_bytes: u64,
+    /// Number of providers with unknown/unavailable/offline quota.
+    pub(crate) unknown_quota_count: usize,
+    /// Number of providers reporting shared quota (e.g. Google Workspace/One).
+    pub(crate) shared_quota_count: usize,
     /// True when any provider lacks fixed quota or is offline/unauthenticated.
     pub(crate) is_incomplete_estimate: bool,
     /// Aggregate metadata database statistics.
     pub(crate) db_stats: Option<DbStats>,
+    /// Recent indexed files.
+    pub(crate) recent_files: Vec<RecentFileEntry>,
+    /// Recent indexing runs.
+    pub(crate) recent_runs: Vec<IndexRunItem>,
+    /// Storage distribution by provider (from indexed entries).
+    pub(crate) indexed_by_provider: Vec<DistributionRow>,
+    /// On-disk metadata DB path.
+    pub(crate) db_path: String,
+    /// On-disk config path.
+    pub(crate) config_path: String,
 }
 
 /// Row displayed inside the Unified File Explorer.
@@ -72,9 +196,11 @@ pub(crate) struct ExplorerEntry {
     pub(crate) name: String,
     /// Full unified virtual path (e.g., `/docs/reports/q4.pdf`).
     pub(crate) virtual_path: String,
+    /// Owning provider slug (or `None` only for unexpected root rows).
+    pub(crate) provider_id: String,
     /// Whether this entry is a directory (navigable).
     pub(crate) is_dir: bool,
-    /// Kind label (`dir`, `file`, `vdoc`, `link`, `provider`).
+    /// Kind label (`dir`, `file`, `vdoc`, `link`, `local_fs`, `google_drive`, `webdav`, `alpha_cloud`).
     pub(crate) kind_label: String,
     /// File size when known.
     pub(crate) size_bytes: Option<u64>,
@@ -93,6 +219,17 @@ pub(crate) struct ExplorerListing {
     pub(crate) entries: Vec<ExplorerEntry>,
 }
 
+/// Bounded text preview result for Explorer details panel.
+#[derive(Debug, Clone)]
+pub(crate) struct FilePreview {
+    /// Virtual path that was previewed.
+    pub(crate) virtual_path: String,
+    /// UTF-8 preview body (truncated safely at [`MAX_PREVIEW_BYTES`]).
+    pub(crate) text: String,
+    /// Whether the file was larger than the preview limit.
+    pub(crate) truncated: bool,
+}
+
 /// Search response payload for the Global Search screen.
 #[derive(Debug, Clone)]
 pub(crate) struct SearchOutcome {
@@ -102,6 +239,102 @@ pub(crate) struct SearchOutcome {
     pub(crate) has_more: bool,
     /// `SQLite` query execution time in microseconds.
     pub(crate) elapsed_us: u64,
+}
+
+/// Live progress update emitted while the durable transfer queue executes.
+#[derive(Debug, Clone)]
+pub(crate) enum TransferStreamEvent {
+    /// A single job reported progress or state change.
+    Progress {
+        /// Job ID.
+        job_id: String,
+        /// Current state.
+        state: TransferJobState,
+        /// Bytes transferred so far.
+        transferred_bytes: u64,
+        /// Total expected bytes when known.
+        total_bytes: Option<u64>,
+    },
+    /// Queue execution finished cleanly or failed.
+    Finished(Result<String, String>),
+}
+
+/// Persisted non-secret desktop UI preferences.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct UiPreferences {
+    /// `"dark"`, `"light"`, or `"system"`.
+    #[serde(default = "default_theme_pref")]
+    pub(crate) theme_mode: String,
+    /// Start with sidebar collapsed.
+    #[serde(default)]
+    pub(crate) sidebar_collapsed: bool,
+    /// `"list"` or `"grid"`.
+    #[serde(default = "default_view_pref")]
+    pub(crate) explorer_view: String,
+    /// `"shallow"` or `"content"`.
+    #[serde(default = "default_index_pref")]
+    pub(crate) index_mode: String,
+}
+
+fn default_theme_pref() -> String {
+    "dark".to_owned()
+}
+fn default_view_pref() -> String {
+    "list".to_owned()
+}
+fn default_index_pref() -> String {
+    "shallow".to_owned()
+}
+
+impl Default for UiPreferences {
+    fn default() -> Self {
+        Self {
+            theme_mode: default_theme_pref(),
+            sidebar_collapsed: false,
+            explorer_view: default_view_pref(),
+            index_mode: default_index_pref(),
+        }
+    }
+}
+
+fn ui_prefs_path() -> Result<PathBuf, String> {
+    let cfg = default_config_path().map_err(|e| e.to_string())?;
+    let parent = cfg
+        .parent()
+        .map_or_else(|| PathBuf::from("."), PathBuf::from);
+    Ok(parent.join("ui_prefs.toml"))
+}
+
+/// Loads non-secret UI preferences (defaults cleanly if missing or unreadable).
+#[must_use]
+pub(crate) fn load_ui_prefs() -> UiPreferences {
+    let Ok(path) = ui_prefs_path() else {
+        return UiPreferences::default();
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return UiPreferences::default();
+    };
+    toml::from_str(&raw).unwrap_or_default()
+}
+
+/// Persists non-secret UI preferences atomically.
+pub(crate) async fn save_ui_prefs(prefs: UiPreferences) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let path = ui_prefs_path()?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let body = toml::to_string_pretty(&prefs).map_err(|e| e.to_string())?;
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
+        if path.exists() {
+            std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn load_runtime() -> Result<(DriveQuiltConfig, StorageRegistry, Vec<ProviderSummary>), String> {
@@ -172,9 +405,14 @@ fn load_runtime() -> Result<(DriveQuiltConfig, StorageRegistry, Vec<ProviderSumm
                 location: loc,
                 health: "needs_reauth".to_owned(),
                 is_online: false,
+                needs_reauth: true,
                 total_bytes: None,
                 used_bytes: None,
+                available_bytes: None,
                 is_shared: true,
+                quota_status: "Unavailable (OAuth sign-in required)".to_owned(),
+                remote_email: gd.remote_email.clone(),
+                scope_label: Some(gd.scope.summary().to_owned()),
             }),
         }
     }
@@ -187,7 +425,7 @@ fn load_runtime() -> Result<(DriveQuiltConfig, StorageRegistry, Vec<ProviderSumm
 }
 
 fn register_webdav_provider(
-    wd: &drivequilt_storage::WebdavAccountConfig,
+    wd: &WebdavAccountConfig,
     store: &Arc<dyn CredentialStore>,
     registry: &StorageRegistry,
     offline: &mut Vec<ProviderSummary>,
@@ -205,9 +443,14 @@ fn register_webdav_provider(
             location: wd.endpoint.clone(),
             health: "needs_reauth".to_owned(),
             is_online: false,
+            needs_reauth: true,
             total_bytes: None,
             used_bytes: None,
+            available_bytes: None,
             is_shared: false,
+            quota_status: "Credentials missing".to_owned(),
+            remote_email: Some(wd.username.clone()),
+            scope_label: None,
         });
         return;
     };
@@ -253,9 +496,14 @@ fn unavail_summary(id: &str, name: &str, kind: &str, loc: &str, reason: &str) ->
         location: loc.to_owned(),
         health: format!("unavailable: {reason}"),
         is_online: false,
+        needs_reauth: false,
         total_bytes: None,
         used_bytes: None,
+        available_bytes: None,
         is_shared: false,
+        quota_status: "Unavailable".to_owned(),
+        remote_email: None,
+        scope_label: None,
     }
 }
 
@@ -269,13 +517,47 @@ fn open_metadata_db(verify: bool) -> Result<MetadataDb, String> {
     }
 }
 
-/// Loads providers, quotas, vault status, and metadata DB stats asynchronously.
+fn format_health(health: ProviderHealth) -> (String, bool, bool) {
+    match health {
+        ProviderHealth::Online => ("online".to_owned(), true, false),
+        ProviderHealth::NeedsReauth => ("needs_reauth".to_owned(), false, true),
+        ProviderHealth::Offline { reason } => (format!("offline: {reason}"), false, false),
+        ProviderHealth::Degraded { reason } => (format!("degraded: {reason}"), true, false),
+        ProviderHealth::Unavailable { reason } => (format!("unavailable: {reason}"), false, false),
+    }
+}
+
+fn format_quota_status(status: QuotaStatus) -> String {
+    match status {
+        QuotaStatus::Available => "Reported".to_owned(),
+        QuotaStatus::Unknown => "Quota unknown".to_owned(),
+        QuotaStatus::Unlimited => "Unlimited / unmetered".to_owned(),
+    }
+}
+
+/// Loads providers, quotas, vault status, metadata DB stats, recent files, and index runs.
 pub(crate) async fn load_dashboard() -> Result<DashboardSnapshot, String> {
-    let vault_available = OsKeyringStore::default().is_available().is_ok();
+    let store: Arc<dyn CredentialStore> = Arc::new(OsKeyringStore::default());
+    let vault_available = store.is_available().is_ok();
+    let tokens = TokenManager::new(Arc::clone(&store), reqwest::Client::new());
+    let oauth_client_configured = tokens
+        .load_client_config(&CredentialId::for_oauth_client(DEFAULT_GOOGLE_CLIENT_NAME))
+        .is_ok();
+    let config_path = default_config_path()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let db_path = default_db_path()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+
     let (cfg, registry, mut providers) = load_runtime()?;
 
     let mut seen_drive_perms = BTreeSet::new();
-    let mut est_avail: u64 = 0;
+    let mut known_total: u64 = 0;
+    let mut known_used: u64 = 0;
+    let mut known_avail: u64 = 0;
+    let mut unknown_count = providers.len();
+    let mut shared_count = providers.iter().filter(|p| p.is_shared).count();
     let mut incomplete = !providers.is_empty();
 
     if let Ok(descriptors) = registry.descriptors() {
@@ -283,28 +565,44 @@ pub(crate) async fn load_dashboard() -> Result<DashboardSnapshot, String> {
             let Ok(provider) = registry.get(&desc.id) else {
                 continue;
             };
-            let health = provider.health().await;
-            let is_online = health == ProviderHealth::Online;
+            let (health_label, is_online, needs_reauth) = format_health(provider.health().await);
             let quota = provider.quota().await.ok().unwrap_or_default();
             let mut dedup = false;
-            if let Some(gd) = cfg.find_gdrive(&desc.id)
-                && let Some(perm) = &gd.remote_permission_id
-                && !seen_drive_perms.insert(perm.clone())
-            {
-                dedup = true;
+            let mut remote_email = None;
+            let mut scope_label = None;
+
+            if let Some(gd) = cfg.find_gdrive(&desc.id) {
+                remote_email.clone_from(&gd.remote_email);
+                scope_label = Some(gd.scope.summary().to_owned());
+                if let Some(perm) = &gd.remote_permission_id
+                    && !seen_drive_perms.insert(perm.clone())
+                {
+                    dedup = true;
+                }
+            } else if let Some(wd) = cfg.find_webdav(&desc.id) {
+                remote_email = Some(wd.username.clone());
+            }
+
+            if quota.is_shared && !dedup {
+                shared_count += 1;
             }
             if quota.status != QuotaStatus::Available {
                 incomplete = true;
+                unknown_count += 1;
             } else if !dedup {
-                est_avail = est_avail.saturating_add(quota.available_bytes.unwrap_or(0));
+                if let Some(t) = quota.total_bytes {
+                    known_total = known_total.saturating_add(t);
+                } else {
+                    incomplete = true;
+                }
+                if let Some(u) = quota.used_bytes {
+                    known_used = known_used.saturating_add(u);
+                }
+                if let Some(a) = quota.available_bytes {
+                    known_avail = known_avail.saturating_add(a);
+                }
             }
-            let health_label = match health {
-                ProviderHealth::Online => "online".to_owned(),
-                ProviderHealth::NeedsReauth => "needs_reauth".to_owned(),
-                ProviderHealth::Offline { reason } => format!("offline ({reason})"),
-                ProviderHealth::Degraded { reason } => format!("degraded ({reason})"),
-                ProviderHealth::Unavailable { reason } => format!("unavailable ({reason})"),
-            };
+
             providers.push(ProviderSummary {
                 id: desc.id.to_string(),
                 name: desc.display_name,
@@ -312,29 +610,284 @@ pub(crate) async fn load_dashboard() -> Result<DashboardSnapshot, String> {
                 location: desc.location,
                 health: health_label,
                 is_online,
+                needs_reauth,
                 total_bytes: quota.total_bytes,
                 used_bytes: quota.used_bytes,
+                available_bytes: quota.available_bytes,
                 is_shared: quota.is_shared,
+                quota_status: format_quota_status(quota.status),
+                remote_email,
+                scope_label,
             });
         }
     }
     providers.sort_by(|a, b| a.id.cmp(&b.id));
 
-    let db_stats = match open_metadata_db(false) {
+    let (db_stats, recent_files, recent_runs, indexed_by_provider) = match open_metadata_db(false) {
         Ok(db) => {
-            let s = db.stats().await.ok();
+            let stats = db.stats().await.ok();
+            let recents = query_recent_files(&db, 12).await.unwrap_or_default();
+            let runs = query_recent_runs(&db, 8).await.unwrap_or_default();
+            let by_prov = query_by_provider(&db).await.unwrap_or_default();
             let _ = db.close().await;
-            s
+            (stats, recents, runs, by_prov)
         }
-        Err(_) => None,
+        Err(_) => (None, Vec::new(), Vec::new(), Vec::new()),
     };
 
     Ok(DashboardSnapshot {
         vault_available,
+        oauth_client_configured,
         providers,
-        estimated_available_bytes: est_avail,
+        known_total_bytes: known_total,
+        known_used_bytes: known_used,
+        known_available_bytes: known_avail,
+        unknown_quota_count: unknown_count,
+        shared_quota_count: shared_count,
         is_incomplete_estimate: incomplete,
         db_stats,
+        recent_files,
+        recent_runs,
+        indexed_by_provider,
+        db_path,
+        config_path,
+    })
+}
+
+/// Loads recent indexed files for the dedicated Recent Files screen.
+pub(crate) async fn load_recent_files(limit: usize) -> Result<Vec<RecentFileEntry>, String> {
+    let db = open_metadata_db(false)?;
+    let out = query_recent_files(&db, limit).await;
+    let _ = db.close().await;
+    out
+}
+
+async fn query_recent_files(db: &MetadataDb, limit: usize) -> Result<Vec<RecentFileEntry>, String> {
+    let db = db.clone();
+    let capped = i64::try_from(limit.clamp(1, 200)).unwrap_or(50);
+    tokio::task::spawn_blocking(move || {
+        let conn = db.open_reader().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT a.label, a.display_name, e.name, e.logical_path, e.extension,
+                        e.size_bytes, e.modified_at, e.indexed_at, a.health_state
+                 FROM entries e
+                 JOIN accounts a ON a.id = e.account_id
+                 WHERE e.entry_kind = 'file' AND e.is_trashed = 0
+                 ORDER BY COALESCE(e.modified_at, e.indexed_at) DESC
+                 LIMIT ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([capped], |row| {
+                let label: String = row.get(0)?;
+                let logical: String = row.get(3)?;
+                let health: String = row.get(8)?;
+                Ok(RecentFileEntry {
+                    virtual_path: format!("/{label}{logical}"),
+                    account_label: label,
+                    provider_name: row.get(1)?,
+                    name: row.get(2)?,
+                    size_bytes: row
+                        .get::<_, Option<i64>>(5)?
+                        .and_then(|v| u64::try_from(v).ok()),
+                    modified_at: row.get(6)?,
+                    indexed_at: row.get(7)?,
+                    is_offline: health != "online",
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+async fn query_recent_runs(db: &MetadataDb, limit: usize) -> Result<Vec<IndexRunItem>, String> {
+    let db = db.clone();
+    let capped = i64::try_from(limit.clamp(1, 50)).unwrap_or(10);
+    tokio::task::spawn_blocking(move || {
+        let conn = db.open_reader().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT a.label, r.mode, r.state, r.entries_written, r.bytes_scanned,
+                        r.started_at, r.finished_at
+                 FROM index_runs r
+                 JOIN accounts a ON a.id = r.account_id
+                 ORDER BY r.started_at DESC
+                 LIMIT ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([capped], |row| {
+                Ok(IndexRunItem {
+                    account_label: row.get(0)?,
+                    mode: row.get(1)?,
+                    state: row.get(2)?,
+                    entries_written: u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+                    bytes_scanned: u64::try_from(row.get::<_, i64>(4)?).unwrap_or(0),
+                    started_at: row.get(5)?,
+                    finished_at: row.get(6)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+async fn query_by_provider(db: &MetadataDb) -> Result<Vec<DistributionRow>, String> {
+    let db = db.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = db.open_reader().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT a.display_name, a.provider_kind,
+                        COUNT(e.id),
+                        COALESCE(SUM(CASE WHEN e.entry_kind = 'file' AND e.is_trashed = 0
+                                          THEN COALESCE(e.size_bytes, 0) ELSE 0 END), 0)
+                 FROM accounts a
+                 LEFT JOIN entries e ON e.account_id = a.id AND e.entry_kind = 'file' AND e.is_trashed = 0
+                 GROUP BY a.id
+                 ORDER BY 4 DESC, a.display_name ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(DistributionRow {
+                    label: row.get(0)?,
+                    file_count: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                    bytes: u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Loads real storage analytics directly from `SQLite` metadata.
+pub(crate) async fn load_analytics() -> Result<AnalyticsSnapshot, String> {
+    let db = open_metadata_db(false)?;
+    let db_stats = db.stats().await.ok();
+    let by_provider = query_by_provider(&db).await.unwrap_or_default();
+    let recent_runs = query_recent_runs(&db, 15).await.unwrap_or_default();
+
+    let db_clone = db.clone();
+    let (by_category, top_extensions, duplicate_groups) =
+        tokio::task::spawn_blocking(move || -> Result<_, String> {
+            let conn = db_clone.open_reader().map_err(|e| e.to_string())?;
+
+            // Extension aggregation -> rolled into categories & top extensions.
+            let mut ext_stmt = conn
+                .prepare(
+                    "SELECT COALESCE(LOWER(extension), ''), COUNT(*), COALESCE(SUM(size_bytes), 0)
+                     FROM entries
+                     WHERE entry_kind = 'file' AND is_trashed = 0
+                     GROUP BY COALESCE(LOWER(extension), '')
+                     ORDER BY 3 DESC",
+                )
+                .map_err(|e| e.to_string())?;
+            let ext_rows = ext_stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+                        u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+
+            let mut cat_map: BTreeMap<&'static str, (u64, u64)> = BTreeMap::new();
+            let mut top_exts = Vec::new();
+            for row in ext_rows {
+                let (ext, count, bytes) = row.map_err(|e| e.to_string())?;
+                let cat = file_category(if ext.is_empty() {
+                    None
+                } else {
+                    Some(ext.as_str())
+                });
+                let entry = cat_map.entry(cat).or_insert((0, 0));
+                entry.0 = entry.0.saturating_add(count);
+                entry.1 = entry.1.saturating_add(bytes);
+                if top_exts.len() < 12 {
+                    top_exts.push(DistributionRow {
+                        label: if ext.is_empty() {
+                            "(no ext)".to_owned()
+                        } else {
+                            format!(".{ext}")
+                        },
+                        file_count: count,
+                        bytes,
+                    });
+                }
+            }
+
+            let mut by_cat: Vec<DistributionRow> = cat_map
+                .into_iter()
+                .map(|(cat, (count, bytes))| DistributionRow {
+                    label: cat.to_owned(),
+                    file_count: count,
+                    bytes,
+                })
+                .collect();
+            by_cat.sort_by_key(|row| std::cmp::Reverse(row.bytes));
+
+            let mut dup_stmt = conn
+                .prepare(
+                    "SELECT size_bytes, COUNT(*), MIN(name)
+                     FROM entries
+                     WHERE entry_kind = 'file' AND is_trashed = 0 AND size_bytes > 0
+                     GROUP BY size_bytes
+                     HAVING COUNT(*) >= 2
+                     ORDER BY size_bytes * (COUNT(*) - 1) DESC
+                     LIMIT 10",
+                )
+                .map_err(|e| e.to_string())?;
+            let dup_rows = dup_stmt
+                .query_map([], |row| {
+                    let size = u64::try_from(row.get::<_, i64>(0)?).unwrap_or(0);
+                    let count = u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0);
+                    let sample_name: String = row.get(2)?;
+                    Ok(DuplicateGroup {
+                        size_bytes: size,
+                        count,
+                        potential_reclaim_bytes: size.saturating_mul(count.saturating_sub(1)),
+                        sample_name,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            let mut dups = Vec::new();
+            for d in dup_rows {
+                dups.push(d.map_err(|e| e.to_string())?);
+            }
+            Ok((by_cat, top_exts, dups))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+
+    let _ = db.close().await;
+    Ok(AnalyticsSnapshot {
+        db_stats,
+        by_provider,
+        by_category,
+        top_extensions,
+        duplicate_groups,
+        recent_runs,
     })
 }
 
@@ -350,11 +903,12 @@ pub(crate) async fn list_virtual_dir(path: String) -> Result<ExplorerListing, St
     if let Ok((provider, rel_path)) = registry.resolve(&vp)
         && let Ok(listed) = provider.list(&rel_path).await
     {
+        let pid = provider.descriptor().id.to_string();
         let entries = listed
             .into_iter()
             .map(|m| {
                 let rel = m.path.as_str().trim_matches('/');
-                let full_vp = format!("/{}/{}", provider.descriptor().id, rel);
+                let full_vp = format!("/{pid}/{rel}");
                 let is_dir = m.kind == EntryKind::Directory;
                 let kind_label = match m.kind {
                     EntryKind::Directory => "dir",
@@ -366,6 +920,7 @@ pub(crate) async fn list_virtual_dir(path: String) -> Result<ExplorerListing, St
                 ExplorerEntry {
                     name: m.name,
                     virtual_path: full_vp,
+                    provider_id: pid.clone(),
                     is_dir,
                     kind_label,
                     size_bytes: m.size_bytes,
@@ -389,28 +944,31 @@ fn build_root_listing(cfg: &DriveQuiltConfig) -> ExplorerListing {
     let mut entries: Vec<ExplorerEntry> = Vec::new();
     for l in &cfg.local_providers {
         entries.push(ExplorerEntry {
-            name: format!("{} ({})", l.id, l.name),
+            name: l.name.clone(),
             virtual_path: format!("/{}", l.id),
+            provider_id: l.id.to_string(),
             is_dir: true,
-            kind_label: "local".to_owned(),
+            kind_label: "local_fs".to_owned(),
             size_bytes: None,
             modified_at: None,
         });
     }
     for g in &cfg.gdrive_providers {
         entries.push(ExplorerEntry {
-            name: format!("{} ({})", g.id, g.name),
+            name: g.name.clone(),
             virtual_path: format!("/{}", g.id),
+            provider_id: g.id.to_string(),
             is_dir: true,
-            kind_label: "gdrive".to_owned(),
+            kind_label: "google_drive".to_owned(),
             size_bytes: None,
             modified_at: None,
         });
     }
     for w in &cfg.webdav_providers {
         entries.push(ExplorerEntry {
-            name: format!("{} ({})", w.id, w.name),
+            name: w.name.clone(),
             virtual_path: format!("/{}", w.id),
+            provider_id: w.id.to_string(),
             is_dir: true,
             kind_label: if w.is_alpha_cloud {
                 "alpha_cloud".to_owned()
@@ -434,6 +992,7 @@ async fn list_offline_fallback(vp: &VirtualPath) -> Result<ExplorerListing, Stri
         .resolve()
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "cannot resolve namespace root".to_owned())?;
+    let pid_str = pid.to_string();
     let parent_key = if rel_path.as_str().is_empty() {
         "/".to_owned()
     } else {
@@ -441,7 +1000,7 @@ async fn list_offline_fallback(vp: &VirtualPath) -> Result<ExplorerListing, Stri
     };
     let db = open_metadata_db(false)?;
     let cached = db
-        .list_children_offline(pid.to_string(), parent_key, false, 500, 0)
+        .list_children_offline(pid_str.clone(), parent_key, false, 1000, 0)
         .await
         .map_err(|e| e.to_string())?;
     let _ = db.close().await;
@@ -449,7 +1008,8 @@ async fn list_offline_fallback(vp: &VirtualPath) -> Result<ExplorerListing, Stri
         .into_iter()
         .map(|e| ExplorerEntry {
             name: e.name,
-            virtual_path: format!("/{pid}{}", e.logical_path),
+            virtual_path: format!("/{pid_str}{}", e.logical_path),
+            provider_id: pid_str.clone(),
             is_dir: e.entry_kind == "dir",
             kind_label: e.entry_kind,
             size_bytes: e.size_bytes,
@@ -461,6 +1021,52 @@ async fn list_offline_fallback(vp: &VirtualPath) -> Result<ExplorerListing, Stri
         is_offline_cache: true,
         entries,
     })
+}
+
+/// Safely reads up to 16 KiB of UTF-8 text preview from a local provider file.
+pub(crate) async fn preview_file_content(virtual_path: String) -> Result<FilePreview, String> {
+    use std::io::Read;
+    tokio::task::spawn_blocking(move || {
+        let vp = VirtualPath::parse(&virtual_path).map_err(|e| e.to_string())?;
+        let (pid, rel) = vp
+            .resolve()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "cannot preview namespace root".to_owned())?;
+        let cfg_path = default_config_path().map_err(|e| e.to_string())?;
+        let cfg = DriveQuiltConfig::load_from(&cfg_path).map_err(|e| e.to_string())?;
+        let Some(local) = cfg.find_local(&pid) else {
+            return Err(
+                "Inline preview is currently available for local storage files.".to_owned(),
+            );
+        };
+        let target = local.root_path.join(rel.as_str().trim_matches('/'));
+        let meta = std::fs::metadata(&target).map_err(|e| e.to_string())?;
+        if !meta.is_file() {
+            return Err("Selected path is not a regular file.".to_owned());
+        }
+        let mut file = std::fs::File::open(&target).map_err(|e| e.to_string())?;
+        let mut buf = vec![0u8; MAX_PREVIEW_BYTES + 1];
+        let mut read_total = 0usize;
+        while read_total < buf.len() {
+            let n = file
+                .read(&mut buf[read_total..])
+                .map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            read_total += n;
+        }
+        let truncated = read_total > MAX_PREVIEW_BYTES;
+        let slice = &buf[..read_total.min(MAX_PREVIEW_BYTES)];
+        let text = String::from_utf8_lossy(slice).into_owned();
+        Ok(FilePreview {
+            virtual_path,
+            text,
+            truncated,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Runs a global `SQLite` FTS5 search query off the UI thread.
@@ -479,20 +1085,25 @@ pub(crate) async fn run_search(query: String, offset: usize) -> Result<SearchOut
     })
 }
 
-/// Indexes all online providers into `SQLite` + FTS5.
-pub(crate) async fn index_all_providers() -> Result<String, String> {
+/// Indexes all online providers into `SQLite` + FTS5 using the requested mode.
+pub(crate) async fn index_all_providers(content_mode: bool) -> Result<String, String> {
     let (_cfg, registry, _) = load_runtime()?;
     let db = open_metadata_db(true)?;
     let cancel = CancellationToken::new();
     let opts = IndexOptions {
-        mode: IndexMode::Shallow,
+        mode: if content_mode {
+            IndexMode::Content
+        } else {
+            IndexMode::Shallow
+        },
         ..IndexOptions::default()
     };
     let mut total_written: u64 = 0;
     let mut count = 0usize;
+    let mut errors = Vec::new();
     for desc in registry.descriptors().map_err(|e| e.to_string())? {
         let provider = registry.get(&desc.id).map_err(|e| e.to_string())?;
-        let summary = index_provider(
+        match index_provider(
             &db,
             provider.as_ref(),
             &ProviderPath::root(),
@@ -500,22 +1111,38 @@ pub(crate) async fn index_all_providers() -> Result<String, String> {
             &cancel,
         )
         .await
-        .map_err(|e| e.to_string())?;
-        total_written = total_written.saturating_add(summary.entries_written);
-        count += 1;
+        {
+            Ok(summary) => {
+                total_written = total_written.saturating_add(summary.entries_written);
+                count += 1;
+            }
+            Err(err) => {
+                errors.push(format!("{}: {err}", desc.id));
+            }
+        }
     }
     let _ = db.checkpoint_truncate().await;
     let _ = db.close().await;
-    Ok(format!(
-        "Indexed {count} provider(s): {total_written} entries updated."
-    ))
+    if count == 0 && !errors.is_empty() {
+        return Err(format!("Indexing failed: {}", errors.join("; ")));
+    }
+    if errors.is_empty() {
+        Ok(format!(
+            "Indexed {count} provider(s): {total_written} entries updated."
+        ))
+    } else {
+        Ok(format!(
+            "Indexed {count} provider(s) ({total_written} entries); {} skipped.",
+            errors.len()
+        ))
+    }
 }
 
 /// Lists durable transfer jobs from `SQLite`.
 pub(crate) async fn list_transfers() -> Result<Vec<TransferJobRecord>, String> {
     let db = open_metadata_db(false)?;
     let jobs = db
-        .list_transfer_jobs(None, 100)
+        .list_transfer_jobs(None, 200)
         .await
         .map_err(|e| e.to_string())?;
     let _ = db.close().await;
@@ -545,8 +1172,16 @@ pub(crate) async fn enqueue_transfer(
     Ok(format!("Queued {} job {}", op_kind.as_str(), job.id))
 }
 
-/// Executes all ready queued transfer jobs until idle.
-pub(crate) async fn run_transfer_queue() -> Result<String, String> {
+/// Enqueues a durable local OS file upload into a virtual destination path.
+pub(crate) async fn enqueue_upload(
+    local_path: PathBuf,
+    dst_vp_str: String,
+) -> Result<String, String> {
+    let dst_vp = VirtualPath::parse(&dst_vp_str).map_err(|e| e.to_string())?;
+    let (dst_id, _) = dst_vp
+        .resolve()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Select a provider folder before uploading.".to_owned())?;
     let (_cfg, registry, _) = load_runtime()?;
     let db = open_metadata_db(true)?;
     let engine = TransferEngine::new(
@@ -554,15 +1189,128 @@ pub(crate) async fn run_transfer_queue() -> Result<String, String> {
         Arc::new(registry),
         TransferEngineConfig::default(),
     );
-    let summary = engine
-        .run_until_idle(&CancellationToken::new(), None)
+    let job = engine
+        .enqueue_local_transfer(
+            TransferOpKind::Upload,
+            local_path.display().to_string(),
+            None,
+            dst_vp.to_string(),
+            Some(dst_id.to_string()),
+            OverwritePolicy::Fail,
+        )
         .await
         .map_err(|e| e.to_string())?;
     let _ = db.close().await;
-    Ok(format!(
-        "Queue finished: {} completed, {} retried, {} failed, {} recovered.",
-        summary.completed, summary.retried, summary.failed, summary.recovered_on_startup
-    ))
+    Ok(format!("Queued upload job {}", job.id))
+}
+
+/// Enqueues a durable download from a virtual file path to a local OS path.
+pub(crate) async fn enqueue_download(
+    src_vp_str: String,
+    local_path: PathBuf,
+) -> Result<String, String> {
+    let src_vp = VirtualPath::parse(&src_vp_str).map_err(|e| e.to_string())?;
+    let (src_id, _) = src_vp
+        .resolve()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Cannot download namespace root.".to_owned())?;
+    let (_cfg, registry, _) = load_runtime()?;
+    let db = open_metadata_db(true)?;
+    let engine = TransferEngine::new(
+        db.clone(),
+        Arc::new(registry),
+        TransferEngineConfig::default(),
+    );
+    let job = engine
+        .enqueue_local_transfer(
+            TransferOpKind::Download,
+            src_vp.to_string(),
+            Some(src_id.to_string()),
+            local_path.display().to_string(),
+            None,
+            OverwritePolicy::Fail,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = db.close().await;
+    Ok(format!("Queued download job {}", job.id))
+}
+
+/// Streams live progress updates from [`TransferEngine::run_until_idle`] back to the UI.
+pub(crate) fn run_transfer_queue_stream() -> impl iced::futures::Stream<Item = TransferStreamEvent>
+{
+    iced::stream::channel(32, async |mut output| {
+        let setup = (|| {
+            let (_cfg, registry, _) = load_runtime()?;
+            let db = open_metadata_db(true)?;
+            Ok::<_, String>((registry, db))
+        })();
+
+        let (registry, db) = match setup {
+            Ok(pair) => pair,
+            Err(err) => {
+                let _ = output.send(TransferStreamEvent::Finished(Err(err))).await;
+                return;
+            }
+        };
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TransferStreamEvent>();
+        let last_emit = Arc::new(std::sync::Mutex::new((
+            Instant::now(),
+            None::<TransferJobState>,
+        )));
+        let cb: JobEventCallback = Arc::new(move |job_id, state, transferred, total| {
+            let should_send = if let Ok(mut guard) = last_emit.lock() {
+                let state_changed = guard.1 != Some(state);
+                let elapsed = guard.0.elapsed() >= Duration::from_millis(80);
+                if state_changed || elapsed {
+                    guard.0 = Instant::now();
+                    guard.1 = Some(state);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                true
+            };
+            if should_send {
+                let _ = tx.send(TransferStreamEvent::Progress {
+                    job_id: job_id.to_owned(),
+                    state,
+                    transferred_bytes: transferred,
+                    total_bytes: total,
+                });
+            }
+        });
+
+        let engine = TransferEngine::new(
+            db.clone(),
+            Arc::new(registry),
+            TransferEngineConfig::default(),
+        );
+        let run_handle = tokio::spawn(async move {
+            let res = engine
+                .run_until_idle(&CancellationToken::new(), Some(cb))
+                .await
+                .map_err(|e| e.to_string());
+            let _ = db.close().await;
+            res
+        });
+
+        while let Some(ev) = rx.recv().await {
+            let _ = output.send(ev).await;
+        }
+
+        let summary = match run_handle.await {
+            Ok(Ok(s)) => Ok(format!(
+                "Queue complete: {} completed, {} retried, {} failed, {} recovered.",
+                s.completed, s.retried, s.failed, s.recovered_on_startup
+            )),
+            Ok(Err(err)) => Err(err),
+            Err(err) => Err(format!("Transfer worker task failed: {err}")),
+        };
+        let _ = output.send(TransferStreamEvent::Finished(summary)).await;
+    })
 }
 
 /// Updates a job's lifecycle state (`pause`, `resume`, `cancel`, `retry`).
@@ -600,26 +1348,68 @@ pub(crate) async fn create_virtual_dir(path: String) -> Result<String, String> {
     let (_cfg, registry, _) = load_runtime()?;
     let (provider, rel) = registry.resolve(&vp).map_err(|e| e.to_string())?;
     provider.create_dir(&rel).await.map_err(|e| e.to_string())?;
-    Ok(format!("Created directory {vp}"))
+    Ok(format!("Created folder {vp}"))
 }
 
-/// Safely deletes a single confirmed file or empty directory.
-pub(crate) async fn delete_virtual_entry(path: String, is_dir: bool) -> Result<String, String> {
-    let vp = VirtualPath::parse(&path).map_err(|e| e.to_string())?;
+/// Safely deletes confirmed files or empty directories.
+pub(crate) async fn delete_virtual_entries(targets: Vec<(String, bool)>) -> Result<String, String> {
     let (_cfg, registry, _) = load_runtime()?;
-    let (provider, rel) = registry.resolve(&vp).map_err(|e| e.to_string())?;
-    if is_dir {
-        provider
-            .delete_empty_dir(&rel)
-            .await
-            .map_err(|e| e.to_string())?;
-    } else {
-        provider
-            .delete_file(&rel)
-            .await
-            .map_err(|e| e.to_string())?;
+    let mut deleted = 0usize;
+    let mut errors = Vec::new();
+    for (path, is_dir) in targets {
+        let vp = match VirtualPath::parse(&path) {
+            Ok(v) => v,
+            Err(e) => {
+                errors.push(e.to_string());
+                continue;
+            }
+        };
+        let (provider, rel) = match registry.resolve(&vp) {
+            Ok(r) => r,
+            Err(e) => {
+                errors.push(e.to_string());
+                continue;
+            }
+        };
+        let res = if is_dir {
+            provider.delete_empty_dir(&rel).await
+        } else {
+            provider.delete_file(&rel).await
+        };
+        match res {
+            Ok(()) => deleted += 1,
+            Err(e) => errors.push(format!("{path}: {e}")),
+        }
     }
-    Ok(format!("Deleted {vp}"))
+    if errors.is_empty() {
+        Ok(format!("Deleted {deleted} item(s)."))
+    } else if deleted == 0 {
+        Err(errors.join("; "))
+    } else {
+        Ok(format!(
+            "Deleted {deleted} item(s); {} failed ({})",
+            errors.len(),
+            errors.join("; ")
+        ))
+    }
+}
+
+/// Tests live connection health and quota for a single configured provider.
+pub(crate) async fn test_provider_connection(id: String) -> Result<String, String> {
+    let pid = ProviderId::new(&id).map_err(|e| e.to_string())?;
+    let (_cfg, registry, offline) = load_runtime()?;
+    if let Some(off) = offline.iter().find(|p| p.id == id) {
+        return Err(format!("{} is {}", off.name, off.health));
+    }
+    let provider = registry.get(&pid).map_err(|e| e.to_string())?;
+    let (health_label, is_online, _) = format_health(provider.health().await);
+    let quota = provider.quota().await.ok().unwrap_or_default();
+    let q_status = format_quota_status(quota.status);
+    if is_online {
+        Ok(format!("{pid}: {health_label} ({q_status})"))
+    } else {
+        Err(format!("{pid}: {health_label}"))
+    }
 }
 
 /// Opens a native OS folder picker dialog via `rfd`.
@@ -627,6 +1417,25 @@ pub(crate) async fn pick_local_folder() -> Option<PathBuf> {
     rfd::AsyncFileDialog::new()
         .set_title("Select Local Storage Folder for DriveQuilt")
         .pick_folder()
+        .await
+        .map(|h| h.path().to_path_buf())
+}
+
+/// Opens a native OS file picker dialog for uploading to a provider.
+pub(crate) async fn pick_upload_file() -> Option<PathBuf> {
+    rfd::AsyncFileDialog::new()
+        .set_title("Select File to Upload via DriveQuilt")
+        .pick_file()
+        .await
+        .map(|h| h.path().to_path_buf())
+}
+
+/// Opens a native OS save dialog for downloading a file from a provider.
+pub(crate) async fn pick_download_target(suggested_name: String) -> Option<PathBuf> {
+    rfd::AsyncFileDialog::new()
+        .set_title("Save Downloaded File")
+        .set_file_name(&suggested_name)
+        .save_file()
         .await
         .map(|h| h.path().to_path_buf())
 }
@@ -657,7 +1466,36 @@ pub(crate) async fn add_local_provider(
         })
         .map_err(|e| e.to_string())?;
         cfg.save_to(&cfg_path).map_err(|e| e.to_string())?;
-        Ok(format!("Added local provider '{pid}'."))
+        Ok(format!("Connected local storage '{pid}'."))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Saves BYO Google Desktop OAuth client credentials securely in the OS keyring.
+pub(crate) async fn save_google_oauth_client(
+    client_id: String,
+    client_secret: String,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        let cid = client_id.trim().to_owned();
+        if cid.is_empty() {
+            return Err("Google OAuth Client ID is required.".to_owned());
+        }
+        let secret = if client_secret.trim().is_empty() {
+            None
+        } else {
+            Some(secrecy::SecretString::from(client_secret.trim().to_owned()))
+        };
+        let cfg = OAuthClientConfig::google_desktop(cid, secret);
+        let store: Arc<dyn CredentialStore> = Arc::new(OsKeyringStore::default());
+        store.is_available().map_err(|e| e.to_string())?;
+        let cred_id = CredentialId::for_oauth_client(DEFAULT_GOOGLE_CLIENT_NAME);
+        let tokens = TokenManager::new(store, reqwest::Client::new());
+        tokens
+            .save_client_config(&cred_id, &cfg)
+            .map_err(|e| e.to_string())?;
+        Ok("Saved Google OAuth client securely in OS keyring.".to_owned())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -684,7 +1522,7 @@ pub(crate) async fn add_gdrive_account(
         let account_id = AccountId::new();
         let credential_ref =
             CredentialId::for_provider_account(pid.as_str(), &account_id.to_string());
-        let oauth_client_ref = CredentialId::for_oauth_client("google-desktop-default");
+        let oauth_client_ref = CredentialId::for_oauth_client(DEFAULT_GOOGLE_CLIENT_NAME);
         let cfg_path = default_config_path().map_err(|e| e.to_string())?;
         let mut cfg = DriveQuiltConfig::load_from(&cfg_path).map_err(|e| e.to_string())?;
         cfg.add_gdrive(GdriveAccountConfig {
@@ -701,8 +1539,160 @@ pub(crate) async fn add_gdrive_account(
         .map_err(|e| e.to_string())?;
         cfg.save_to(&cfg_path).map_err(|e| e.to_string())?;
         Ok(format!(
-            "Added Google Drive '{pid}' ({}). Run `drivequilt provider login {pid}` to sign in via browser.",
+            "Added Google Drive '{pid}' ({}). Click Sign In to authorize via browser.",
             scope.summary()
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Runs interactive `OAuth2` PKCE loopback sign-in for a configured Google Drive account.
+pub(crate) async fn login_google_drive(id: String) -> Result<String, String> {
+    let pid = ProviderId::new(&id).map_err(|e| e.to_string())?;
+    let cfg_path = default_config_path().map_err(|e| e.to_string())?;
+    let mut cfg = DriveQuiltConfig::load_from(&cfg_path).map_err(|e| e.to_string())?;
+    let gd = cfg
+        .find_gdrive(&pid)
+        .cloned()
+        .ok_or_else(|| format!("Google Drive provider '{pid}' not found."))?;
+
+    let store: Arc<dyn CredentialStore> = Arc::new(OsKeyringStore::default());
+    let http = NetworkPolicy::default()
+        .build_http_client()
+        .map_err(|e| e.to_string())?;
+    let tokens = TokenManager::new(Arc::clone(&store), http.clone());
+    let oauth_client = tokens
+        .load_client_config(&gd.oauth_client_ref)
+        .map_err(|_| {
+            "Configure your Google Desktop OAuth Client ID first in Connected Storage.".to_owned()
+        })?;
+
+    let listener = LoopbackListener::bind().await.map_err(|e| e.to_string())?;
+    let redirect_uri = listener.redirect_uri().to_owned();
+    let pkce = PkceSession::generate();
+    let auth_url =
+        build_authorization_url(&oauth_client, &redirect_uri, &[gd.scope.as_uri()], &pkce)
+            .map_err(|e| e.to_string())?;
+    open_system_browser(&auth_url).map_err(|e| e.to_string())?;
+
+    let cancel = CancellationToken::new();
+    let code = listener
+        .wait_for_code(&pkce, DEFAULT_CALLBACK_TIMEOUT, &cancel)
+        .await
+        .map_err(|e| e.to_string())?;
+    let token_set =
+        exchange_authorization_code(&http, &oauth_client, &code, &redirect_uri, &pkce.verifier)
+            .await
+            .map_err(|e| e.to_string())?;
+    tokens
+        .save_tokens(&gd.credential_ref, &token_set)
+        .map_err(|e| e.to_string())?;
+
+    // Best-effort remote identity cache (non-secret email / permission id for quota dedup).
+    let gcfg = GoogleDriveConfig::production(
+        gd.id.clone(),
+        gd.name.clone(),
+        gd.credential_ref.clone(),
+        oauth_client,
+        gd.scope,
+    );
+    let provider = GoogleDriveProvider::new(gcfg, http, tokens);
+    if let Ok((identity, _quota)) = provider.fetch_about().await
+        && let Some(entry) = cfg.find_gdrive_mut(&pid)
+    {
+        entry.remote_email = identity.email;
+        entry.remote_permission_id = identity.permission_id;
+        let _ = cfg.save_to(&cfg_path);
+    }
+
+    Ok(format!("Signed in to Google Drive '{pid}' securely."))
+}
+
+/// Registers a new `WebDAV` or Alpha Cloud provider storing credentials strictly in OS keyring.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn add_webdav_provider(
+    id: String,
+    name: String,
+    endpoint: String,
+    root: String,
+    username: String,
+    password: String,
+    allow_insecure_http: bool,
+    is_alpha_cloud: bool,
+    test_before_save: bool,
+) -> Result<String, String> {
+    let pid = ProviderId::new(&id).map_err(|e| e.to_string())?;
+    let label = if name.trim().is_empty() {
+        pid.to_string()
+    } else {
+        name.trim().to_owned()
+    };
+    let ep = endpoint.trim().to_owned();
+    let user = username.trim().to_owned();
+    let root_norm = if root.trim().is_empty() {
+        "/".to_owned()
+    } else {
+        root.trim().to_owned()
+    };
+    if ep.is_empty() || user.is_empty() || password.is_empty() {
+        return Err("Endpoint URL, username, and password are required.".to_owned());
+    }
+    let secret = secrecy::SecretString::from(password);
+
+    if test_before_save {
+        let test_cfg = WebDavConfig {
+            id: pid.clone(),
+            display_name: label.clone(),
+            endpoint: ep.clone(),
+            root: root_norm.clone(),
+            username: user.clone(),
+            password: secret.clone(),
+            allow_insecure_http,
+            disable_depth_infinity: true,
+            is_alpha_cloud,
+            network: NetworkPolicy::default(),
+        };
+        let probe = WebDavProvider::new(test_cfg).map_err(|e| e.to_string())?;
+        let (health_label, is_online, _) = format_health(probe.health().await);
+        if !is_online {
+            return Err(format!("Connection test failed: {health_label}"));
+        }
+    }
+
+    tokio::task::spawn_blocking(move || {
+        let account_id = AccountId::new();
+        let credential_ref =
+            CredentialId::for_provider_account(pid.as_str(), &account_id.to_string());
+        let store: Arc<dyn CredentialStore> = Arc::new(OsKeyringStore::default());
+        store.is_available().map_err(|e| e.to_string())?;
+        store
+            .save(&credential_ref, &secret)
+            .map_err(|e| e.to_string())?;
+
+        let cfg_path = default_config_path().map_err(|e| e.to_string())?;
+        let mut cfg = DriveQuiltConfig::load_from(&cfg_path).map_err(|e| e.to_string())?;
+        cfg.add_webdav(WebdavAccountConfig {
+            id: pid.clone(),
+            name: label,
+            account_id,
+            endpoint: ep,
+            root: root_norm,
+            username: user,
+            credential_ref,
+            allow_insecure_http,
+            disable_depth_infinity: true,
+            is_alpha_cloud,
+        })
+        .map_err(|e| e.to_string())?;
+        cfg.save_to(&cfg_path).map_err(|e| e.to_string())?;
+        Ok(format!(
+            "Connected {} '{pid}' securely.",
+            if is_alpha_cloud {
+                "Alpha Cloud"
+            } else {
+                "WebDAV"
+            }
         ))
     })
     .await
@@ -722,9 +1712,21 @@ pub(crate) async fn remove_provider(id: String) -> Result<String, String> {
             let _ = store.delete(&cred_id);
         }
         Ok(format!(
-            "Removed provider '{pid}' (files on disk/cloud untouched)."
+            "Removed provider '{pid}' (files on disk and cloud are untouched)."
         ))
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Runs `PRAGMA wal_checkpoint(TRUNCATE)` on the metadata database.
+pub(crate) async fn checkpoint_metadata_db() -> Result<String, String> {
+    let db = open_metadata_db(false)?;
+    db.checkpoint_truncate().await.map_err(|e| e.to_string())?;
+    let usage = db.disk_usage();
+    let _ = db.close().await;
+    Ok(format!(
+        "Metadata DB checkpointed (size now {}).",
+        crate::format::format_bytes(usage.total_bytes())
+    ))
 }

@@ -1,0 +1,287 @@
+//! Settings screen: Theme mode, layout preferences, indexing defaults,
+//! metadata DB maintenance, OS keyring status, keyboard shortcuts, and About.
+
+use iced::widget::{button, checkbox, column, container, row, space, text};
+use iced::{Alignment, Element, Length};
+
+use crate::components::{self, badge, card, h_divider, kv_row};
+use crate::format::format_bytes;
+use crate::icons::{self, Icon};
+use crate::state::{DriveQuiltApp, ExplorerViewMode, Message};
+use crate::theme::{
+    self, FS_BODY, FS_CAPTION, FS_HEADING, FS_MICRO, FS_SMALL, FS_TITLE, ICON_SM, R_MD, SP_LG,
+    SP_MD, SP_SM, ThemeMode,
+};
+
+const SHORTCUTS: [(&str, &str); 9] = [
+    ("Ctrl + K / Ctrl + F", "Focus universal search bar"),
+    ("Ctrl + B", "Collapse or expand sidebar"),
+    ("Ctrl + R", "Refresh storage status & files"),
+    ("Ctrl + A", "Select all entries in Explorer"),
+    ("Delete", "Confirm delete selected items"),
+    ("Escape", "Close menus, dialogs, or modals"),
+    ("Ctrl + 1 .. 7", "Jump between primary views"),
+    ("Ctrl + ,", "Open Settings"),
+    ("Right-click / ⋮", "Open file context menu"),
+];
+
+/// Renders the Settings screen.
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
+    let t = theme::tokens(dark);
+
+    let header = column![
+        text("Settings").size(FS_TITLE).color(t.text_primary),
+        text("Appearance, workspace behavior, metadata database, security, and shortcuts.")
+            .size(FS_SMALL)
+            .color(t.text_muted),
+    ]
+    .spacing(2);
+
+    // Appearance Card
+    let appearance = card(
+        column![
+            text("Appearance").size(FS_HEADING).color(t.text_primary),
+            text("Choose your preferred color theme. Changes apply instantly and persist locally.")
+                .size(FS_CAPTION)
+                .color(t.text_muted),
+            h_divider(dark),
+            row![
+                theme_option(Icon::Moon, "Dark", ThemeMode::Dark, app.theme_mode, dark),
+                theme_option(Icon::Sun, "Light", ThemeMode::Light, app.theme_mode, dark),
+                theme_option(
+                    Icon::Monitor,
+                    "Follow System",
+                    ThemeMode::System,
+                    app.theme_mode,
+                    dark
+                ),
+            ]
+            .spacing(SP_MD),
+        ]
+        .spacing(SP_SM),
+        dark,
+    )
+    .width(Length::Fill);
+
+    // Workspace & Indexing Preferences
+    let workspace = card(
+        column![
+            text("Workspace & Indexing").size(FS_HEADING).color(t.text_primary),
+            h_divider(dark),
+            row![
+                column![
+                    text("Default Explorer View").size(FS_SMALL).color(t.text_primary),
+                    text("Switch between dense sortable table and visual tile grid.")
+                        .size(FS_MICRO)
+                        .color(t.text_muted),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                button(text("List").size(FS_CAPTION))
+                    .padding([6, 12])
+                    .style(theme::btn_chip(dark, app.explorer_view_mode == ExplorerViewMode::List))
+                    .on_press(Message::SetExplorerViewMode(ExplorerViewMode::List)),
+                button(text("Grid").size(FS_CAPTION))
+                    .padding([6, 12])
+                    .style(theme::btn_chip(dark, app.explorer_view_mode == ExplorerViewMode::Grid))
+                    .on_press(Message::SetExplorerViewMode(ExplorerViewMode::Grid)),
+            ]
+            .spacing(SP_SM)
+            .align_y(Alignment::Center),
+            h_divider(dark),
+            checkbox(app.sidebar_collapsed)
+                .label("Start with compact icon-only sidebar")
+                .size(15)
+                .text_size(FS_SMALL)
+                .style(theme::styled_checkbox(dark))
+                .on_toggle(|_| Message::ToggleSidebar),
+            checkbox(app.index_content_mode)
+                .label("Enable content fingerprinting during indexing (slower; computes BLAKE3 partial hashes)")
+                .size(15)
+                .text_size(FS_SMALL)
+                .style(theme::styled_checkbox(dark))
+                .on_toggle(Message::SetIndexContentMode),
+        ]
+        .spacing(SP_SM),
+        dark,
+    )
+    .width(Length::Fill);
+
+    // Security & Data Card
+    let (vault_ok, db_path, cfg_path, db_size_str, schema_str) = if let Some(snap) = &app.dashboard
+    {
+        let db_sz = snap.db_stats.as_ref().map_or_else(
+            || "—".to_owned(),
+            |s| format_bytes(s.disk_usage.total_bytes()),
+        );
+        let sv = snap
+            .db_stats
+            .as_ref()
+            .map_or_else(|| "—".to_owned(), |s| format!("v{}", s.schema_version));
+        (
+            snap.vault_available,
+            snap.db_path.clone(),
+            snap.config_path.clone(),
+            db_sz,
+            sv,
+        )
+    } else {
+        (
+            false,
+            "—".to_owned(),
+            "—".to_owned(),
+            "—".to_owned(),
+            "—".to_owned(),
+        )
+    };
+
+    let data_card = card(
+        column![
+            row![
+                text("Security & Metadata Database")
+                    .size(FS_HEADING)
+                    .color(t.text_primary)
+                    .width(Length::Fill),
+                badge(
+                    if vault_ok {
+                        "Keyring ready"
+                    } else {
+                        "Keyring unavailable"
+                    },
+                    if vault_ok { t.success } else { t.warning },
+                    if vault_ok {
+                        t.success_soft
+                    } else {
+                        t.warning_soft
+                    },
+                ),
+            ]
+            .align_y(Alignment::Center),
+            h_divider(dark),
+            kv_row("Config File", cfg_path, dark),
+            kv_row("Metadata DB", db_path, dark),
+            kv_row(
+                "DB Size",
+                format!("{db_size_str} (schema {schema_str})"),
+                dark
+            ),
+            kv_row("Secrets", "Zero plaintext credentials stored on disk", dark),
+            row![
+                space().width(Length::Fill),
+                components::secondary_btn(
+                    Icon::Database,
+                    "Checkpoint SQLite WAL",
+                    dark,
+                    Some(Message::CheckpointDb),
+                ),
+            ],
+        ]
+        .spacing(SP_SM),
+        dark,
+    )
+    .width(Length::Fill);
+
+    // Keyboard shortcuts card
+    let mut sc_col = column![
+        text("Keyboard Shortcuts")
+            .size(FS_HEADING)
+            .color(t.text_primary),
+        h_divider(dark),
+    ]
+    .spacing(6);
+    for (keys, desc) in SHORTCUTS {
+        sc_col = sc_col.push(
+            row![
+                container(
+                    text(keys)
+                        .size(FS_MICRO)
+                        .font(iced::Font::MONOSPACE)
+                        .color(t.accent),
+                )
+                .padding([3, 8])
+                .width(176)
+                .style(theme::flat_surface(t.accent_soft, t.border_subtle, R_MD)),
+                text(desc).size(FS_CAPTION).color(t.text_secondary),
+            ]
+            .spacing(SP_MD)
+            .align_y(Alignment::Center),
+        );
+    }
+    let shortcuts_card = card(sc_col, dark).width(Length::Fill);
+
+    // About DriveQuilt
+    let about_card = card(
+        row![
+            container(icons::icon(Icon::BrandLogo, 28.0, t.accent))
+                .width(46)
+                .height(46)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(theme::flat_surface(t.accent_soft, iced::Color::TRANSPARENT, R_MD)),
+            column![
+                text(format!("DriveQuilt {}", env!("CARGO_PKG_VERSION")))
+                    .size(FS_BODY)
+                    .color(t.text_primary),
+                text("Native Rust desktop storage manager powered by Iced 0.14, Apache OpenDAL, and SQLite FTS5.")
+                    .size(FS_CAPTION)
+                    .color(t.text_muted),
+                text("License: MIT OR Apache-2.0 · Zero Electron, zero telemetry.")
+                    .size(FS_MICRO)
+                    .color(t.text_muted),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+        ]
+        .spacing(SP_MD)
+        .align_y(Alignment::Center),
+        dark,
+    )
+    .width(Length::Fill);
+
+    components::slim_scroll(
+        container(
+            column![
+                header,
+                appearance,
+                workspace,
+                data_card,
+                shortcuts_card,
+                about_card
+            ]
+            .spacing(SP_LG)
+            .max_width(880)
+            .width(Length::Fill),
+        )
+        .padding([20, 24])
+        .width(Length::Fill),
+        dark,
+    )
+    .height(Length::Fill)
+    .into()
+}
+
+fn theme_option<'a>(
+    ic: Icon,
+    label: &'static str,
+    mode: ThemeMode,
+    current: ThemeMode,
+    dark: bool,
+) -> Element<'a, Message> {
+    let t = theme::tokens(dark);
+    let active = mode == current;
+    let fg = if active { t.accent } else { t.text_primary };
+    button(
+        row![
+            icons::icon(ic, ICON_SM, fg),
+            text(label).size(FS_SMALL).color(fg),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([10, 16])
+    .style(theme::btn_card(dark, active))
+    .on_press(Message::SetThemeMode(mode))
+    .into()
+}

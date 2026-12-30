@@ -1,0 +1,426 @@
+//! Opt-in GPU screenshot capture driver (`--features ui-capture`) for visual QA.
+//!
+//! Never compiled into default production builds. Reads `DRIVEQUILT_CAPTURE_DIR` and
+//! `DRIVEQUILT_CAPTURE_MODE` (`onboarding` or `populated`), navigates every major screen
+//! in both Dark and Light themes at `1280×720`, `1920×1080`, and simulated `1.5×` DPI,
+//! captures real `wgpu` framebuffer RGBA images via `iced::window::screenshot`, and exits.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use iced::{Size, Task, window};
+
+use crate::state::{self, ConnectProviderKind, DriveQuiltApp, ExplorerViewMode, Message, NavTab};
+use crate::theme::ThemeMode;
+
+/// One scripted UI step before taking a real GPU screenshot.
+struct Shot {
+    name: &'static str,
+    size: Option<Size>,
+    delay_ms: u64,
+    actions: Vec<Action>,
+}
+
+enum Action {
+    Theme(ThemeMode),
+    Tab(NavTab),
+    Nav(String),
+    ViewMode(ExplorerViewMode),
+    Sidebar(bool),
+    Search(String),
+    SelectFirstFile,
+    ConnectModal(Option<ConnectProviderKind>),
+}
+
+/// Active screenshot script state.
+pub(crate) struct CapturePlan {
+    out_dir: PathBuf,
+    shots: Vec<Shot>,
+    index: usize,
+    scale_factor: f32,
+}
+
+impl CapturePlan {
+    /// Returns a capture plan if `DRIVEQUILT_CAPTURE_DIR` is set.
+    pub(crate) fn from_env() -> Option<Self> {
+        let dir = std::env::var_os("DRIVEQUILT_CAPTURE_DIR")?;
+        let mode =
+            std::env::var("DRIVEQUILT_CAPTURE_MODE").unwrap_or_else(|_| "populated".to_owned());
+        let scale_factor: f32 = std::env::var("DRIVEQUILT_CAPTURE_SCALE")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1.0);
+        let out_dir = PathBuf::from(dir);
+        let _ = std::fs::create_dir_all(&out_dir);
+        let shots = if mode == "onboarding" {
+            onboarding_shots()
+        } else if mode == "hidpi" {
+            hidpi_shots()
+        } else {
+            populated_shots()
+        };
+        Some(Self {
+            out_dir,
+            shots,
+            index: 0,
+            scale_factor,
+        })
+    }
+
+    pub(crate) fn empty() -> Self {
+        Self {
+            out_dir: PathBuf::from("."),
+            shots: Vec::new(),
+            index: 0,
+            scale_factor: 1.0,
+        }
+    }
+
+    pub(crate) const fn scale_factor(&self) -> f32 {
+        self.scale_factor
+    }
+}
+
+fn onboarding_shots() -> Vec<Shot> {
+    vec![
+        Shot {
+            name: "onboarding_dark_1280x720",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 900,
+            actions: vec![Action::Theme(ThemeMode::Dark), Action::Tab(NavTab::Home)],
+        },
+        Shot {
+            name: "onboarding_light_1280x720",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 350,
+            actions: vec![Action::Theme(ThemeMode::Light)],
+        },
+    ]
+}
+
+fn hidpi_shots() -> Vec<Shot> {
+    vec![
+        Shot {
+            name: "dashboard_dark_hidpi_150",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 1000,
+            actions: vec![Action::Theme(ThemeMode::Dark), Action::Tab(NavTab::Home)],
+        },
+        Shot {
+            name: "explorer_light_hidpi_150",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 600,
+            actions: vec![
+                Action::Theme(ThemeMode::Light),
+                Action::Tab(NavTab::Files),
+                Action::Nav("/workspace".to_owned()),
+            ],
+        },
+    ]
+}
+
+fn populated_shots() -> Vec<Shot> {
+    vec![
+        Shot {
+            name: "dashboard_dark_1280x720",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 1100,
+            actions: vec![Action::Theme(ThemeMode::Dark), Action::Tab(NavTab::Home)],
+        },
+        Shot {
+            name: "dashboard_light_1280x720",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 400,
+            actions: vec![Action::Theme(ThemeMode::Light)],
+        },
+        Shot {
+            name: "dashboard_dark_1920x1080",
+            size: Some(Size::new(1920.0, 1080.0)),
+            delay_ms: 450,
+            actions: vec![Action::Theme(ThemeMode::Dark)],
+        },
+        Shot {
+            name: "sidebar_collapsed_dark",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 350,
+            actions: vec![Action::Sidebar(true)],
+        },
+        Shot {
+            name: "explorer_list_dark",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 700,
+            actions: vec![
+                Action::Sidebar(false),
+                Action::ViewMode(ExplorerViewMode::List),
+                Action::Nav("/workspace".to_owned()),
+            ],
+        },
+        Shot {
+            name: "explorer_details_dark",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 450,
+            actions: vec![Action::SelectFirstFile],
+        },
+        Shot {
+            name: "explorer_list_light",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 350,
+            actions: vec![Action::Theme(ThemeMode::Light)],
+        },
+        Shot {
+            name: "explorer_grid_dark",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 350,
+            actions: vec![
+                Action::Theme(ThemeMode::Dark),
+                Action::ViewMode(ExplorerViewMode::Grid),
+            ],
+        },
+        Shot {
+            name: "recent_dark",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 600,
+            actions: vec![Action::Tab(NavTab::Recent)],
+        },
+        Shot {
+            name: "recent_light",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 350,
+            actions: vec![Action::Theme(ThemeMode::Light)],
+        },
+        Shot {
+            name: "search_dark",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 650,
+            actions: vec![
+                Action::Theme(ThemeMode::Dark),
+                Action::Search("report".to_owned()),
+            ],
+        },
+        Shot {
+            name: "transfers_dark",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 550,
+            actions: vec![Action::Tab(NavTab::Transfers)],
+        },
+        Shot {
+            name: "transfers_light",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 350,
+            actions: vec![Action::Theme(ThemeMode::Light)],
+        },
+        Shot {
+            name: "storage_dark",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 600,
+            actions: vec![Action::Theme(ThemeMode::Dark), Action::Tab(NavTab::Storage)],
+        },
+        Shot {
+            name: "connect_modal_dark",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 300,
+            actions: vec![Action::ConnectModal(Some(ConnectProviderKind::WebDav))],
+        },
+        Shot {
+            name: "analytics_dark",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 650,
+            actions: vec![Action::ConnectModal(None), Action::Tab(NavTab::Analytics)],
+        },
+        Shot {
+            name: "analytics_light",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 350,
+            actions: vec![Action::Theme(ThemeMode::Light)],
+        },
+        Shot {
+            name: "settings_dark",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 350,
+            actions: vec![
+                Action::Theme(ThemeMode::Dark),
+                Action::Tab(NavTab::Settings),
+            ],
+        },
+        Shot {
+            name: "settings_light",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 350,
+            actions: vec![Action::Theme(ThemeMode::Light)],
+        },
+    ]
+}
+
+/// Wrapper message for capture harness.
+#[derive(Debug, Clone)]
+pub(crate) enum CaptureMsg {
+    App(Message),
+    StepReady,
+    GotScreenshot(window::Screenshot),
+}
+
+pub(crate) struct CaptureApp {
+    inner: DriveQuiltApp,
+    plan: CapturePlan,
+}
+
+impl CaptureApp {
+    pub(crate) fn boot(plan: CapturePlan) -> (Self, Task<CaptureMsg>) {
+        let (inner, init_task) = state::boot();
+        let app = Self { inner, plan };
+        let delay = app.plan.shots.first().map_or(500, |s| s.delay_ms);
+        let resize_task =
+            app.plan
+                .shots
+                .first()
+                .and_then(|s| s.size)
+                .map_or_else(Task::none, |sz| {
+                    window::oldest()
+                        .then(move |id| id.map_or_else(Task::none, |wid| window::resize(wid, sz)))
+                });
+        let timer = Task::perform(
+            async move { tokio::time::sleep(Duration::from_millis(delay)).await },
+            |()| CaptureMsg::StepReady,
+        );
+        (
+            app,
+            Task::batch([init_task.map(CaptureMsg::App), resize_task, timer]),
+        )
+    }
+
+    pub(crate) fn update(app: &mut Self, msg: CaptureMsg) -> Task<CaptureMsg> {
+        match msg {
+            CaptureMsg::App(m) => state::update(&mut app.inner, m).map(CaptureMsg::App),
+            CaptureMsg::StepReady => window::oldest().then(|id| {
+                id.map_or_else(iced::exit, |wid| {
+                    window::screenshot(wid).map(CaptureMsg::GotScreenshot)
+                })
+            }),
+            CaptureMsg::GotScreenshot(shot) => {
+                if let Some(spec) = app.plan.shots.get(app.plan.index) {
+                    let bmp_path = app.plan.out_dir.join(format!("{}.bmp", spec.name));
+                    let _ = write_bmp(&bmp_path, shot.size.width, shot.size.height, &shot.rgba);
+                }
+                app.plan.index += 1;
+                if app.plan.index >= app.plan.shots.len() {
+                    return iced::exit();
+                }
+                let next = &app.plan.shots[app.plan.index];
+                let delay = next.delay_ms;
+                let size_opt = next.size;
+                let mut tasks: Vec<Task<CaptureMsg>> = Vec::new();
+                for act in &next.actions {
+                    let t = apply_action(&mut app.inner, act);
+                    tasks.push(t.map(CaptureMsg::App));
+                }
+                if let Some(sz) = size_opt {
+                    tasks.push(
+                        window::oldest().then(move |id| {
+                            id.map_or_else(Task::none, |wid| window::resize(wid, sz))
+                        }),
+                    );
+                }
+                tasks.push(Task::perform(
+                    async move { tokio::time::sleep(Duration::from_millis(delay)).await },
+                    |()| CaptureMsg::StepReady,
+                ));
+                Task::batch(tasks)
+            }
+        }
+    }
+
+    pub(crate) fn view(app: &Self) -> iced::Element<'_, CaptureMsg> {
+        crate::views::view(&app.inner).map(CaptureMsg::App)
+    }
+
+    pub(crate) fn theme(app: &Self) -> iced::Theme {
+        crate::theme::active_theme(app.inner.is_dark())
+    }
+
+    pub(crate) fn scale_factor(app: &Self) -> f32 {
+        app.plan.scale_factor()
+    }
+}
+
+fn apply_action(app: &mut DriveQuiltApp, action: &Action) -> Task<Message> {
+    match action {
+        Action::Theme(mode) => {
+            app.theme_mode = *mode;
+            Task::none()
+        }
+        Action::Tab(tab) => state::update(app, Message::SwitchTab(*tab)),
+        Action::Nav(p) => state::update(app, Message::NavigateTo(p.clone())),
+        Action::ViewMode(m) => {
+            app.explorer_view_mode = *m;
+            Task::none()
+        }
+        Action::Sidebar(c) => {
+            app.sidebar_collapsed = *c;
+            Task::none()
+        }
+        Action::Search(q) => {
+            app.search_query.clone_from(q);
+            app.active_tab = NavTab::Search;
+            state::update(app, Message::RunSearch)
+        }
+        Action::SelectFirstFile => {
+            if let Some(entry) = app
+                .explorer_entries
+                .iter()
+                .find(|e| !e.is_dir && e.name.ends_with(".md"))
+                .or_else(|| app.explorer_entries.iter().find(|e| !e.is_dir))
+                .cloned()
+            {
+                state::update(app, Message::ClickEntry(entry))
+            } else {
+                Task::none()
+            }
+        }
+        Action::ConnectModal(kind) => {
+            app.connect_modal = *kind;
+            Task::none()
+        }
+    }
+}
+
+/// Writes an uncompressed 24-bit bottom-up BMP (zero dependencies, converted to PNG right after).
+fn write_bmp(path: &PathBuf, width: u32, height: u32, rgba: &[u8]) -> std::io::Result<()> {
+    let row_stride = ((width * 3 + 3) / 4) * 4;
+    let img_size = row_stride * height;
+    let file_size = 54 + img_size;
+    let mut buf = Vec::with_capacity(file_size as usize);
+
+    // BMP file header (14 bytes)
+    buf.extend_from_slice(b"BM");
+    buf.extend_from_slice(&file_size.to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf.extend_from_slice(&54u32.to_le_bytes());
+    // DIB header BITMAPINFOHEADER (40 bytes)
+    buf.extend_from_slice(&40u32.to_le_bytes());
+    buf.extend_from_slice(&width.to_le_bytes());
+    buf.extend_from_slice(&height.to_le_bytes());
+    buf.extend_from_slice(&1u16.to_le_bytes()); // planes
+    buf.extend_from_slice(&24u16.to_le_bytes()); // bpp
+    buf.extend_from_slice(&0u32.to_le_bytes()); // compression
+    buf.extend_from_slice(&img_size.to_le_bytes());
+    buf.extend_from_slice(&2835u32.to_le_bytes());
+    buf.extend_from_slice(&2835u32.to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes());
+
+    let pad = (row_stride - width * 3) as usize;
+    for y in (0..height).rev() {
+        for x in 0..width {
+            let i = ((y * width + x) * 4) as usize;
+            if i + 2 < rgba.len() {
+                buf.push(rgba[i + 2]); // B
+                buf.push(rgba[i + 1]); // G
+                buf.push(rgba[i]); // R
+            } else {
+                buf.extend_from_slice(&[0, 0, 0]);
+            }
+        }
+        buf.extend(std::iter::repeat_n(0u8, pad));
+    }
+    std::fs::write(path, buf)
+}

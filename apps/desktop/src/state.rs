@@ -1,71 +1,270 @@
-//! Elm-architecture application state, navigation tabs, and message definitions.
+//! Elm-architecture application state, navigation, modals, shortcuts, and pure reducers.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use drivequilt_metadata::{TransferJobRecord, TransferJobState, TransferOpKind};
-use iced::Task;
+use iced::keyboard::{self, Key, Modifiers};
+use iced::widget::{operation, scrollable};
+use iced::{Task, window};
 
-use crate::backend::{self, DashboardSnapshot, ExplorerEntry, ExplorerListing, SearchOutcome};
-use crate::format::{join_virtual_path, parent_virtual_path};
+use crate::backend::{
+    self, AnalyticsSnapshot, DashboardSnapshot, ExplorerEntry, ExplorerListing, FilePreview,
+    RecentFileEntry, SearchOutcome, TransferStreamEvent, UiPreferences,
+};
+use crate::format::{
+    basename, is_previewable_text, join_virtual_path, now_epoch_ms, parent_virtual_path, slugify_id,
+};
+use crate::theme::{TOAST_AUTO_DISMISS_MS, ThemeMode};
 
-/// Primary navigation sections inside the sidebar.
+/// Primary navigation sections inside the collapsible sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum NavTab {
-    /// Combined storage summary, provider health, and index status.
+    /// Storage overview (or First Launch Onboarding when no providers are connected).
     #[default]
-    Dashboard,
+    Home,
     /// Unified virtual file explorer across online & offline providers.
-    Explorer,
-    /// Global `SQLite` FTS5 search.
+    Files,
+    /// Recently modified indexed files across all providers.
+    Recent,
+    /// Global `SQLite` FTS5 search with structured filter chips.
     Search,
-    /// Persistent `transfer_jobs` queue manager.
+    /// Durable transfer queue manager with live streaming speed & ETA.
     Transfers,
-    /// Connect/remove accounts and toggle light/dark theme.
-    Accounts,
+    /// Connected storage accounts and guided connection workflows.
+    Storage,
+    /// Storage analytics, provider/category distribution, and index history.
+    Analytics,
+    /// Appearance, defaults, database maintenance, shortcuts, and about.
+    Settings,
 }
 
-/// Confirmable pending destructive action (prevents accidental deletes).
+/// Explorer layout mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ExplorerViewMode {
+    /// Dense tabular list with sortable columns.
+    #[default]
+    List,
+    /// Spacious visual tile grid.
+    Grid,
+}
+
+/// Sortable column in the File Explorer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SortColumn {
+    /// Alphabetical filename.
+    #[default]
+    Name,
+    /// File size in bytes.
+    Size,
+    /// Last modification timestamp.
+    Modified,
+    /// Entry type / extension.
+    Type,
+}
+
+/// Sort direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SortDir {
+    /// Ascending order.
+    #[default]
+    Asc,
+    /// Descending order.
+    Desc,
+}
+
+/// Filter pill active inside the Transfer Manager.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum TransferFilter {
+    /// All jobs.
+    #[default]
+    All,
+    /// Queued, running, verifying, or paused jobs.
+    Active,
+    /// Completed jobs.
+    Completed,
+    /// Failed or cancelled jobs.
+    Failed,
+}
+
+/// Guided provider connection modal flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConnectProviderKind {
+    /// Local filesystem directory.
+    Local,
+    /// Google Drive (BYO Desktop OAuth).
+    GoogleDrive,
+    /// Alpha Cloud `WebDAV` server.
+    AlphaCloud,
+    /// Generic `WebDAV` server.
+    WebDav,
+}
+
+/// Confirmation dialog payload preventing accidental destructive operations.
 #[derive(Debug, Clone)]
-pub(crate) struct PendingDelete {
-    /// Unified virtual path to delete.
-    pub(crate) virtual_path: String,
-    /// Whether target is an empty directory.
-    pub(crate) is_dir: bool,
+pub(crate) enum ConfirmDialog {
+    /// Permanently delete selected file(s) or empty directory(s).
+    DeleteEntries(Vec<ExplorerEntry>),
+    /// Disconnect a configured provider (never deletes user files).
+    RemoveProvider {
+        /// Provider slug ID.
+        id: String,
+        /// Human-readable display name.
+        name: String,
+    },
 }
 
-/// Root state for the `DriveQuilt` native `Iced` desktop application.
+/// Severity of toast notifications and notification center entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoticeSeverity {
+    /// Informational message.
+    Info,
+    /// Completed action.
+    Success,
+    /// Warning / caution.
+    Warning,
+    /// Failure / error.
+    Error,
+}
+
+/// Transient toast notification.
+#[derive(Debug, Clone)]
+pub(crate) struct ToastItem {
+    /// Unique monotonic ID.
+    pub(crate) id: u64,
+    /// Severity tint.
+    pub(crate) severity: NoticeSeverity,
+    /// Short body text.
+    pub(crate) message: String,
+}
+
+/// Persistent notification entry inside the bell popover.
+#[derive(Debug, Clone)]
+pub(crate) struct NotificationItem {
+    /// Severity tint.
+    pub(crate) severity: NoticeSeverity,
+    /// Body text.
+    pub(crate) message: String,
+    /// Epoch ms when emitted.
+    pub(crate) timestamp_ms: i64,
+    /// Whether user has opened the popover since it arrived.
+    pub(crate) read: bool,
+}
+
+/// Live throughput statistics calculated strictly from real progress callbacks.
+#[derive(Debug, Clone)]
+pub(crate) struct TransferLiveStat {
+    /// Instantaneous smoothed speed in bytes/sec.
+    pub(crate) speed_bps: f64,
+    /// Estimated remaining seconds if `total_bytes` is known and speed > 0.
+    pub(crate) eta_secs: Option<u64>,
+    /// Last sampled byte count.
+    pub(crate) last_bytes: u64,
+    /// Last sample instant.
+    pub(crate) last_at: Instant,
+}
+
+/// Root state for the redesigned `DriveQuilt` native `Iced` desktop application.
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct DriveQuiltApp {
+    // Shell & theme state
     /// Active navigation section.
     pub(crate) active_tab: NavTab,
-    /// Theme toggle (`true` = dark Slate/Indigo).
-    pub(crate) dark_mode: bool,
-    /// Status banner message (shown subtly in footer).
-    pub(crate) status_message: String,
-    /// Whether the last status message represents an error.
-    pub(crate) status_is_error: bool,
-    /// Whether an async backend operation is currently running.
+    /// Theme preference (`Dark`, `Light`, `System`).
+    pub(crate) theme_mode: ThemeMode,
+    /// Current OS dark preference (updated via `system::theme_changes`).
+    pub(crate) system_dark: bool,
+    /// Whether left sidebar is collapsed to icon rail.
+    pub(crate) sidebar_collapsed: bool,
+    /// Whether background async work is running.
     pub(crate) busy: bool,
+    /// Whether transfer worker stream is currently running.
+    pub(crate) transfers_running: bool,
+    /// Subtle footer status message.
+    pub(crate) status_message: String,
+    /// Whether footer status reflects an error.
+    pub(crate) status_is_error: bool,
+    /// Whether user explicitly dismissed onboarding to inspect Home anyway.
+    pub(crate) onboarding_dismissed: bool,
+    /// Current window width in logical pixels (for responsive grid columns / layout).
+    pub(crate) window_width: f32,
+    /// Current window height in logical pixels (for Explorer virtualization window).
+    pub(crate) window_height: f32,
+    /// Currently pressed keyboard modifiers.
+    pub(crate) modifiers: Modifiers,
 
-    // Dashboard state
+    // Top bar universal search & notifications
+    /// Quick universal search text inside top toolbar.
+    pub(crate) quick_search: String,
+    /// Notifications popover open state.
+    pub(crate) notifications_open: bool,
+    /// Notification history list (newest first).
+    pub(crate) notifications: Vec<NotificationItem>,
+    /// Active transient toasts.
+    pub(crate) toasts: Vec<ToastItem>,
+    /// Next toast ID counter.
+    next_toast_id: u64,
+
+    // Dashboard & global snapshot
     /// Last loaded dashboard snapshot.
     pub(crate) dashboard: Option<DashboardSnapshot>,
+    /// Whether dashboard is currently loading for first time.
+    pub(crate) dashboard_loading: bool,
+    /// Default indexing mode (`false` = shallow, `true` = content).
+    pub(crate) index_content_mode: bool,
+
+    // Recent files
+    /// Loaded recent files list.
+    pub(crate) recent_files: Vec<RecentFileEntry>,
+    /// Whether recent files view is loading.
+    pub(crate) recent_loading: bool,
+
+    // Analytics
+    /// Loaded analytics snapshot.
+    pub(crate) analytics: Option<AnalyticsSnapshot>,
+    /// Whether analytics view is loading.
+    pub(crate) analytics_loading: bool,
 
     // Explorer state
     /// Current virtual directory path.
     pub(crate) current_path: String,
-    /// Current directory entries.
+    /// Back history stack.
+    pub(crate) nav_back: Vec<String>,
+    /// Forward history stack.
+    pub(crate) nav_forward: Vec<String>,
+    /// Current directory entries (sorted cleanly on load/sort change).
     pub(crate) explorer_entries: Vec<ExplorerEntry>,
+    /// Whether explorer directory is currently loading (shows skeleton state).
+    pub(crate) explorer_loading: bool,
     /// True if explorer listing came from offline `SQLite` cache.
     pub(crate) explorer_offline: bool,
-    /// Currently selected entry for metadata inspector.
-    pub(crate) selected_entry: Option<ExplorerEntry>,
-    /// New folder name input.
+    /// List vs Grid view toggle.
+    pub(crate) explorer_view_mode: ExplorerViewMode,
+    /// Sort column.
+    pub(crate) sort_col: SortColumn,
+    /// Sort direction.
+    pub(crate) sort_dir: SortDir,
+    /// Whether right-hand file details panel is visible.
+    pub(crate) details_panel_open: bool,
+    /// Multi-selected virtual paths.
+    pub(crate) selected_paths: BTreeSet<String>,
+    /// Primary focused/active entry shown in Details panel.
+    pub(crate) active_entry: Option<ExplorerEntry>,
+    /// Last scroll offset in pixels (for virtualized rendering window).
+    pub(crate) explorer_scroll_y: f32,
+    /// Inline bounded text preview state.
+    pub(crate) file_preview: Option<FilePreview>,
+    /// Preview loading flag.
+    pub(crate) preview_loading: bool,
+    /// New folder name input & inline bar open flag.
+    pub(crate) new_folder_open: bool,
+    /// New folder name input value.
     pub(crate) new_dir_name: String,
-    /// Destination virtual path for queueing Copy/Move from explorer.
+    /// Destination virtual path input for copy/move in details panel.
     pub(crate) transfer_dst_input: String,
-    /// Explicit confirmation state before deleting.
-    pub(crate) pending_delete: Option<PendingDelete>,
+    /// Entry context menu state (open when `Some`).
+    pub(crate) context_menu_entry: Option<ExplorerEntry>,
 
     // Search state
     /// Current search query input.
@@ -74,12 +273,26 @@ pub(crate) struct DriveQuiltApp {
     pub(crate) search_outcome: Option<SearchOutcome>,
     /// Pagination offset for search results.
     pub(crate) search_offset: usize,
+    /// Search loading flag.
+    pub(crate) search_loading: bool,
 
     // Transfer queue state
     /// Current rows from `transfer_jobs`.
     pub(crate) transfers: Vec<TransferJobRecord>,
+    /// Active filter pill on Transfers screen.
+    pub(crate) transfer_filter: TransferFilter,
+    /// Real live speed & ETA map keyed by job ID.
+    pub(crate) transfer_live: BTreeMap<String, TransferLiveStat>,
 
-    // Accounts wizard inputs
+    // Overlays & modals
+    /// Guided provider connection modal (`None` when closed).
+    pub(crate) connect_modal: Option<ConnectProviderKind>,
+    /// Confirmation modal (`None` when closed).
+    pub(crate) confirm_dialog: Option<ConfirmDialog>,
+    /// Testing connection indicator (provider ID currently probing).
+    pub(crate) testing_provider_id: Option<String>,
+
+    // Guided connection form inputs
     /// Local provider ID slug input.
     pub(crate) add_local_id: String,
     /// Local provider display name input.
@@ -92,133 +305,305 @@ pub(crate) struct DriveQuiltApp {
     pub(crate) add_gdrive_name: String,
     /// Google Drive full access opt-in (`drive` vs default `drive.file`).
     pub(crate) add_gdrive_full: bool,
+    /// BYO Google Desktop OAuth client ID input (saved straight to OS keyring).
+    pub(crate) oauth_client_id: String,
+    /// BYO Google Desktop OAuth client secret input (optional, saved straight to OS keyring).
+    pub(crate) oauth_client_secret: String,
+    /// `WebDAV` / Alpha Cloud slug ID input.
+    pub(crate) add_dav_id: String,
+    /// `WebDAV` / Alpha Cloud display name input.
+    pub(crate) add_dav_name: String,
+    /// `WebDAV` / Alpha Cloud endpoint URL input.
+    pub(crate) add_dav_endpoint: String,
+    /// `WebDAV` / Alpha Cloud remote root input.
+    pub(crate) add_dav_root: String,
+    /// `WebDAV` / Alpha Cloud username input.
+    pub(crate) add_dav_username: String,
+    /// `WebDAV` / Alpha Cloud password input (cleared immediately on submit; never persisted in TOML).
+    pub(crate) add_dav_password: String,
+    /// Allow plaintext HTTP checkbox (off by default).
+    pub(crate) add_dav_allow_http: bool,
+    /// Test connection before saving checkbox (on by default).
+    pub(crate) add_dav_test_first: bool,
+}
+
+impl DriveQuiltApp {
+    /// Returns whether dark mode is currently rendered.
+    #[must_use]
+    pub(crate) const fn is_dark(&self) -> bool {
+        match self.theme_mode {
+            ThemeMode::Dark => true,
+            ThemeMode::Light => false,
+            ThemeMode::System => self.system_dark,
+        }
+    }
+
+    /// Returns true when no storage providers are connected yet.
+    #[must_use]
+    pub(crate) fn has_no_providers(&self) -> bool {
+        self.dashboard
+            .as_ref()
+            .is_some_and(|d| d.providers.is_empty())
+    }
+
+    /// Count of unread notifications.
+    #[must_use]
+    pub(crate) fn unread_notifications(&self) -> usize {
+        self.notifications.iter().filter(|n| !n.read).count()
+    }
+
+    /// Count of queued/running/verifying transfers.
+    #[must_use]
+    pub(crate) fn active_transfer_count(&self) -> usize {
+        self.transfers
+            .iter()
+            .filter(|j| {
+                matches!(
+                    j.state,
+                    TransferJobState::Queued
+                        | TransferJobState::Running
+                        | TransferJobState::Verifying
+                )
+            })
+            .count()
+    }
+
+    /// Builds current non-secret preferences snapshot.
+    #[must_use]
+    pub(crate) fn to_prefs(&self) -> UiPreferences {
+        UiPreferences {
+            theme_mode: self.theme_mode.as_str().to_owned(),
+            sidebar_collapsed: self.sidebar_collapsed,
+            explorer_view: match self.explorer_view_mode {
+                ExplorerViewMode::List => "list".to_owned(),
+                ExplorerViewMode::Grid => "grid".to_owned(),
+            },
+            index_mode: if self.index_content_mode {
+                "content".to_owned()
+            } else {
+                "shallow".to_owned()
+            },
+        }
+    }
+
+    /// Returns the provider summary for a given slug ID.
+    #[must_use]
+    pub(crate) fn find_provider(&self, id: &str) -> Option<&backend::ProviderSummary> {
+        self.dashboard
+            .as_ref()
+            .and_then(|d| d.providers.iter().find(|p| p.id == id))
+    }
 }
 
 impl Default for DriveQuiltApp {
     fn default() -> Self {
+        let prefs = backend::load_ui_prefs();
         Self {
-            active_tab: NavTab::Dashboard,
-            dark_mode: true,
+            active_tab: NavTab::Home,
+            theme_mode: ThemeMode::from_str_lossy(&prefs.theme_mode),
+            system_dark: true,
+            sidebar_collapsed: prefs.sidebar_collapsed,
+            busy: true,
+            transfers_running: false,
             status_message: "Loading DriveQuilt storage overview…".to_owned(),
             status_is_error: false,
-            busy: true,
+            onboarding_dismissed: false,
+            window_width: 1280.0,
+            window_height: 780.0,
+            modifiers: Modifiers::empty(),
+            quick_search: String::new(),
+            notifications_open: false,
+            notifications: Vec::new(),
+            toasts: Vec::new(),
+            next_toast_id: 1,
             dashboard: None,
+            dashboard_loading: true,
+            index_content_mode: prefs.index_mode == "content",
+            recent_files: Vec::new(),
+            recent_loading: false,
+            analytics: None,
+            analytics_loading: false,
             current_path: "/".to_owned(),
+            nav_back: Vec::new(),
+            nav_forward: Vec::new(),
             explorer_entries: Vec::new(),
+            explorer_loading: true,
             explorer_offline: false,
-            selected_entry: None,
+            explorer_view_mode: if prefs.explorer_view == "grid" {
+                ExplorerViewMode::Grid
+            } else {
+                ExplorerViewMode::List
+            },
+            sort_col: SortColumn::Name,
+            sort_dir: SortDir::Asc,
+            details_panel_open: false,
+            selected_paths: BTreeSet::new(),
+            active_entry: None,
+            explorer_scroll_y: 0.0,
+            file_preview: None,
+            preview_loading: false,
+            new_folder_open: false,
             new_dir_name: String::new(),
             transfer_dst_input: String::new(),
-            pending_delete: None,
+            context_menu_entry: None,
             search_query: String::new(),
             search_outcome: None,
             search_offset: 0,
+            search_loading: false,
             transfers: Vec::new(),
+            transfer_filter: TransferFilter::All,
+            transfer_live: BTreeMap::new(),
+            connect_modal: None,
+            confirm_dialog: None,
+            testing_provider_id: None,
             add_local_id: String::new(),
             add_local_name: String::new(),
             add_local_path: String::new(),
             add_gdrive_id: String::new(),
             add_gdrive_name: String::new(),
             add_gdrive_full: false,
+            oauth_client_id: String::new(),
+            oauth_client_secret: String::new(),
+            add_dav_id: String::new(),
+            add_dav_name: String::new(),
+            add_dav_endpoint: String::new(),
+            add_dav_root: "/".to_owned(),
+            add_dav_username: String::new(),
+            add_dav_password: String::new(),
+            add_dav_allow_http: false,
+            add_dav_test_first: true,
         }
     }
 }
 
+/// Stable widget ID for focusing the universal search field (`Ctrl+K` / `Ctrl+F`).
+pub(crate) const UNIVERSAL_SEARCH_ID: &str = "dq-universal-search";
+
 /// Messages processed by [`update`].
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
-    /// Switch active sidebar tab.
+    // Shell & layout
     SwitchTab(NavTab),
-    /// Toggle between Dark and Light themes.
-    ToggleTheme,
-    /// Refresh Dashboard, Explorer, and Transfer queue.
+    ToggleSidebar,
+    SetThemeMode(ThemeMode),
+    CycleTheme,
+    SystemThemeChanged(iced::theme::Mode),
+    WindowResized(iced::Size),
+    ModifiersChanged(Modifiers),
+    KeyPressed(Key),
+    FileDropped(PathBuf),
+    ToggleNotifications,
+    ClearNotifications,
+    DismissToast(u64),
     RefreshAll,
-    /// Async dashboard load completed.
+    DismissOnboarding,
+    SetIndexContentMode(bool),
+    CheckpointDb,
+
+    // Data loading
     DashboardLoaded(Result<DashboardSnapshot, String>),
-    /// Trigger indexing of all online providers into `SQLite` + FTS5.
+    RecentLoaded(Result<Vec<RecentFileEntry>, String>),
+    AnalyticsLoaded(Result<AnalyticsSnapshot, String>),
     IndexAll,
-    /// Indexing finished.
     ActionDone(Result<String, String>),
 
+    // Top bar universal search
+    QuickSearchInput(String),
+    QuickSearchSubmit,
+
     // Explorer
-    /// Navigate to a virtual directory path.
     NavigateTo(String),
-    /// Navigate one directory level up.
+    NavigateBack,
+    NavigateForward,
     NavigateUp,
-    /// Directory listing completed.
     ListingLoaded(Result<ExplorerListing, String>),
-    /// Select an entry to inspect metadata / actions.
-    SelectEntry(ExplorerEntry),
-    /// Clear selected entry inspector.
+    SetExplorerViewMode(ExplorerViewMode),
+    ToggleSort(SortColumn),
+    ToggleDetailsPanel,
+    ExplorerScrolled(scrollable::Viewport),
+    ClickEntry(ExplorerEntry),
+    ToggleSelectEntry(ExplorerEntry),
+    SelectAllEntries,
     ClearSelection,
-    /// Update new folder input.
+    OpenContextMenu(ExplorerEntry),
+    CloseContextMenu,
+    ToggleNewFolderBar,
     NewDirInput(String),
-    /// Create new folder inside `current_path`.
     CreateDir,
-    /// Update copy/move destination input.
     TransferDstInput(String),
-    /// Queue a durable copy or move for selected entry.
     QueueSelected(TransferOpKind),
-    /// Ask user to confirm deletion.
-    RequestDelete(ExplorerEntry),
-    /// Cancel pending delete confirmation.
-    CancelDelete,
-    /// Confirm and execute pending deletion.
-    ConfirmDelete,
+    QueueUploadDialog,
+    UploadFilePicked(Option<PathBuf>),
+    QueueDownloadEntry(ExplorerEntry),
+    DownloadTargetPicked(String, Option<PathBuf>),
+    RequestPreview(ExplorerEntry),
+    PreviewLoaded(Result<FilePreview, String>),
+    RequestDelete(Vec<ExplorerEntry>),
 
     // Search
-    /// Update search query input.
     SearchQueryChanged(String),
-    /// Execute search at page offset 0.
+    ApplySearchChip(String),
     RunSearch,
-    /// Paginate search results forward/backward.
     SearchPageOffset(usize),
-    /// Search completed.
     SearchLoaded(Result<SearchOutcome, String>),
-    /// Jump to Explorer parent directory of a search hit.
     OpenSearchHit(String),
 
     // Transfers
-    /// Reload transfer queue from `SQLite`.
     RefreshTransfers,
-    /// Transfer list loaded.
     TransfersLoaded(Result<Vec<TransferJobRecord>, String>),
-    /// Execute all ready queued jobs.
+    SetTransferFilter(TransferFilter),
     RunTransferQueue,
-    /// Pause/resume/cancel/retry one job.
+    TransferEvent(TransferStreamEvent),
     ControlTransfer(String, TransferJobState),
-    /// Delete finished jobs from journal.
     ClearFinishedTransfers,
 
-    // Accounts
-    /// Update local provider ID input.
+    // Connection modals & accounts
+    OpenConnectModal(ConnectProviderKind),
+    CloseConnectModal,
+    RequestRemoveProvider(String, String),
+    CancelConfirm,
+    ExecuteConfirm,
+    TestConnection(String),
+    ConnectionTested(String, Result<String, String>),
+
+    // Local form
     LocalIdInput(String),
-    /// Update local provider display name input.
     LocalNameInput(String),
-    /// Update local provider path input.
     LocalPathInput(String),
-    /// Open native OS folder dialog (`rfd`).
     BrowseLocalFolder,
-    /// Native folder picker returned a path.
     LocalFolderPicked(Option<PathBuf>),
-    /// Save new local filesystem provider.
     AddLocalProvider,
-    /// Update Google Drive account ID slug input.
+
+    // Google Drive form
     GdriveIdInput(String),
-    /// Update Google Drive display name input.
     GdriveNameInput(String),
-    /// Toggle Google Drive scope between `drive.file` and `drive`.
     GdriveFullAccessToggled(bool),
-    /// Register new Google Drive account entry.
+    OAuthClientIdInput(String),
+    OAuthClientSecretInput(String),
+    SaveOAuthClient,
     AddGdriveAccount,
-    /// Remove a configured provider (never deletes files).
-    RemoveProvider(String),
+    LoginGdrive(String),
+
+    // WebDAV / Alpha Cloud form
+    DavIdInput(String),
+    DavNameInput(String),
+    DavEndpointInput(String),
+    DavRootInput(String),
+    DavUsernameInput(String),
+    DavPasswordInput(String),
+    DavAllowHttpToggled(bool),
+    DavTestFirstToggled(bool),
+    AddWebDavProvider(bool),
+
+    // No-op sink for fire-and-forget preference saves
+    PrefsSaved,
 }
 
-/// Initializes state and fires initial non-blocking backend loads.
+/// Initializes state and fires non-blocking initial backend loads.
 pub(crate) fn boot() -> (DriveQuiltApp, Task<Message>) {
     let app = DriveQuiltApp::default();
     let task = Task::batch([
+        iced::system::theme().map(Message::SystemThemeChanged),
         Task::perform(backend::load_dashboard(), Message::DashboardLoaded),
         Task::perform(
             backend::list_virtual_dir("/".to_owned()),
@@ -229,16 +614,80 @@ pub(crate) fn boot() -> (DriveQuiltApp, Task<Message>) {
     (app, task)
 }
 
+/// Passive keyboard, resize, theme, and OS file-drop subscriptions.
+pub(crate) fn subscription(_app: &DriveQuiltApp) -> iced::Subscription<Message> {
+    iced::Subscription::batch([
+        iced::system::theme_changes().map(Message::SystemThemeChanged),
+        window::resize_events().map(|(_id, size)| Message::WindowResized(size)),
+        window::events().filter_map(|(_id, ev)| match ev {
+            window::Event::FileDropped(path) => Some(Message::FileDropped(path)),
+            _ => None,
+        }),
+        keyboard::listen().filter_map(|ev| match ev {
+            keyboard::Event::ModifiersChanged(m) => Some(Message::ModifiersChanged(m)),
+            keyboard::Event::KeyPressed { key, .. } => Some(Message::KeyPressed(key)),
+            keyboard::Event::KeyReleased { .. } => None,
+        }),
+    ])
+}
+
 /// Handles a [`Message`] and returns any follow-up async [`Task`].
+#[allow(clippy::too_many_lines)]
 pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
     match message {
         Message::SwitchTab(tab) => handle_switch_tab(app, tab),
-        Message::ToggleTheme => {
-            app.dark_mode = !app.dark_mode;
+        Message::ToggleSidebar => {
+            app.sidebar_collapsed = !app.sidebar_collapsed;
+            save_prefs_task(app)
+        }
+        Message::SetThemeMode(mode) => {
+            app.theme_mode = mode;
+            save_prefs_task(app)
+        }
+        Message::CycleTheme => {
+            app.theme_mode = if app.is_dark() {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            };
+            save_prefs_task(app)
+        }
+        Message::SystemThemeChanged(mode) => {
+            app.system_dark = mode != iced::theme::Mode::Light;
+            Task::none()
+        }
+        Message::WindowResized(size) => {
+            app.window_width = size.width;
+            app.window_height = size.height;
+            Task::none()
+        }
+        Message::ModifiersChanged(m) => {
+            app.modifiers = m;
+            Task::none()
+        }
+        Message::KeyPressed(key) => handle_key(app, &key),
+        Message::FileDropped(path) => handle_file_dropped(app, path),
+        Message::ToggleNotifications => {
+            app.notifications_open = !app.notifications_open;
+            if app.notifications_open {
+                for n in &mut app.notifications {
+                    n.read = true;
+                }
+            }
+            Task::none()
+        }
+        Message::ClearNotifications => {
+            app.notifications.clear();
+            app.notifications_open = false;
+            Task::none()
+        }
+        Message::DismissToast(id) => {
+            app.toasts.retain(|t| t.id != id);
             Task::none()
         }
         Message::RefreshAll => {
             set_status(app, "Refreshing storage state…", false, true);
+            app.dashboard_loading = true;
             Task::batch([
                 Task::perform(backend::load_dashboard(), Message::DashboardLoaded),
                 Task::perform(
@@ -246,48 +695,140 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
                     Message::ListingLoaded,
                 ),
                 Task::perform(backend::list_transfers(), Message::TransfersLoaded),
+                if app.active_tab == NavTab::Recent {
+                    Task::perform(backend::load_recent_files(60), Message::RecentLoaded)
+                } else if app.active_tab == NavTab::Analytics {
+                    Task::perform(backend::load_analytics(), Message::AnalyticsLoaded)
+                } else {
+                    Task::none()
+                },
             ])
+        }
+        Message::DismissOnboarding => {
+            app.onboarding_dismissed = true;
+            Task::none()
+        }
+        Message::SetIndexContentMode(enabled) => {
+            app.index_content_mode = enabled;
+            save_prefs_task(app)
+        }
+        Message::CheckpointDb => {
+            set_status(app, "Checkpointing SQLite metadata DB…", false, true);
+            Task::perform(backend::checkpoint_metadata_db(), Message::ActionDone)
         }
         Message::DashboardLoaded(res) => {
             app.busy = false;
+            app.dashboard_loading = false;
             match res {
                 Ok(snap) => {
                     let count = snap.providers.len();
+                    if count > 0 {
+                        app.onboarding_dismissed = true;
+                    }
                     app.dashboard = Some(snap);
-                    set_status(app, format!("Loaded {count} provider(s)."), false, false);
+                    set_status(
+                        app,
+                        format!("Connected to {count} provider(s)."),
+                        false,
+                        false,
+                    );
                 }
-                Err(err) => set_status(app, err, true, false),
+                Err(err) => {
+                    set_status(app, err.clone(), true, false);
+                    return push_notice(app, NoticeSeverity::Error, err);
+                }
+            }
+            Task::none()
+        }
+        Message::RecentLoaded(res) => {
+            app.recent_loading = false;
+            match res {
+                Ok(items) => app.recent_files = items,
+                Err(err) => return push_notice(app, NoticeSeverity::Error, err),
+            }
+            Task::none()
+        }
+        Message::AnalyticsLoaded(res) => {
+            app.analytics_loading = false;
+            match res {
+                Ok(snap) => app.analytics = Some(snap),
+                Err(err) => return push_notice(app, NoticeSeverity::Error, err),
             }
             Task::none()
         }
         Message::IndexAll => {
             set_status(app, "Indexing online providers into SQLite…", false, true);
-            Task::perform(backend::index_all_providers(), Message::ActionDone)
+            Task::perform(
+                backend::index_all_providers(app.index_content_mode),
+                Message::ActionDone,
+            )
         }
         Message::ActionDone(res) => handle_action_done(app, res),
+        Message::QuickSearchInput(val) => {
+            app.quick_search = val;
+            Task::none()
+        }
+        Message::QuickSearchSubmit => {
+            let q = app.quick_search.trim().to_owned();
+            app.search_query.clone_from(&q);
+            app.active_tab = NavTab::Search;
+            app.search_offset = 0;
+            if q.is_empty() {
+                Task::none()
+            } else {
+                app.search_loading = true;
+                Task::perform(backend::run_search(q, 0), Message::SearchLoaded)
+            }
+        }
+        Message::PrefsSaved => Task::none(),
         Message::NavigateTo(_)
+        | Message::NavigateBack
+        | Message::NavigateForward
         | Message::NavigateUp
         | Message::ListingLoaded(_)
-        | Message::SelectEntry(_)
+        | Message::SetExplorerViewMode(_)
+        | Message::ToggleSort(_)
+        | Message::ToggleDetailsPanel
+        | Message::ExplorerScrolled(_)
+        | Message::ClickEntry(_)
+        | Message::ToggleSelectEntry(_)
+        | Message::SelectAllEntries
         | Message::ClearSelection
+        | Message::OpenContextMenu(_)
+        | Message::CloseContextMenu
+        | Message::ToggleNewFolderBar
         | Message::NewDirInput(_)
         | Message::CreateDir
         | Message::TransferDstInput(_)
         | Message::QueueSelected(_)
-        | Message::RequestDelete(_)
-        | Message::CancelDelete
-        | Message::ConfirmDelete => handle_explorer(app, message),
+        | Message::QueueUploadDialog
+        | Message::UploadFilePicked(_)
+        | Message::QueueDownloadEntry(_)
+        | Message::DownloadTargetPicked(_, _)
+        | Message::RequestPreview(_)
+        | Message::PreviewLoaded(_)
+        | Message::RequestDelete(_) => handle_explorer(app, message),
         Message::SearchQueryChanged(_)
+        | Message::ApplySearchChip(_)
         | Message::RunSearch
         | Message::SearchPageOffset(_)
         | Message::SearchLoaded(_)
         | Message::OpenSearchHit(_) => handle_search(app, message),
         Message::RefreshTransfers
         | Message::TransfersLoaded(_)
+        | Message::SetTransferFilter(_)
         | Message::RunTransferQueue
+        | Message::TransferEvent(_)
         | Message::ControlTransfer(_, _)
         | Message::ClearFinishedTransfers => handle_transfers(app, message),
-        Message::LocalIdInput(_)
+        Message::OpenConnectModal(_)
+        | Message::CloseConnectModal
+        | Message::RequestRemoveProvider(_, _)
+        | Message::CancelConfirm
+        | Message::ExecuteConfirm
+        | Message::TestConnection(_)
+        | Message::ConnectionTested(_, _)
+        | Message::LocalIdInput(_)
         | Message::LocalNameInput(_)
         | Message::LocalPathInput(_)
         | Message::BrowseLocalFolder
@@ -296,86 +837,321 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
         | Message::GdriveIdInput(_)
         | Message::GdriveNameInput(_)
         | Message::GdriveFullAccessToggled(_)
+        | Message::OAuthClientIdInput(_)
+        | Message::OAuthClientSecretInput(_)
+        | Message::SaveOAuthClient
         | Message::AddGdriveAccount
-        | Message::RemoveProvider(_) => handle_accounts(app, message),
+        | Message::LoginGdrive(_)
+        | Message::DavIdInput(_)
+        | Message::DavNameInput(_)
+        | Message::DavEndpointInput(_)
+        | Message::DavRootInput(_)
+        | Message::DavUsernameInput(_)
+        | Message::DavPasswordInput(_)
+        | Message::DavAllowHttpToggled(_)
+        | Message::DavTestFirstToggled(_)
+        | Message::AddWebDavProvider(_) => handle_accounts(app, message),
     }
+}
+
+fn handle_key(app: &mut DriveQuiltApp, key: &Key) -> Task<Message> {
+    if matches!(key, Key::Named(keyboard::key::Named::Escape)) {
+        app.context_menu_entry = None;
+        app.notifications_open = false;
+        app.confirm_dialog = None;
+        app.connect_modal = None;
+        app.new_folder_open = false;
+        return Task::none();
+    }
+
+    let ctrl = app.modifiers.control() || app.modifiers.logo();
+    if ctrl {
+        if let Key::Character(c) = &key {
+            match c.to_ascii_lowercase().as_str() {
+                "k" | "f" => return operation::focus(UNIVERSAL_SEARCH_ID),
+                "b" => {
+                    app.sidebar_collapsed = !app.sidebar_collapsed;
+                    return save_prefs_task(app);
+                }
+                "r" => return update(app, Message::RefreshAll),
+                "a" if app.active_tab == NavTab::Files => {
+                    app.selected_paths = app
+                        .explorer_entries
+                        .iter()
+                        .map(|e| e.virtual_path.clone())
+                        .collect();
+                    return Task::none();
+                }
+                "1" => return update(app, Message::SwitchTab(NavTab::Home)),
+                "2" => return update(app, Message::SwitchTab(NavTab::Files)),
+                "3" => return update(app, Message::SwitchTab(NavTab::Recent)),
+                "4" => return update(app, Message::SwitchTab(NavTab::Search)),
+                "5" => return update(app, Message::SwitchTab(NavTab::Transfers)),
+                "6" => return update(app, Message::SwitchTab(NavTab::Storage)),
+                "7" => return update(app, Message::SwitchTab(NavTab::Analytics)),
+                "," => return update(app, Message::SwitchTab(NavTab::Settings)),
+                _ => {}
+            }
+        }
+        return Task::none();
+    }
+
+    // Explorer navigation shortcuts when no modal/overlay is open.
+    if app.active_tab == NavTab::Files
+        && app.connect_modal.is_none()
+        && app.confirm_dialog.is_none()
+        && matches!(key, Key::Named(keyboard::key::Named::Delete))
+        && app.current_path != "/"
+        && !app.selected_paths.is_empty()
+    {
+        let targets: Vec<ExplorerEntry> = app
+            .explorer_entries
+            .iter()
+            .filter(|e| app.selected_paths.contains(&e.virtual_path))
+            .cloned()
+            .collect();
+        if !targets.is_empty() {
+            app.confirm_dialog = Some(ConfirmDialog::DeleteEntries(targets));
+        }
+    }
+    Task::none()
+}
+
+fn handle_file_dropped(app: &mut DriveQuiltApp, path: PathBuf) -> Task<Message> {
+    if !path.is_file() {
+        return push_notice(
+            app,
+            NoticeSeverity::Warning,
+            "Drop individual files (not folders) to queue uploads.".to_owned(),
+        );
+    }
+    if app.active_tab != NavTab::Files || app.current_path == "/" {
+        return push_notice(
+            app,
+            NoticeSeverity::Info,
+            "Open a storage provider folder in All Files to drop and upload files.".to_owned(),
+        );
+    }
+    let name = path.file_name().map_or_else(
+        || "upload.bin".to_owned(),
+        |s| s.to_string_lossy().into_owned(),
+    );
+    let dst = join_virtual_path(&app.current_path, &name);
+    set_status(app, format!("Queueing upload of {name}…"), false, true);
+    Task::perform(backend::enqueue_upload(path, dst), Message::ActionDone)
 }
 
 fn handle_switch_tab(app: &mut DriveQuiltApp, tab: NavTab) -> Task<Message> {
     app.active_tab = tab;
-    app.pending_delete = None;
+    app.context_menu_entry = None;
+    app.notifications_open = false;
     match tab {
-        NavTab::Dashboard => Task::perform(backend::load_dashboard(), Message::DashboardLoaded),
-        NavTab::Explorer => Task::perform(
-            backend::list_virtual_dir(app.current_path.clone()),
-            Message::ListingLoaded,
-        ),
+        NavTab::Home | NavTab::Storage => {
+            Task::perform(backend::load_dashboard(), Message::DashboardLoaded)
+        }
+        NavTab::Files => {
+            app.explorer_loading = true;
+            Task::perform(
+                backend::list_virtual_dir(app.current_path.clone()),
+                Message::ListingLoaded,
+            )
+        }
+        NavTab::Recent => {
+            app.recent_loading = true;
+            Task::perform(backend::load_recent_files(60), Message::RecentLoaded)
+        }
         NavTab::Transfers => Task::perform(backend::list_transfers(), Message::TransfersLoaded),
-        NavTab::Search | NavTab::Accounts => Task::none(),
+        NavTab::Analytics => {
+            app.analytics_loading = true;
+            Task::perform(backend::load_analytics(), Message::AnalyticsLoaded)
+        }
+        NavTab::Search | NavTab::Settings => Task::none(),
     }
 }
 
 fn handle_action_done(app: &mut DriveQuiltApp, res: Result<String, String>) -> Task<Message> {
     match res {
         Ok(msg) => {
-            set_status(app, msg, false, false);
+            set_status(app, msg.clone(), false, false);
+            let toast_task = push_notice(app, NoticeSeverity::Success, msg);
+            let refresh_analytics = if app.active_tab == NavTab::Analytics {
+                Task::perform(backend::load_analytics(), Message::AnalyticsLoaded)
+            } else {
+                Task::none()
+            };
+            let refresh_recent = if app.active_tab == NavTab::Recent {
+                Task::perform(backend::load_recent_files(60), Message::RecentLoaded)
+            } else {
+                Task::none()
+            };
             Task::batch([
+                toast_task,
                 Task::perform(backend::load_dashboard(), Message::DashboardLoaded),
                 Task::perform(
                     backend::list_virtual_dir(app.current_path.clone()),
                     Message::ListingLoaded,
                 ),
                 Task::perform(backend::list_transfers(), Message::TransfersLoaded),
+                refresh_analytics,
+                refresh_recent,
             ])
         }
         Err(err) => {
-            set_status(app, err, true, false);
-            Task::none()
+            set_status(app, err.clone(), true, false);
+            push_notice(app, NoticeSeverity::Error, err)
         }
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn handle_explorer(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
     match message {
         Message::NavigateTo(path) => {
-            app.selected_entry = None;
-            app.pending_delete = None;
-            set_status(app, format!("Opening {path}…"), false, true);
-            Task::perform(backend::list_virtual_dir(path), Message::ListingLoaded)
+            if path != app.current_path {
+                app.nav_back.push(app.current_path.clone());
+                app.nav_forward.clear();
+            }
+            navigate_to(app, path)
+        }
+        Message::NavigateBack => {
+            let Some(prev) = app.nav_back.pop() else {
+                return Task::none();
+            };
+            app.nav_forward.push(app.current_path.clone());
+            navigate_to(app, prev)
+        }
+        Message::NavigateForward => {
+            let Some(next) = app.nav_forward.pop() else {
+                return Task::none();
+            };
+            app.nav_back.push(app.current_path.clone());
+            navigate_to(app, next)
         }
         Message::NavigateUp => {
             let parent = parent_virtual_path(&app.current_path);
-            app.selected_entry = None;
-            app.pending_delete = None;
-            Task::perform(backend::list_virtual_dir(parent), Message::ListingLoaded)
+            if parent != app.current_path {
+                app.nav_back.push(app.current_path.clone());
+                app.nav_forward.clear();
+            }
+            navigate_to(app, parent)
         }
         Message::ListingLoaded(res) => {
+            app.explorer_loading = false;
             match res {
-                Ok(listing) => {
+                Ok(mut listing) => {
+                    sort_entries(&mut listing.entries, app.sort_col, app.sort_dir);
                     let count = listing.entries.len();
                     let label = if listing.is_offline_cache {
-                        format!("{} ({count} cached offline entries)", listing.path)
+                        format!("{} — {count} cached offline entries", listing.path)
                     } else {
-                        format!("{} ({count} entries)", listing.path)
+                        format!("{} — {count} item(s)", listing.path)
                     };
                     app.current_path = listing.path;
                     app.explorer_offline = listing.is_offline_cache;
                     app.explorer_entries = listing.entries;
+                    app.explorer_scroll_y = 0.0;
                     set_status(app, label, false, false);
                 }
-                Err(err) => set_status(app, err, true, false),
+                Err(err) => {
+                    set_status(app, err.clone(), true, false);
+                    return push_notice(app, NoticeSeverity::Error, err);
+                }
             }
             Task::none()
         }
-        Message::SelectEntry(entry) => {
+        Message::SetExplorerViewMode(mode) => {
+            app.explorer_view_mode = mode;
+            save_prefs_task(app)
+        }
+        Message::ToggleSort(col) => {
+            if app.sort_col == col {
+                app.sort_dir = if app.sort_dir == SortDir::Asc {
+                    SortDir::Desc
+                } else {
+                    SortDir::Asc
+                };
+            } else {
+                app.sort_col = col;
+                app.sort_dir = SortDir::Asc;
+            }
+            sort_entries(&mut app.explorer_entries, app.sort_col, app.sort_dir);
+            Task::none()
+        }
+        Message::ToggleDetailsPanel => {
+            app.details_panel_open = !app.details_panel_open;
+            Task::none()
+        }
+        Message::ExplorerScrolled(vp) => {
+            app.explorer_scroll_y = vp.absolute_offset().y;
+            Task::none()
+        }
+        Message::ClickEntry(entry) => {
+            app.context_menu_entry = None;
+            if entry.is_dir {
+                app.nav_back.push(app.current_path.clone());
+                app.nav_forward.clear();
+                return navigate_to(app, entry.virtual_path);
+            }
+            if app.modifiers.control() || app.modifiers.logo() {
+                if !app.selected_paths.insert(entry.virtual_path.clone()) {
+                    app.selected_paths.remove(&entry.virtual_path);
+                }
+            } else {
+                app.selected_paths.clear();
+                app.selected_paths.insert(entry.virtual_path.clone());
+            }
             app.transfer_dst_input.clone_from(&entry.virtual_path);
-            app.selected_entry = Some(entry);
-            app.pending_delete = None;
+            app.file_preview = None;
+            let should_preview = is_previewable_text(&entry.name);
+            let vp = entry.virtual_path.clone();
+            app.active_entry = Some(entry);
+            app.details_panel_open = true;
+            if should_preview {
+                app.preview_loading = true;
+                Task::perform(backend::preview_file_content(vp), Message::PreviewLoaded)
+            } else {
+                app.preview_loading = false;
+                Task::none()
+            }
+        }
+        Message::ToggleSelectEntry(entry) => {
+            if !app.selected_paths.insert(entry.virtual_path.clone()) {
+                app.selected_paths.remove(&entry.virtual_path);
+            }
+            app.active_entry = Some(entry);
+            Task::none()
+        }
+        Message::SelectAllEntries => {
+            if app.selected_paths.len() == app.explorer_entries.len() {
+                app.selected_paths.clear();
+            } else {
+                app.selected_paths = app
+                    .explorer_entries
+                    .iter()
+                    .map(|e| e.virtual_path.clone())
+                    .collect();
+            }
             Task::none()
         }
         Message::ClearSelection => {
-            app.selected_entry = None;
-            app.pending_delete = None;
+            app.selected_paths.clear();
+            app.active_entry = None;
+            app.file_preview = None;
+            Task::none()
+        }
+        Message::OpenContextMenu(entry) => {
+            app.selected_paths.clear();
+            app.selected_paths.insert(entry.virtual_path.clone());
+            app.active_entry = Some(entry.clone());
+            app.context_menu_entry = Some(entry);
+            Task::none()
+        }
+        Message::CloseContextMenu => {
+            app.context_menu_entry = None;
+            Task::none()
+        }
+        Message::ToggleNewFolderBar => {
+            app.new_folder_open = !app.new_folder_open;
             Task::none()
         }
         Message::NewDirInput(val) => {
@@ -385,11 +1161,15 @@ fn handle_explorer(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
         Message::CreateDir => {
             let name = app.new_dir_name.trim().to_owned();
             if name.is_empty() || app.current_path == "/" {
-                set_status(app, "Open a provider and enter a folder name.", true, false);
-                return Task::none();
+                return push_notice(
+                    app,
+                    NoticeSeverity::Warning,
+                    "Open a provider folder and enter a folder name.".to_owned(),
+                );
             }
             let target = join_virtual_path(&app.current_path, &name);
             app.new_dir_name.clear();
+            app.new_folder_open = false;
             set_status(app, format!("Creating {target}…"), false, true);
             Task::perform(backend::create_virtual_dir(target), Message::ActionDone)
         }
@@ -398,57 +1178,126 @@ fn handle_explorer(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::QueueSelected(op) => {
-            let Some(entry) = app.selected_entry.as_ref() else {
-                set_status(app, "Select a file first.", true, false);
-                return Task::none();
+            let Some(entry) = app.active_entry.as_ref() else {
+                return push_notice(
+                    app,
+                    NoticeSeverity::Warning,
+                    "Select a file first.".to_owned(),
+                );
             };
             if entry.is_dir {
-                set_status(
+                return push_notice(
                     app,
-                    "Select a file (not a folder) to transfer.",
-                    true,
-                    false,
+                    NoticeSeverity::Warning,
+                    "Select a file (not a folder) to transfer.".to_owned(),
                 );
-                return Task::none();
             }
             let dst = app.transfer_dst_input.trim().to_owned();
             if dst.is_empty() {
-                set_status(app, "Enter a destination virtual path.", true, false);
-                return Task::none();
+                return push_notice(
+                    app,
+                    NoticeSeverity::Warning,
+                    "Enter a destination virtual path.".to_owned(),
+                );
             }
             let src = entry.virtual_path.clone();
-            set_status(app, "Queueing transfer job…", false, true);
+            set_status(app, "Queueing durable transfer job…", false, true);
             Task::perform(backend::enqueue_transfer(op, src, dst), Message::ActionDone)
         }
-        Message::RequestDelete(entry) => {
-            app.pending_delete = Some(PendingDelete {
-                virtual_path: entry.virtual_path,
-                is_dir: entry.is_dir,
-            });
-            Task::none()
+        Message::QueueUploadDialog => {
+            if app.current_path == "/" {
+                return push_notice(
+                    app,
+                    NoticeSeverity::Warning,
+                    "Open a storage provider folder before uploading.".to_owned(),
+                );
+            }
+            Task::perform(backend::pick_upload_file(), Message::UploadFilePicked)
         }
-        Message::CancelDelete => {
-            app.pending_delete = None;
-            Task::none()
-        }
-        Message::ConfirmDelete => {
-            let Some(pending) = app.pending_delete.take() else {
-                return Task::none();
-            };
-            app.selected_entry = None;
-            set_status(
-                app,
-                format!("Deleting {}…", pending.virtual_path),
-                false,
-                true,
+        Message::UploadFilePicked(Some(local_path)) => {
+            let name = local_path.file_name().map_or_else(
+                || "upload.bin".to_owned(),
+                |s| s.to_string_lossy().into_owned(),
             );
+            let dst = join_virtual_path(&app.current_path, &name);
+            set_status(app, format!("Queueing upload of {name}…"), false, true);
             Task::perform(
-                backend::delete_virtual_entry(pending.virtual_path, pending.is_dir),
+                backend::enqueue_upload(local_path, dst),
                 Message::ActionDone,
             )
         }
+        Message::QueueDownloadEntry(entry) => {
+            let suggested = basename(&entry.virtual_path).to_owned();
+            let src = entry.virtual_path;
+            Task::perform(backend::pick_download_target(suggested), move |picked| {
+                Message::DownloadTargetPicked(src.clone(), picked)
+            })
+        }
+        Message::DownloadTargetPicked(src, Some(dst)) => {
+            set_status(app, "Queueing download job…", false, true);
+            Task::perform(backend::enqueue_download(src, dst), Message::ActionDone)
+        }
+        Message::RequestPreview(entry) => {
+            app.active_entry = Some(entry.clone());
+            app.details_panel_open = true;
+            app.context_menu_entry = None;
+            app.file_preview = None;
+            app.preview_loading = true;
+            Task::perform(
+                backend::preview_file_content(entry.virtual_path),
+                Message::PreviewLoaded,
+            )
+        }
+        Message::PreviewLoaded(res) => {
+            app.preview_loading = false;
+            if let Ok(prev) = res {
+                app.file_preview = Some(prev);
+            }
+            Task::none()
+        }
+        Message::RequestDelete(entries) => {
+            app.context_menu_entry = None;
+            if !entries.is_empty() {
+                app.confirm_dialog = Some(ConfirmDialog::DeleteEntries(entries));
+            }
+            Task::none()
+        }
         _ => Task::none(),
     }
+}
+
+fn navigate_to(app: &mut DriveQuiltApp, path: String) -> Task<Message> {
+    app.active_tab = NavTab::Files;
+    app.selected_paths.clear();
+    app.active_entry = None;
+    app.file_preview = None;
+    app.context_menu_entry = None;
+    app.explorer_loading = true;
+    app.current_path.clone_from(&path);
+    set_status(app, format!("Opening {path}…"), false, true);
+    Task::perform(backend::list_virtual_dir(path), Message::ListingLoaded)
+}
+
+fn sort_entries(entries: &mut [ExplorerEntry], col: SortColumn, dir: SortDir) {
+    entries.sort_by(|a, b| {
+        // Directories always group cleanly above files.
+        match (a.is_dir, b.is_dir) {
+            (true, false) => return std::cmp::Ordering::Less,
+            (false, true) => return std::cmp::Ordering::Greater,
+            _ => {}
+        }
+        let ord = match col {
+            SortColumn::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            SortColumn::Size => a.size_bytes.unwrap_or(0).cmp(&b.size_bytes.unwrap_or(0)),
+            SortColumn::Modified => a.modified_at.unwrap_or(0).cmp(&b.modified_at.unwrap_or(0)),
+            SortColumn::Type => a.kind_label.cmp(&b.kind_label),
+        };
+        if dir == SortDir::Asc {
+            ord
+        } else {
+            ord.reverse()
+        }
+    });
 }
 
 fn handle_search(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
@@ -457,38 +1306,56 @@ fn handle_search(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
             app.search_query = q;
             Task::none()
         }
+        Message::ApplySearchChip(chip) => {
+            if app.search_query.trim().is_empty() {
+                app.search_query = chip;
+            } else if !app.search_query.contains(&chip) {
+                app.search_query.push(' ');
+                app.search_query.push_str(&chip);
+            }
+            app.search_offset = 0;
+            app.search_loading = true;
+            let q = app.search_query.clone();
+            Task::perform(backend::run_search(q, 0), Message::SearchLoaded)
+        }
         Message::RunSearch => {
             app.search_offset = 0;
+            app.search_loading = true;
             let q = app.search_query.clone();
             set_status(app, "Searching metadata index…", false, true);
             Task::perform(backend::run_search(q, 0), Message::SearchLoaded)
         }
         Message::SearchPageOffset(offset) => {
             app.search_offset = offset;
+            app.search_loading = true;
             let q = app.search_query.clone();
             Task::perform(backend::run_search(q, offset), Message::SearchLoaded)
         }
         Message::SearchLoaded(res) => {
+            app.search_loading = false;
             match res {
                 Ok(out) => {
                     let count = out.hits.len();
-                    let ms = out.elapsed_us / 1000;
+                    #[allow(clippy::cast_precision_loss)]
+                    let ms = out.elapsed_us as f64 / 1000.0;
                     app.search_outcome = Some(out);
                     set_status(
                         app,
-                        format!("Found {count} hit(s) in {ms} ms."),
+                        format!("Found {count} result(s) in {ms:.1} ms."),
                         false,
                         false,
                     );
                 }
-                Err(err) => set_status(app, err, true, false),
+                Err(err) => {
+                    set_status(app, err.clone(), true, false);
+                    return push_notice(app, NoticeSeverity::Error, err);
+                }
             }
             Task::none()
         }
         Message::OpenSearchHit(vp) => {
             let parent = parent_virtual_path(&vp);
-            app.active_tab = NavTab::Explorer;
-            Task::perform(backend::list_virtual_dir(parent), Message::ListingLoaded)
+            navigate_to(app, parent)
         }
         _ => Task::none(),
     }
@@ -502,14 +1369,86 @@ fn handle_transfers(app: &mut DriveQuiltApp, message: Message) -> Task<Message> 
         Message::TransfersLoaded(res) => {
             match res {
                 Ok(jobs) => app.transfers = jobs,
-                Err(err) => set_status(app, err, true, false),
+                Err(err) => return push_notice(app, NoticeSeverity::Error, err),
             }
             Task::none()
         }
-        Message::RunTransferQueue => {
-            set_status(app, "Running durable transfer queue…", false, true);
-            Task::perform(backend::run_transfer_queue(), Message::ActionDone)
+        Message::SetTransferFilter(f) => {
+            app.transfer_filter = f;
+            Task::none()
         }
+        Message::RunTransferQueue => {
+            if app.transfers_running {
+                return Task::none();
+            }
+            app.transfers_running = true;
+            app.transfer_live.clear();
+            set_status(app, "Running durable transfer queue…", false, true);
+            Task::run(backend::run_transfer_queue_stream(), Message::TransferEvent)
+        }
+        Message::TransferEvent(ev) => match ev {
+            TransferStreamEvent::Progress {
+                job_id,
+                state,
+                transferred_bytes,
+                total_bytes,
+            } => {
+                let now = Instant::now();
+                if let Some(job) = app.transfers.iter_mut().find(|j| j.id == job_id) {
+                    job.state = state;
+                    job.transferred_bytes = transferred_bytes;
+                    if total_bytes.is_some() {
+                        job.total_bytes = total_bytes;
+                    }
+                }
+                if state == TransferJobState::Running {
+                    let prev = app.transfer_live.get(&job_id).cloned();
+                    let speed_bps = prev.as_ref().map_or(0.0, |p| {
+                        let dt = now.duration_since(p.last_at).as_secs_f64();
+                        if dt > 0.05 && transferred_bytes >= p.last_bytes {
+                            #[allow(clippy::cast_precision_loss)]
+                            let inst = (transferred_bytes - p.last_bytes) as f64 / dt;
+                            if p.speed_bps > 0.0 {
+                                p.speed_bps * 0.6 + inst * 0.4
+                            } else {
+                                inst
+                            }
+                        } else {
+                            p.speed_bps
+                        }
+                    });
+                    let eta_secs = total_bytes.and_then(|tot| {
+                        if speed_bps > 1.0 && tot > transferred_bytes {
+                            #[allow(
+                                clippy::cast_precision_loss,
+                                clippy::cast_possible_truncation,
+                                clippy::cast_sign_loss
+                            )]
+                            Some(((tot - transferred_bytes) as f64 / speed_bps).ceil() as u64)
+                        } else {
+                            None
+                        }
+                    });
+                    app.transfer_live.insert(
+                        job_id,
+                        TransferLiveStat {
+                            speed_bps,
+                            eta_secs,
+                            last_bytes: transferred_bytes,
+                            last_at: now,
+                        },
+                    );
+                } else {
+                    app.transfer_live.remove(&job_id);
+                }
+                Task::none()
+            }
+            TransferStreamEvent::Finished(res) => {
+                app.transfers_running = false;
+                app.transfer_live.clear();
+                handle_action_done(app, res)
+            }
+        },
         Message::ControlTransfer(id, target) => {
             Task::perform(backend::control_transfer(id, target), Message::ActionDone)
         }
@@ -520,8 +1459,71 @@ fn handle_transfers(app: &mut DriveQuiltApp, message: Message) -> Task<Message> 
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn handle_accounts(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
     match message {
+        Message::OpenConnectModal(kind) => {
+            app.connect_modal = Some(kind);
+            app.notifications_open = false;
+            Task::none()
+        }
+        Message::CloseConnectModal => {
+            app.connect_modal = None;
+            app.add_dav_password.clear();
+            app.oauth_client_secret.clear();
+            Task::none()
+        }
+        Message::RequestRemoveProvider(id, name) => {
+            app.confirm_dialog = Some(ConfirmDialog::RemoveProvider { id, name });
+            Task::none()
+        }
+        Message::CancelConfirm => {
+            app.confirm_dialog = None;
+            Task::none()
+        }
+        Message::ExecuteConfirm => {
+            let Some(dialog) = app.confirm_dialog.take() else {
+                return Task::none();
+            };
+            match dialog {
+                ConfirmDialog::DeleteEntries(entries) => {
+                    app.selected_paths.clear();
+                    app.active_entry = None;
+                    app.file_preview = None;
+                    let targets: Vec<(String, bool)> = entries
+                        .into_iter()
+                        .map(|e| (e.virtual_path, e.is_dir))
+                        .collect();
+                    set_status(
+                        app,
+                        format!("Deleting {} item(s)…", targets.len()),
+                        false,
+                        true,
+                    );
+                    Task::perform(
+                        backend::delete_virtual_entries(targets),
+                        Message::ActionDone,
+                    )
+                }
+                ConfirmDialog::RemoveProvider { id, .. } => {
+                    set_status(app, format!("Disconnecting {id}…"), false, true);
+                    Task::perform(backend::remove_provider(id), Message::ActionDone)
+                }
+            }
+        }
+        Message::TestConnection(id) => {
+            app.testing_provider_id = Some(id.clone());
+            Task::perform(backend::test_provider_connection(id.clone()), move |res| {
+                Message::ConnectionTested(id.clone(), res)
+            })
+        }
+        Message::ConnectionTested(_id, res) => {
+            app.testing_provider_id = None;
+            match res {
+                Ok(msg) => push_notice(app, NoticeSeverity::Success, msg),
+                Err(err) => push_notice(app, NoticeSeverity::Error, err),
+            }
+        }
         Message::LocalIdInput(v) => {
             app.add_local_id = v;
             Task::none()
@@ -539,14 +1541,13 @@ fn handle_accounts(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
         }
         Message::LocalFolderPicked(Some(path)) => {
             app.add_local_path = path.display().to_string();
-            if app.add_local_id.is_empty()
-                && let Some(stem) = path.file_name().and_then(|s| s.to_str())
-            {
-                app.add_local_id = stem
-                    .to_ascii_lowercase()
-                    .chars()
-                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-                    .collect();
+            if let Some(stem) = path.file_name().and_then(|s| s.to_str()) {
+                if app.add_local_id.is_empty() {
+                    app.add_local_id = slugify_id(stem);
+                }
+                if app.add_local_name.is_empty() {
+                    stem.clone_into(&mut app.add_local_name);
+                }
             }
             Task::none()
         }
@@ -554,7 +1555,8 @@ fn handle_accounts(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
             let id = std::mem::take(&mut app.add_local_id);
             let name = std::mem::take(&mut app.add_local_name);
             let path = std::mem::take(&mut app.add_local_path);
-            set_status(app, "Adding local provider…", false, true);
+            app.connect_modal = None;
+            set_status(app, "Connecting local storage folder…", false, true);
             Task::perform(
                 backend::add_local_provider(id, name, path),
                 Message::ActionDone,
@@ -572,18 +1574,97 @@ fn handle_accounts(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
             app.add_gdrive_full = v;
             Task::none()
         }
+        Message::OAuthClientIdInput(v) => {
+            app.oauth_client_id = v;
+            Task::none()
+        }
+        Message::OAuthClientSecretInput(v) => {
+            app.oauth_client_secret = v;
+            Task::none()
+        }
+        Message::SaveOAuthClient => {
+            let cid = std::mem::take(&mut app.oauth_client_id);
+            let secret = std::mem::take(&mut app.oauth_client_secret);
+            set_status(app, "Saving OAuth client to OS keyring…", false, true);
+            Task::perform(
+                backend::save_google_oauth_client(cid, secret),
+                Message::ActionDone,
+            )
+        }
         Message::AddGdriveAccount => {
             let id = std::mem::take(&mut app.add_gdrive_id);
             let name = std::mem::take(&mut app.add_gdrive_name);
             let full = app.add_gdrive_full;
             app.add_gdrive_full = false;
+            app.connect_modal = None;
+            set_status(app, "Adding Google Drive account…", false, true);
             Task::perform(
                 backend::add_gdrive_account(id, name, full),
                 Message::ActionDone,
             )
         }
-        Message::RemoveProvider(id) => {
-            Task::perform(backend::remove_provider(id), Message::ActionDone)
+        Message::LoginGdrive(id) => {
+            set_status(app, "Opening browser for Google sign-in…", false, true);
+            let notice = push_notice(
+                app,
+                NoticeSeverity::Info,
+                format!("Complete sign-in for '{id}' in your browser."),
+            );
+            Task::batch([
+                notice,
+                Task::perform(backend::login_google_drive(id), Message::ActionDone),
+            ])
+        }
+        Message::DavIdInput(v) => {
+            app.add_dav_id = v;
+            Task::none()
+        }
+        Message::DavNameInput(v) => {
+            app.add_dav_name = v;
+            Task::none()
+        }
+        Message::DavEndpointInput(v) => {
+            app.add_dav_endpoint = v;
+            Task::none()
+        }
+        Message::DavRootInput(v) => {
+            app.add_dav_root = v;
+            Task::none()
+        }
+        Message::DavUsernameInput(v) => {
+            app.add_dav_username = v;
+            Task::none()
+        }
+        Message::DavPasswordInput(v) => {
+            app.add_dav_password = v;
+            Task::none()
+        }
+        Message::DavAllowHttpToggled(v) => {
+            app.add_dav_allow_http = v;
+            Task::none()
+        }
+        Message::DavTestFirstToggled(v) => {
+            app.add_dav_test_first = v;
+            Task::none()
+        }
+        Message::AddWebDavProvider(is_alpha) => {
+            let id = std::mem::take(&mut app.add_dav_id);
+            let name = std::mem::take(&mut app.add_dav_name);
+            let endpoint = std::mem::take(&mut app.add_dav_endpoint);
+            let root = std::mem::replace(&mut app.add_dav_root, "/".to_owned());
+            let username = std::mem::take(&mut app.add_dav_username);
+            let password = std::mem::take(&mut app.add_dav_password);
+            let allow_http = app.add_dav_allow_http;
+            let test_first = app.add_dav_test_first;
+            app.add_dav_allow_http = false;
+            app.connect_modal = None;
+            set_status(app, "Connecting WebDAV / Alpha Cloud…", false, true);
+            Task::perform(
+                backend::add_webdav_provider(
+                    id, name, endpoint, root, username, password, allow_http, is_alpha, test_first,
+                ),
+                Message::ActionDone,
+            )
         }
         _ => Task::none(),
     }
@@ -595,29 +1676,104 @@ fn set_status(app: &mut DriveQuiltApp, msg: impl Into<String>, is_error: bool, b
     app.busy = busy;
 }
 
+fn push_notice(
+    app: &mut DriveQuiltApp,
+    severity: NoticeSeverity,
+    message: String,
+) -> Task<Message> {
+    let toast_id = app.next_toast_id;
+    app.next_toast_id = app.next_toast_id.saturating_add(1);
+    app.toasts.push(ToastItem {
+        id: toast_id,
+        severity,
+        message: message.clone(),
+    });
+    if app.toasts.len() > 4 {
+        app.toasts.remove(0);
+    }
+    app.notifications.insert(
+        0,
+        NotificationItem {
+            severity,
+            message,
+            timestamp_ms: now_epoch_ms(),
+            read: app.notifications_open,
+        },
+    );
+    app.notifications.truncate(25);
+
+    Task::perform(
+        async move {
+            tokio::time::sleep(Duration::from_millis(TOAST_AUTO_DISMISS_MS)).await;
+            toast_id
+        },
+        Message::DismissToast,
+    )
+}
+
+fn save_prefs_task(app: &DriveQuiltApp) -> Task<Message> {
+    Task::perform(backend::save_ui_prefs(app.to_prefs()), |_| {
+        Message::PrefsSaved
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn theme_toggle_and_delete_confirmation_safety() {
-        let mut app = DriveQuiltApp::default();
-        assert!(app.dark_mode);
-        let _ = update(&mut app, Message::ToggleTheme);
-        assert!(!app.dark_mode);
+        let mut app = DriveQuiltApp {
+            theme_mode: ThemeMode::Dark,
+            ..DriveQuiltApp::default()
+        };
+        assert!(app.is_dark());
+        let _ = update(&mut app, Message::CycleTheme);
+        assert!(!app.is_dark());
 
         let entry = ExplorerEntry {
             name: "important.pdf".to_owned(),
             virtual_path: "/docs/important.pdf".to_owned(),
+            provider_id: "docs".to_owned(),
             is_dir: false,
             kind_label: "file".to_owned(),
             size_bytes: Some(128),
             modified_at: None,
         };
-        let _ = update(&mut app, Message::RequestDelete(entry));
-        assert!(app.pending_delete.is_some());
+        let _ = update(&mut app, Message::RequestDelete(vec![entry]));
+        assert!(matches!(
+            app.confirm_dialog,
+            Some(ConfirmDialog::DeleteEntries(_))
+        ));
 
-        let _ = update(&mut app, Message::CancelDelete);
-        assert!(app.pending_delete.is_none());
+        let _ = update(&mut app, Message::CancelConfirm);
+        assert!(app.confirm_dialog.is_none());
+    }
+
+    #[test]
+    fn sorting_keeps_directories_above_files() {
+        let mut items = vec![
+            ExplorerEntry {
+                name: "a.txt".to_owned(),
+                virtual_path: "/p/a.txt".to_owned(),
+                provider_id: "p".to_owned(),
+                is_dir: false,
+                kind_label: "file".to_owned(),
+                size_bytes: Some(10),
+                modified_at: Some(200),
+            },
+            ExplorerEntry {
+                name: "z-folder".to_owned(),
+                virtual_path: "/p/z-folder".to_owned(),
+                provider_id: "p".to_owned(),
+                is_dir: true,
+                kind_label: "dir".to_owned(),
+                size_bytes: None,
+                modified_at: Some(100),
+            },
+        ];
+        sort_entries(&mut items, SortColumn::Name, SortDir::Asc);
+        assert!(items[0].is_dir);
+        assert_eq!(items[0].name, "z-folder");
     }
 }

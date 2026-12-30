@@ -1,0 +1,400 @@
+//! Storage Analytics screen backed strictly by real `SQLite` aggregations.
+
+use iced::widget::{column, container, row, space, text};
+use iced::{Alignment, Color, Element, Length};
+
+use crate::backend::DistributionRow;
+use crate::charts::{self, ChartSegment};
+use crate::components::{self, badge, card, h_divider, status_dot};
+use crate::format::{format_bytes, format_relative_ms, now_epoch_ms, plural};
+use crate::icons::Icon;
+use crate::state::{DriveQuiltApp, Message};
+use crate::theme::{
+    self, FS_BODY, FS_CAPTION, FS_HEADING, FS_KPI, FS_MICRO, FS_SMALL, FS_TITLE, SP_LG, SP_MD,
+    SP_SM,
+};
+
+const CAT_COLORS: [Color; 7] = [
+    Color::from_rgb(0.078, 0.722, 0.651), // Teal
+    Color::from_rgb(0.231, 0.510, 0.965), // Blue
+    Color::from_rgb(0.063, 0.725, 0.506), // Emerald
+    Color::from_rgb(0.922, 0.608, 0.145), // Amber
+    Color::from_rgb(0.890, 0.365, 0.443), // Coral
+    Color::from_rgb(0.478, 0.565, 0.675), // Slate
+    Color::from_rgb(0.376, 0.647, 0.980), // Sky
+];
+
+/// Renders the Storage Analytics screen.
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
+    let t = theme::tokens(dark);
+    let now_ms = now_epoch_ms();
+
+    let header = row![
+        column![
+            text("Storage Analytics").size(FS_TITLE).color(t.text_primary),
+            text("Real distribution, file-type breakdown, duplicate-size candidates, and index history.")
+                .size(FS_SMALL)
+                .color(t.text_muted),
+        ]
+        .spacing(2)
+        .width(Length::Fill),
+        components::primary_btn(Icon::Refresh, "Re-index All", dark, Some(Message::IndexAll)),
+    ]
+    .spacing(SP_SM)
+    .align_y(Alignment::Center);
+
+    let Some(snap) = &app.analytics else {
+        let body = if app.analytics_loading {
+            card(components::skeleton_rows(6, dark), dark).width(Length::Fill)
+        } else {
+            card(
+                components::empty_state(
+                    Icon::BarChart,
+                    "No analytics yet",
+                    "Index your connected storage providers to inspect real file distribution and size-match duplicate candidates.",
+                    Some(components::primary_btn(
+                        Icon::Refresh,
+                        "Index All Providers",
+                        dark,
+                        Some(Message::IndexAll),
+                    )),
+                    dark,
+                ),
+                dark,
+            )
+            .width(Length::Fill)
+        };
+        return container(column![header, body].spacing(SP_LG))
+            .padding([20, 24])
+            .width(Length::Fill)
+            .into();
+    };
+
+    let stats = snap.db_stats.as_ref();
+    let total_files = stats.map_or(0, |s| s.file_count);
+    let total_dirs = stats.map_or(0, |s| s.dir_count);
+    let indexed_bytes = stats.map_or(0, |s| s.total_indexed_bytes);
+    let db_bytes = stats.map_or(0, |s| s.disk_usage.total_bytes());
+
+    let kpis = row![
+        metric_card(
+            "Indexed Footprint",
+            format_bytes(indexed_bytes),
+            "Sum of non-trashed files",
+            dark
+        ),
+        metric_card(
+            "Files Indexed",
+            format!("{total_files}"),
+            &format!("{total_dirs} directories"),
+            dark
+        ),
+        metric_card(
+            "Size-Match Groups",
+            format!("{}", snap.duplicate_groups.len()),
+            "Candidates (not hash-verified)",
+            dark,
+        ),
+        metric_card(
+            "Metadata DB Size",
+            format_bytes(db_bytes),
+            "SQLite WAL + FTS5",
+            dark
+        ),
+    ]
+    .spacing(SP_MD);
+
+    // Category Donut + Legend
+    let cat_card = build_category_donut(&snap.by_category, indexed_bytes, dark);
+    let prov_card = build_distribution_card(
+        "By Storage Provider",
+        "Indexed bytes and file count per account",
+        &snap.by_provider,
+        true,
+        dark,
+    );
+
+    let middle = row![
+        container(cat_card).width(Length::FillPortion(5)),
+        container(prov_card).width(Length::FillPortion(6)),
+    ]
+    .spacing(SP_LG);
+
+    // Top Extensions + Duplicate Candidates
+    let ext_card = build_distribution_card(
+        "Top File Extensions",
+        "Largest extensions across indexed storage",
+        &snap.top_extensions,
+        false,
+        dark,
+    );
+
+    let mut dup_rows = column![
+        row![
+            text("Duplicate-Size Candidates")
+                .size(FS_HEADING)
+                .color(t.text_primary)
+                .width(Length::Fill),
+            badge("Size match only", t.warning, t.warning_soft),
+        ]
+        .align_y(Alignment::Center),
+        text("Identical sizes do not guarantee identical contents until BLAKE3 hashing is run.")
+            .size(FS_MICRO)
+            .color(t.text_muted),
+        h_divider(dark),
+    ]
+    .spacing(6);
+
+    if snap.duplicate_groups.is_empty() {
+        dup_rows = dup_rows.push(
+            text("No duplicate-size candidate groups detected.")
+                .size(FS_SMALL)
+                .color(t.text_muted),
+        );
+    } else {
+        for g in &snap.duplicate_groups {
+            dup_rows = dup_rows.push(
+                row![
+                    column![
+                        text(&g.sample_name).size(FS_SMALL).color(t.text_primary),
+                        text(format!(
+                            "{} files sharing exact size {}",
+                            g.count,
+                            format_bytes(g.size_bytes)
+                        ))
+                        .size(FS_MICRO)
+                        .color(t.text_muted),
+                    ]
+                    .spacing(1)
+                    .width(Length::Fill),
+                    text(format!("up to {}", format_bytes(g.potential_reclaim_bytes)))
+                        .size(FS_CAPTION)
+                        .color(t.warning),
+                ]
+                .spacing(SP_SM)
+                .align_y(Alignment::Center),
+            );
+        }
+    }
+
+    let dup_card = card(dup_rows, dark).width(Length::Fill);
+
+    let lower = row![
+        container(ext_card).width(Length::FillPortion(5)),
+        container(dup_card).width(Length::FillPortion(6)),
+    ]
+    .spacing(SP_LG);
+
+    // Recent Indexing Runs History
+    let mut runs_col = column![
+        text("Indexing History")
+            .size(FS_HEADING)
+            .color(t.text_primary),
+        h_divider(dark),
+    ]
+    .spacing(6);
+
+    if snap.recent_runs.is_empty() {
+        runs_col = runs_col.push(
+            text("No indexing runs recorded yet.")
+                .size(FS_SMALL)
+                .color(t.text_muted),
+        );
+    } else {
+        for run in &snap.recent_runs {
+            let (fg, bg) = match run.state.as_str() {
+                "completed" => (t.success, t.success_soft),
+                "failed" => (t.danger, t.danger_soft),
+                _ => (t.warning, t.warning_soft),
+            };
+            runs_col = runs_col.push(
+                row![
+                    text(&run.account_label)
+                        .size(FS_SMALL)
+                        .color(t.text_primary)
+                        .width(140),
+                    badge(&run.mode, t.text_secondary, t.surface_subtle),
+                    badge(&run.state, fg, bg),
+                    text(format!("{} entries", run.entries_written))
+                        .size(FS_CAPTION)
+                        .color(t.text_secondary)
+                        .width(100),
+                    text(format_bytes(run.bytes_scanned))
+                        .size(FS_CAPTION)
+                        .color(t.text_secondary)
+                        .width(96),
+                    space().width(Length::Fill),
+                    text(format_relative_ms(
+                        run.finished_at.or(Some(run.started_at)),
+                        now_ms,
+                    ))
+                    .size(FS_MICRO)
+                    .color(t.text_muted),
+                ]
+                .spacing(SP_SM)
+                .align_y(Alignment::Center),
+            );
+        }
+    }
+
+    let runs_card = card(runs_col, dark).width(Length::Fill);
+
+    components::slim_scroll(
+        container(
+            column![header, kpis, middle, lower, runs_card]
+                .spacing(SP_LG)
+                .width(Length::Fill),
+        )
+        .padding([20, 24])
+        .width(Length::Fill),
+        dark,
+    )
+    .height(Length::Fill)
+    .into()
+}
+
+fn metric_card<'a>(
+    label: &'static str,
+    value: String,
+    subtitle: &str,
+    dark: bool,
+) -> Element<'a, Message> {
+    let t = theme::tokens(dark);
+    card(
+        column![
+            text(label).size(FS_CAPTION).color(t.text_muted),
+            text(value).size(FS_KPI).color(t.text_primary),
+            text(subtitle.to_owned()).size(FS_MICRO).color(t.text_muted),
+        ]
+        .spacing(4),
+        dark,
+    )
+    .width(Length::Fill)
+    .into()
+}
+
+fn build_category_donut(
+    rows: &[DistributionRow],
+    total_bytes: u64,
+    dark: bool,
+) -> Element<'_, Message> {
+    let t = theme::tokens(dark);
+    #[allow(clippy::cast_precision_loss)]
+    let segments: Vec<ChartSegment> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.bytes > 0)
+        .map(|(i, r)| ChartSegment {
+            value: r.bytes as f64,
+            color: CAT_COLORS[i % CAT_COLORS.len()],
+        })
+        .collect();
+
+    let mut legend = column![].spacing(6).width(Length::Fill);
+    if rows.is_empty() {
+        legend = legend.push(
+            text("No categorized files yet.")
+                .size(FS_SMALL)
+                .color(t.text_muted),
+        );
+    } else {
+        for (i, r) in rows.iter().enumerate() {
+            let c = CAT_COLORS[i % CAT_COLORS.len()];
+            legend = legend.push(
+                row![
+                    status_dot(c, 8.0),
+                    text(&r.label)
+                        .size(FS_SMALL)
+                        .color(t.text_primary)
+                        .width(Length::Fill),
+                    text(format_bytes(r.bytes))
+                        .size(FS_CAPTION)
+                        .color(t.text_secondary),
+                ]
+                .spacing(SP_SM)
+                .align_y(Alignment::Center),
+            );
+        }
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    let chart = charts::donut_chart(segments, total_bytes as f64, 136.0, 20.0, dark);
+
+    card(
+        column![
+            text("Category Distribution")
+                .size(FS_HEADING)
+                .color(t.text_primary),
+            text("Based on indexed file extensions")
+                .size(FS_MICRO)
+                .color(t.text_muted),
+            h_divider(dark),
+            row![chart, legend]
+                .spacing(SP_LG)
+                .align_y(Alignment::Center),
+        ]
+        .spacing(SP_SM),
+        dark,
+    )
+    .width(Length::Fill)
+    .into()
+}
+
+fn build_distribution_card<'a>(
+    title: &'static str,
+    subtitle: &'static str,
+    rows: &'a [DistributionRow],
+    use_provider_colors: bool,
+    dark: bool,
+) -> Element<'a, Message> {
+    let t = theme::tokens(dark);
+    let max_bytes = rows.iter().map(|r| r.bytes).max().unwrap_or(1).max(1);
+    let mut col = column![
+        text(title).size(FS_HEADING).color(t.text_primary),
+        text(subtitle).size(FS_MICRO).color(t.text_muted),
+        h_divider(dark),
+    ]
+    .spacing(8);
+
+    if rows.is_empty() {
+        col = col.push(
+            text("No data indexed yet.")
+                .size(FS_SMALL)
+                .color(t.text_muted),
+        );
+    } else {
+        for (i, r) in rows.iter().take(8).enumerate() {
+            let color = if use_provider_colors {
+                theme::chart_series_color(i, dark)
+            } else {
+                CAT_COLORS[i % CAT_COLORS.len()]
+            };
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+            let ratio = (r.bytes as f64 / max_bytes as f64).clamp(0.0, 1.0) as f32;
+            col = col.push(
+                column![
+                    row![
+                        text(&r.label)
+                            .size(FS_SMALL)
+                            .color(t.text_primary)
+                            .width(Length::Fill),
+                        text(plural(r.file_count, "file", "files"))
+                            .size(FS_MICRO)
+                            .color(t.text_muted),
+                        text(format_bytes(r.bytes))
+                            .size(FS_BODY)
+                            .color(t.text_secondary),
+                    ]
+                    .spacing(SP_SM)
+                    .align_y(Alignment::Center),
+                    charts::mini_capacity_bar(ratio, color, dark),
+                ]
+                .spacing(4),
+            );
+        }
+    }
+
+    card(col, dark).width(Length::Fill).into()
+}

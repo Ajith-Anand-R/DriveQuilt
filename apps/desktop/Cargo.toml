@@ -16,6 +16,9 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[features]
+ui-capture = []
+
 [dependencies]
 drivequilt_auth.workspace = true
 drivequilt_core.workspace = true
@@ -26,8 +29,11 @@ drivequilt_transfer.workspace = true
 iced.workspace = true
 reqwest.workspace = true
 rfd.workspace = true
+secrecy.workspace = true
+serde.workspace = true
 time.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
