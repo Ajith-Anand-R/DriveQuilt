@@ -1,13 +1,16 @@
 //! Criterion benchmarks for Alpha Nexus Phase 1 core storage operations.
 
+// Benchmark harness only; production crates enforce `clippy::expect_used`.
+#![allow(clippy::expect_used)]
+
 use std::sync::Arc;
 
 use bytes::Bytes;
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use nexus_core::{OverwritePolicy, ProviderId, ProviderPath, TransferOptions, VirtualPath};
 use nexus_storage::{
-    LocalFsProvider, MemoryProvider, StorageProvider, StorageRegistry, copy_between_providers,
-    hash_local_file,
+    LocalFsProvider, MemoryProvider, StorageProvider, StorageRegistry, TransferEndpoint,
+    copy_between_providers, hash_local_file,
 };
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
@@ -109,12 +112,16 @@ fn bench_local_io_and_copy(c: &mut Criterion) {
                 let cancel = CancellationToken::new();
                 b.iter(|| {
                     rt.block_on(copy_between_providers(
-                        provider_a.as_ref(),
-                        &src_path,
-                        &src_vp,
-                        provider_b.as_ref(),
-                        &dst_path,
-                        &dst_vp,
+                        TransferEndpoint {
+                            provider: provider_a.as_ref(),
+                            path: &src_path,
+                            label: &src_vp,
+                        },
+                        TransferEndpoint {
+                            provider: provider_b.as_ref(),
+                            path: &dst_path,
+                            label: &dst_vp,
+                        },
                         &opts,
                         &cancel,
                         None,

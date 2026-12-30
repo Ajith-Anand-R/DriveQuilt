@@ -14,7 +14,8 @@ use nexus_core::{
     VirtualPath,
 };
 use nexus_storage::{
-    BoxByteStream, StorageProvider, StorageRegistry, StorageWriter, copy_between_providers,
+    BoxByteStream, StorageProvider, StorageRegistry, StorageWriter, TransferEndpoint,
+    copy_between_providers,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -289,26 +290,47 @@ pub async fn run_provider_contract_suite(provider: Arc<dyn StorageProvider>) -> 
     assert_eq!(nested_list.len(), 1);
     assert_eq!(nested_list[0].name, "résumé-தமிழ்-日本語.txt");
 
-    // Same-provider copy + conflict check.
+    // Same-provider copy + conflict check (gated honestly on reported capability).
     let copied = ProviderPath::parse("contract/copied.txt")?;
-    provider
-        .copy(&unicode_file, &copied, OverwritePolicy::Fail)
-        .await?;
-    assert_eq!(read_all_bytes(provider.as_ref(), &copied).await?, payload);
-    assert!(matches!(
+    if provider.capabilities().copy {
         provider
             .copy(&unicode_file, &copied, OverwritePolicy::Fail)
-            .await,
-        Err(NexusError::AlreadyExists { .. })
-    ));
+            .await?;
+        assert_eq!(read_all_bytes(provider.as_ref(), &copied).await?, payload);
+        assert!(matches!(
+            provider
+                .copy(&unicode_file, &copied, OverwritePolicy::Fail)
+                .await,
+            Err(NexusError::AlreadyExists { .. })
+        ));
+    } else {
+        assert!(matches!(
+            provider
+                .copy(&unicode_file, &copied, OverwritePolicy::Fail)
+                .await,
+            Err(NexusError::UnsupportedOperation { .. })
+        ));
+        write_bytes(provider.as_ref(), &copied, payload, OverwritePolicy::Fail).await?;
+    }
 
-    // Rename.
+    // Rename (gated honestly on reported capability).
     let renamed = ProviderPath::parse("contract/renamed.txt")?;
-    provider
-        .rename(&copied, &renamed, OverwritePolicy::Fail)
-        .await?;
-    assert!(!provider.exists(&copied).await?);
-    assert_eq!(read_all_bytes(provider.as_ref(), &renamed).await?, payload);
+    if provider.capabilities().rename {
+        provider
+            .rename(&copied, &renamed, OverwritePolicy::Fail)
+            .await?;
+        assert!(!provider.exists(&copied).await?);
+        assert_eq!(read_all_bytes(provider.as_ref(), &renamed).await?, payload);
+    } else {
+        assert!(matches!(
+            provider
+                .rename(&copied, &renamed, OverwritePolicy::Fail)
+                .await,
+            Err(NexusError::UnsupportedOperation { .. })
+        ));
+        write_bytes(provider.as_ref(), &renamed, payload, OverwritePolicy::Fail).await?;
+        provider.delete_file(&copied).await?;
+    }
 
     // Writer abort must not commit destination file.
     let aborted = ProviderPath::parse("contract/aborted.txt")?;
@@ -326,12 +348,16 @@ pub async fn run_provider_contract_suite(provider: Arc<dyn StorageProvider>) -> 
         Err(NexusError::DirectoryNotEmpty { .. })
     ));
 
-    // Cleanup files and verify empty directory removal succeeds.
+    // Cleanup files and verify empty directory removal semantics.
     provider.delete_file(&unicode_file).await?;
     provider.delete_file(&renamed).await?;
     provider.delete_file(&empty_file).await?;
     provider.delete_empty_dir(&dir).await?;
-    provider.delete_empty_dir(&parent_dir).await?;
+    // Prefix-based stores (e.g. Memory / S3) may automatically drop virtual parent
+    // prefixes once the last child is removed; POSIX stores require explicit rmdir.
+    if provider.exists(&parent_dir).await? {
+        provider.delete_empty_dir(&parent_dir).await?;
+    }
     assert!(!provider.exists(&parent_dir).await?);
 
     Ok(())
@@ -374,12 +400,16 @@ pub async fn run_cross_provider_contract_suite(
     };
     let cancel = CancellationToken::new();
     let summary = copy_between_providers(
-        resolved_src.as_ref(),
-        &resolved_src_path,
-        &src_vp,
-        resolved_dst.as_ref(),
-        &resolved_dst_path,
-        &dst_vp,
+        TransferEndpoint {
+            provider: resolved_src.as_ref(),
+            path: &resolved_src_path,
+            label: &src_vp,
+        },
+        TransferEndpoint {
+            provider: resolved_dst.as_ref(),
+            path: &resolved_dst_path,
+            label: &dst_vp,
+        },
         &opts,
         &cancel,
         None,
@@ -397,12 +427,16 @@ pub async fn run_cross_provider_contract_suite(
         ..opts
     };
     let skipped = copy_between_providers(
-        src.as_ref(),
-        &src_rel,
-        &src_vp,
-        dst.as_ref(),
-        &dst_rel,
-        &dst_vp,
+        TransferEndpoint {
+            provider: src.as_ref(),
+            path: &src_rel,
+            label: &src_vp,
+        },
+        TransferEndpoint {
+            provider: dst.as_ref(),
+            path: &dst_rel,
+            label: &dst_vp,
+        },
         &skip_opts,
         &cancel,
         None,
@@ -410,19 +444,44 @@ pub async fn run_cross_provider_contract_suite(
     .await?;
     assert!(skipped.skipped);
 
-    // Pre-cancelled transfer does not write destination.
+    // Verify fault injection cleanup and unknown-provider unregister error.
+    verify_fault_and_cancel_cleanup(src, dst, &src_rel, &src_vp, &opts, &cancel).await?;
+
+    // Unregister unknown provider fails cleanly.
+    let bogus = ProviderId::new("nonexistent")?;
+    assert!(matches!(
+        registry.unregister(&bogus),
+        Err(NexusError::UnknownProvider { .. })
+    ));
+
+    Ok(())
+}
+
+async fn verify_fault_and_cancel_cleanup(
+    src: Arc<dyn StorageProvider>,
+    dst: Arc<dyn StorageProvider>,
+    src_rel: &ProviderPath,
+    src_vp: &VirtualPath,
+    opts: &TransferOptions,
+    cancel: &CancellationToken,
+) -> NexusResult<()> {
+    let dst_id = dst.descriptor().id;
     let cancelled_rel = ProviderPath::parse("dest/cancelled.bin")?;
     let cancelled_vp = VirtualPath::from_parts(&dst_id, &cancelled_rel);
     let cancelled_tok = CancellationToken::new();
     cancelled_tok.cancel();
     let cancel_res = copy_between_providers(
-        src.as_ref(),
-        &src_rel,
-        &src_vp,
-        dst.as_ref(),
-        &cancelled_rel,
-        &cancelled_vp,
-        &opts,
+        TransferEndpoint {
+            provider: src.as_ref(),
+            path: src_rel,
+            label: src_vp,
+        },
+        TransferEndpoint {
+            provider: dst.as_ref(),
+            path: &cancelled_rel,
+            label: &cancelled_vp,
+        },
+        opts,
         &cancelled_tok,
         None,
     )
@@ -433,20 +492,23 @@ pub async fn run_cross_provider_contract_suite(
     ));
     assert!(!dst.exists(&cancelled_rel).await?);
 
-    // Fault-injected read cleans up incomplete destination.
-    let faulty_src = Arc::new(FaultInjectingProvider::new(Arc::clone(&src)));
+    let faulty_src = Arc::new(FaultInjectingProvider::new(src));
     faulty_src.set_fail_reads(true);
     let failed_rel = ProviderPath::parse("dest/failed.bin")?;
     let failed_vp = VirtualPath::from_parts(&dst_id, &failed_rel);
     let fail_res = copy_between_providers(
-        faulty_src.as_ref(),
-        &src_rel,
-        &src_vp,
-        dst.as_ref(),
-        &failed_rel,
-        &failed_vp,
-        &opts,
-        &cancel,
+        TransferEndpoint {
+            provider: faulty_src.as_ref(),
+            path: src_rel,
+            label: src_vp,
+        },
+        TransferEndpoint {
+            provider: dst.as_ref(),
+            path: &failed_rel,
+            label: &failed_vp,
+        },
+        opts,
+        cancel,
         None,
     )
     .await;
@@ -455,14 +517,6 @@ pub async fn run_cross_provider_contract_suite(
         Err(NexusError::TransferInterrupted { .. })
     ));
     assert!(!dst.exists(&failed_rel).await?);
-
-    // Unregister unknown provider fails cleanly.
-    let bogus = ProviderId::new("nonexistent")?;
-    assert!(matches!(
-        registry.unregister(&bogus),
-        Err(NexusError::UnknownProvider { .. })
-    ));
-
     Ok(())
 }
 
