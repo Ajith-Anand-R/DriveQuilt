@@ -95,8 +95,7 @@ pub fn map_metadata(path: &ProviderPath, meta: &Metadata) -> EntryMetadata {
         None
     };
     let modified_at = meta.last_modified().and_then(|ts| {
-        let nanos = i128::from(ts.into_inner().as_nanosecond());
-        OffsetDateTime::from_unix_timestamp_nanos(nanos).ok()
+        OffsetDateTime::from_unix_timestamp_nanos(ts.into_inner().as_nanosecond()).ok()
     });
     let checksum = meta
         .content_md5()
@@ -133,14 +132,17 @@ pub async fn opendal_read_stream(
         .map_err(|e| map_error(provider_id, key, &e))?;
 
     let stream = match range {
-        Some(r) => reader.into_bytes_stream(r).await,
-        None => reader.into_bytes_stream(..).await,
+        Some(r) => reader.into_stream(r).await,
+        None => reader.into_stream(..).await,
     }
     .map_err(|e| map_error(provider_id, key, &e))?;
 
     let pid = provider_id.to_owned();
     let path_owned = key.to_owned();
-    let mapped = stream.map(move |item| item.map_err(|e| map_error(&pid, &path_owned, &e)));
+    let mapped = stream.map(move |item| {
+        item.map(|b| b.to_bytes())
+            .map_err(|e| map_error(&pid, &path_owned, &e))
+    });
     Ok(Box::pin(mapped))
 }
 

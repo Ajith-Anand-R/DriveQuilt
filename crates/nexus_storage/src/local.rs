@@ -134,14 +134,13 @@ impl LocalFsProvider {
                         let resolved =
                             std::fs::canonicalize(&walked).map_err(|_| NexusError::PathEscape {
                                 provider: self.id.to_string(),
-                                reason: format!("broken or unresolvable symlink at '{}'", path),
+                                reason: format!("broken or unresolvable symlink at '{path}'"),
                             })?;
                         if !resolved.starts_with(&self.canonical_root) {
                             return Err(NexusError::PathEscape {
                                 provider: self.id.to_string(),
                                 reason: format!(
-                                    "symlink '{}' resolves outside configured root",
-                                    path
+                                    "symlink '{path}' resolves outside configured root"
                                 ),
                             });
                         }

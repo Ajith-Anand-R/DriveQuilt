@@ -12,199 +12,126 @@ use nexus_core::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 
-use crate::provider::StorageProvider;
+use crate::provider::{BoxByteStream, StorageProvider, StorageWriter};
 
 /// Callback invoked periodically as streaming bytes are transferred.
 pub type ProgressCallback = Arc<dyn Fn(TransferProgress) + Send + Sync>;
 
+/// Borrowed endpoint identifying a file inside a registered [`StorageProvider`].
+#[derive(Clone, Copy)]
+pub struct TransferEndpoint<'a> {
+    /// Target storage provider instance.
+    pub provider: &'a dyn StorageProvider,
+    /// Validated provider-relative path.
+    pub path: &'a ProviderPath,
+    /// Unified virtual path label used for progress and errors.
+    pub label: &'a VirtualPath,
+}
+
 /// Copies a file between any two registered storage providers (or within the same provider).
-///
-/// Guarantees:
-/// - Bounded memory usage controlled by `options.buffer_size`.
-/// - Zero-byte files handled safely.
-/// - Conflict policy (`Fail` / `Skip` / `Overwrite`) enforced before modifying destination.
-/// - Incomplete destination uploads are aborted via [`crate::StorageWriter::abort`] on error or cancellation.
-/// - Optional end-to-end `BLAKE3` verification re-reads destination stream when `verify_blake3` is `true`.
 pub async fn copy_between_providers(
-    src_provider: &dyn StorageProvider,
-    src_path: &ProviderPath,
-    src_label: &VirtualPath,
-    dst_provider: &dyn StorageProvider,
-    dst_path: &ProviderPath,
-    dst_label: &VirtualPath,
+    src: TransferEndpoint<'_>,
+    dst: TransferEndpoint<'_>,
     options: &TransferOptions,
     cancel: &CancellationToken,
     on_progress: Option<&ProgressCallback>,
 ) -> NexusResult<TransferSummary> {
-    if cancel.is_cancelled() {
-        return Err(NexusError::TransferCancelled {
-            bytes_transferred: 0,
-        });
-    }
+    ensure_not_cancelled(cancel)?;
 
-    let src_meta = src_provider.stat(src_path).await?;
+    let src_meta = src.provider.stat(src.path).await?;
     if src_meta.kind == EntryKind::Directory {
         return Err(NexusError::IsADirectory {
-            path: src_label.to_string(),
+            path: src.label.to_string(),
         });
     }
 
-    // Check existing destination according to explicit overwrite policy.
-    if dst_provider.exists(dst_path).await? {
+    if dst.provider.exists(dst.path).await? {
         match options.overwrite {
             OverwritePolicy::Fail => {
                 return Err(NexusError::AlreadyExists {
-                    path: dst_label.to_string(),
+                    path: dst.label.to_string(),
                 });
             }
             OverwritePolicy::Skip => {
-                return Ok(TransferSummary {
-                    source: src_label.to_string(),
-                    destination: dst_label.to_string(),
-                    bytes_transferred: 0,
-                    skipped: true,
-                    used_native_copy: false,
-                    checksum: None,
-                    destination_virtual_path: Some(dst_label.clone()),
-                });
+                return Ok(skipped_summary(
+                    src.label.to_string(),
+                    dst.label.to_string(),
+                    Some(dst.label.clone()),
+                ));
             }
             OverwritePolicy::Overwrite => {}
         }
     }
 
-    // Fast path: same provider native copy when caller does not request streaming progress/hash.
-    let same_provider = src_provider.descriptor().id == dst_provider.descriptor().id;
+    let same_provider = src.provider.descriptor().id == dst.provider.descriptor().id;
     if same_provider
-        && src_provider.capabilities().copy
+        && src.provider.capabilities().copy
         && !options.verify_blake3
         && on_progress.is_none()
     {
-        let meta = src_provider
-            .copy(src_path, dst_path, options.overwrite)
+        let meta = src
+            .provider
+            .copy(src.path, dst.path, options.overwrite)
             .await?;
         return Ok(TransferSummary {
-            source: src_label.to_string(),
-            destination: dst_label.to_string(),
+            source: src.label.to_string(),
+            destination: dst.label.to_string(),
             bytes_transferred: meta.size_bytes.unwrap_or(0),
             skipped: false,
             used_native_copy: true,
             checksum: None,
-            destination_virtual_path: Some(dst_label.clone()),
+            destination_virtual_path: Some(dst.label.clone()),
         });
     }
 
     let chunk_cap = options.clamped_buffer_size();
-    let total_bytes = src_meta.size_bytes;
-    let mut reader = src_provider.read_stream(src_path, None).await?;
-    let mut writer = dst_provider
-        .open_writer(dst_path, options.overwrite)
+    let reader = src.provider.read_stream(src.path, None).await?;
+    let writer = dst
+        .provider
+        .open_writer(dst.path, options.overwrite)
         .await?;
 
-    let mut hasher = options.verify_blake3.then(blake3::Hasher::new);
-    let mut transferred: u64 = 0;
-    let mut pending = BytesMut::with_capacity(chunk_cap);
+    let (transferred, expected_hex) = stream_to_writer(
+        reader,
+        writer,
+        chunk_cap,
+        src_meta.size_bytes,
+        options.verify_blake3,
+        cancel,
+        on_progress,
+    )
+    .await?;
 
-    while let Some(next_item) = tokio::select! {
-        () = cancel.cancelled() => {
-            let _ = writer.abort().await;
-            return Err(NexusError::TransferCancelled { bytes_transferred: transferred });
-        }
-        item = reader.next() => item,
-    } {
-        let chunk = match next_item {
-            Ok(c) => c,
-            Err(err) => {
-                let _ = writer.abort().await;
-                return Err(NexusError::TransferInterrupted {
-                    bytes_transferred: transferred,
-                    reason: err.to_string(),
-                });
-            }
-        };
-        if chunk.is_empty() {
-            continue;
-        }
-        if let Some(h) = &mut hasher {
-            h.update(&chunk);
-        }
-        transferred = transferred
-            .checked_add(chunk.len() as u64)
-            .ok_or_else(|| NexusError::Internal("byte counter overflow".to_owned()))?;
-
-        pending.extend_from_slice(&chunk);
-        if pending.len() >= chunk_cap {
-            let to_write = pending.split().freeze();
-            if let Err(err) = writer.write_chunk(to_write).await {
-                let _ = writer.abort().await;
-                return Err(err);
-            }
-            if let Some(cb) = on_progress {
-                cb(TransferProgress {
-                    bytes_transferred: transferred,
-                    total_bytes,
-                });
-            }
-        }
-    }
-
-    if !pending.is_empty() {
-        let tail = pending.freeze();
-        if let Err(err) = writer.write_chunk(tail).await {
-            let _ = writer.abort().await;
-            return Err(err);
-        }
-    }
-
-    let _dst_meta = writer.finish().await?;
-
-    if let Some(cb) = on_progress {
-        cb(TransferProgress {
-            bytes_transferred: transferred,
-            total_bytes,
-        });
-    }
-
-    let checksum = if let Some(h) = hasher {
-        let expected_hex = h.finalize().to_hex().to_string();
-        let actual_hex = hash_provider_file(dst_provider, dst_path, chunk_cap, cancel).await?;
-        if actual_hex != expected_hex {
-            return Err(NexusError::IntegrityMismatch {
-                path: dst_label.to_string(),
-                expected: expected_hex,
-                actual: actual_hex,
-            });
-        }
-        Some(Checksum::blake3(expected_hex))
-    } else {
-        None
-    };
+    let checksum = verify_provider_digest(
+        dst.provider,
+        dst.path,
+        dst.label.as_str(),
+        expected_hex,
+        chunk_cap,
+        cancel,
+    )
+    .await?;
 
     Ok(TransferSummary {
-        source: src_label.to_string(),
-        destination: dst_label.to_string(),
+        source: src.label.to_string(),
+        destination: dst.label.to_string(),
         bytes_transferred: transferred,
         skipped: false,
         used_native_copy: false,
         checksum,
-        destination_virtual_path: Some(dst_label.clone()),
+        destination_virtual_path: Some(dst.label.clone()),
     })
 }
 
 /// Streams a local OS file into a registered storage provider with bounded memory.
 pub async fn upload_local_file(
     local_src: &Path,
-    dst_provider: &dyn StorageProvider,
-    dst_path: &ProviderPath,
-    dst_label: &VirtualPath,
+    dst: TransferEndpoint<'_>,
     options: &TransferOptions,
     cancel: &CancellationToken,
     on_progress: Option<&ProgressCallback>,
 ) -> NexusResult<TransferSummary> {
-    if cancel.is_cancelled() {
-        return Err(NexusError::TransferCancelled {
-            bytes_transferred: 0,
-        });
-    }
+    ensure_not_cancelled(cancel)?;
 
     let file_meta = tokio::fs::metadata(local_src)
         .await
@@ -223,23 +150,19 @@ pub async fn upload_local_file(
         });
     }
 
-    if dst_provider.exists(dst_path).await? {
+    if dst.provider.exists(dst.path).await? {
         match options.overwrite {
             OverwritePolicy::Fail => {
                 return Err(NexusError::AlreadyExists {
-                    path: dst_label.to_string(),
+                    path: dst.label.to_string(),
                 });
             }
             OverwritePolicy::Skip => {
-                return Ok(TransferSummary {
-                    source: local_src.display().to_string(),
-                    destination: dst_label.to_string(),
-                    bytes_transferred: 0,
-                    skipped: true,
-                    used_native_copy: false,
-                    checksum: None,
-                    destination_virtual_path: Some(dst_label.clone()),
-                });
+                return Ok(skipped_summary(
+                    local_src.display().to_string(),
+                    dst.label.to_string(),
+                    Some(dst.label.clone()),
+                ));
             }
             OverwritePolicy::Overwrite => {}
         }
@@ -250,8 +173,9 @@ pub async fn upload_local_file(
     let mut file = tokio::fs::File::open(local_src)
         .await
         .map_err(|err| NexusError::io("open upload source", &err))?;
-    let mut writer = dst_provider
-        .open_writer(dst_path, options.overwrite)
+    let mut writer = dst
+        .provider
+        .open_writer(dst.path, options.overwrite)
         .await?;
 
     let mut hasher = options.verify_blake3.then(blake3::Hasher::new);
@@ -287,62 +211,46 @@ pub async fn upload_local_file(
         transferred = transferred
             .checked_add(n as u64)
             .ok_or_else(|| NexusError::Internal("byte counter overflow".to_owned()))?;
-        if let Some(cb) = on_progress {
-            cb(TransferProgress {
-                bytes_transferred: transferred,
-                total_bytes,
-            });
-        }
+        emit_progress(on_progress, transferred, total_bytes);
     }
 
     let _ = writer.finish().await?;
-
-    let checksum = if let Some(h) = hasher {
-        let expected_hex = h.finalize().to_hex().to_string();
-        let actual_hex = hash_provider_file(dst_provider, dst_path, chunk_cap, cancel).await?;
-        if actual_hex != expected_hex {
-            return Err(NexusError::IntegrityMismatch {
-                path: dst_label.to_string(),
-                expected: expected_hex,
-                actual: actual_hex,
-            });
-        }
-        Some(Checksum::blake3(expected_hex))
-    } else {
-        None
-    };
+    let expected_hex = hasher.map(|h| h.finalize().to_hex().to_string());
+    let checksum = verify_provider_digest(
+        dst.provider,
+        dst.path,
+        dst.label.as_str(),
+        expected_hex,
+        chunk_cap,
+        cancel,
+    )
+    .await?;
 
     Ok(TransferSummary {
         source: local_src.display().to_string(),
-        destination: dst_label.to_string(),
+        destination: dst.label.to_string(),
         bytes_transferred: transferred,
         skipped: false,
         used_native_copy: false,
         checksum,
-        destination_virtual_path: Some(dst_label.clone()),
+        destination_virtual_path: Some(dst.label.clone()),
     })
 }
 
 /// Streams a file from a registered storage provider to a local OS path using an atomic `.part` file.
 pub async fn download_to_local_file(
-    src_provider: &dyn StorageProvider,
-    src_path: &ProviderPath,
-    src_label: &VirtualPath,
+    src: TransferEndpoint<'_>,
     local_dst: &Path,
     options: &TransferOptions,
     cancel: &CancellationToken,
     on_progress: Option<&ProgressCallback>,
 ) -> NexusResult<TransferSummary> {
-    if cancel.is_cancelled() {
-        return Err(NexusError::TransferCancelled {
-            bytes_transferred: 0,
-        });
-    }
+    ensure_not_cancelled(cancel)?;
 
-    let src_meta = src_provider.stat(src_path).await?;
+    let src_meta = src.provider.stat(src.path).await?;
     if src_meta.kind == EntryKind::Directory {
         return Err(NexusError::IsADirectory {
-            path: src_label.to_string(),
+            path: src.label.to_string(),
         });
     }
 
@@ -354,15 +262,11 @@ pub async fn download_to_local_file(
                 });
             }
             OverwritePolicy::Skip => {
-                return Ok(TransferSummary {
-                    source: src_label.to_string(),
-                    destination: local_dst.display().to_string(),
-                    bytes_transferred: 0,
-                    skipped: true,
-                    used_native_copy: false,
-                    checksum: None,
-                    destination_virtual_path: None,
-                });
+                return Ok(skipped_summary(
+                    src.label.to_string(),
+                    local_dst.display().to_string(),
+                    None,
+                ));
             }
             OverwritePolicy::Overwrite => {}
         }
@@ -376,30 +280,149 @@ pub async fn download_to_local_file(
             .map_err(|err| NexusError::io("create download parent dir", &err))?;
     }
 
-    let part_name = format!(
+    let part_path = local_dst.with_file_name(format!(
         "{}.nexus-part-{}",
         local_dst
             .file_name()
-            .map_or("download", |n| n.to_str().unwrap_or("download")),
+            .and_then(|n| n.to_str())
+            .unwrap_or("download"),
         uuid::Uuid::now_v7()
-    );
-    let part_path = local_dst.with_file_name(part_name);
+    ));
 
     let chunk_cap = options.clamped_buffer_size();
-    let total_bytes = src_meta.size_bytes;
-    let mut reader = src_provider.read_stream(src_path, None).await?;
-    let mut out = tokio::fs::File::create(&part_path)
+    let reader = src.provider.read_stream(src.path, None).await?;
+    let (transferred, expected_hex) = stream_to_local_stage(
+        reader,
+        &part_path,
+        chunk_cap,
+        src_meta.size_bytes,
+        options.verify_blake3,
+        cancel,
+        on_progress,
+    )
+    .await?;
+
+    let checksum = if let Some(expected) = expected_hex {
+        let actual = hash_local_file(&part_path, chunk_cap).await?;
+        if actual != expected {
+            let _ = tokio::fs::remove_file(&part_path).await;
+            return Err(NexusError::IntegrityMismatch {
+                path: local_dst.display().to_string(),
+                expected,
+                actual,
+            });
+        }
+        Some(Checksum::blake3(expected))
+    } else {
+        None
+    };
+
+    if options.overwrite == OverwritePolicy::Overwrite
+        && tokio::fs::symlink_metadata(local_dst).await.is_ok()
+    {
+        tokio::fs::remove_file(local_dst)
+            .await
+            .map_err(|err| NexusError::io("replace existing download target", &err))?;
+    }
+    tokio::fs::rename(&part_path, local_dst)
+        .await
+        .map_err(|err| NexusError::io("commit staging download file", &err))?;
+
+    Ok(TransferSummary {
+        source: src.label.to_string(),
+        destination: local_dst.display().to_string(),
+        bytes_transferred: transferred,
+        skipped: false,
+        used_native_copy: false,
+        checksum,
+        destination_virtual_path: None,
+    })
+}
+
+async fn stream_to_writer(
+    mut reader: BoxByteStream,
+    mut writer: Box<dyn StorageWriter>,
+    chunk_cap: usize,
+    total_bytes: Option<u64>,
+    verify_blake3: bool,
+    cancel: &CancellationToken,
+    on_progress: Option<&ProgressCallback>,
+) -> NexusResult<(u64, Option<String>)> {
+    let mut hasher = verify_blake3.then(blake3::Hasher::new);
+    let mut transferred: u64 = 0;
+    let mut pending = BytesMut::with_capacity(chunk_cap);
+
+    while let Some(next_item) = tokio::select! {
+        () = cancel.cancelled() => {
+            let _ = writer.abort().await;
+            return Err(NexusError::TransferCancelled { bytes_transferred: transferred });
+        }
+        item = reader.next() => item,
+    } {
+        let chunk = match next_item {
+            Ok(c) => c,
+            Err(err) => {
+                let _ = writer.abort().await;
+                return Err(NexusError::TransferInterrupted {
+                    bytes_transferred: transferred,
+                    reason: err.to_string(),
+                });
+            }
+        };
+        if chunk.is_empty() {
+            continue;
+        }
+        if let Some(h) = &mut hasher {
+            h.update(&chunk);
+        }
+        transferred = transferred
+            .checked_add(chunk.len() as u64)
+            .ok_or_else(|| NexusError::Internal("byte counter overflow".to_owned()))?;
+        pending.extend_from_slice(&chunk);
+        if pending.len() >= chunk_cap {
+            if let Err(err) = writer.write_chunk(pending.split().freeze()).await {
+                let _ = writer.abort().await;
+                return Err(err);
+            }
+            emit_progress(on_progress, transferred, total_bytes);
+        }
+    }
+
+    if !pending.is_empty()
+        && let Err(err) = writer.write_chunk(pending.freeze()).await
+    {
+        let _ = writer.abort().await;
+        return Err(err);
+    }
+
+    let _ = writer.finish().await?;
+    emit_progress(on_progress, transferred, total_bytes);
+    Ok((
+        transferred,
+        hasher.map(|h| h.finalize().to_hex().to_string()),
+    ))
+}
+
+async fn stream_to_local_stage(
+    mut reader: BoxByteStream,
+    part_path: &Path,
+    chunk_cap: usize,
+    total_bytes: Option<u64>,
+    verify_blake3: bool,
+    cancel: &CancellationToken,
+    on_progress: Option<&ProgressCallback>,
+) -> NexusResult<(u64, Option<String>)> {
+    let mut out = tokio::fs::File::create(part_path)
         .await
         .map_err(|err| NexusError::io("create staging download file", &err))?;
-
-    let mut hasher = options.verify_blake3.then(blake3::Hasher::new);
+    let mut hasher = verify_blake3.then(blake3::Hasher::new);
     let mut transferred: u64 = 0;
     let mut buf = BytesMut::with_capacity(chunk_cap);
 
     while let Some(item) = tokio::select! {
         () = cancel.cancelled() => {
             drop(out);
-            let _ = tokio::fs::remove_file(&part_path).await;
+            let _ = tokio::fs::remove_file(part_path).await;
             return Err(NexusError::TransferCancelled { bytes_transferred: transferred });
         }
         next = reader.next() => next,
@@ -408,7 +431,7 @@ pub async fn download_to_local_file(
             Ok(c) => c,
             Err(err) => {
                 drop(out);
-                let _ = tokio::fs::remove_file(&part_path).await;
+                let _ = tokio::fs::remove_file(part_path).await;
                 return Err(NexusError::TransferInterrupted {
                     bytes_transferred: transferred,
                     reason: err.to_string(),
@@ -425,16 +448,11 @@ pub async fn download_to_local_file(
         if buf.len() >= chunk_cap {
             if let Err(err) = out.write_all(&buf).await {
                 drop(out);
-                let _ = tokio::fs::remove_file(&part_path).await;
+                let _ = tokio::fs::remove_file(part_path).await;
                 return Err(NexusError::io("write staging download file", &err));
             }
             buf.clear();
-            if let Some(cb) = on_progress {
-                cb(TransferProgress {
-                    bytes_transferred: transferred,
-                    total_bytes,
-                });
-            }
+            emit_progress(on_progress, transferred, total_bytes);
         }
     }
 
@@ -442,77 +460,92 @@ pub async fn download_to_local_file(
         && let Err(err) = out.write_all(&buf).await
     {
         drop(out);
-        let _ = tokio::fs::remove_file(&part_path).await;
+        let _ = tokio::fs::remove_file(part_path).await;
         return Err(NexusError::io("write final download chunk", &err));
     }
-
     if let Err(err) = out.flush().await {
         drop(out);
-        let _ = tokio::fs::remove_file(&part_path).await;
+        let _ = tokio::fs::remove_file(part_path).await;
         return Err(NexusError::io("flush staging download file", &err));
     }
     if let Err(err) = out.sync_all().await {
         drop(out);
-        let _ = tokio::fs::remove_file(&part_path).await;
+        let _ = tokio::fs::remove_file(part_path).await;
         return Err(NexusError::io("sync staging download file", &err));
     }
-    drop(out);
+    emit_progress(on_progress, transferred, total_bytes);
+    Ok((
+        transferred,
+        hasher.map(|h| h.finalize().to_hex().to_string()),
+    ))
+}
 
-    let checksum = if let Some(h) = hasher {
-        let expected_hex = h.finalize().to_hex().to_string();
-        let actual_hex = hash_local_file(&part_path, chunk_cap).await?;
-        if actual_hex != expected_hex {
-            let _ = tokio::fs::remove_file(&part_path).await;
-            return Err(NexusError::IntegrityMismatch {
-                path: local_dst.display().to_string(),
-                expected: expected_hex,
-                actual: actual_hex,
-            });
-        }
-        Some(Checksum::blake3(expected_hex))
-    } else {
-        None
+async fn verify_provider_digest(
+    provider: &dyn StorageProvider,
+    path: &ProviderPath,
+    label: &str,
+    expected_hex: Option<String>,
+    chunk_cap: usize,
+    cancel: &CancellationToken,
+) -> NexusResult<Option<Checksum>> {
+    let Some(expected) = expected_hex else {
+        return Ok(None);
     };
-
-    if options.overwrite == OverwritePolicy::Overwrite
-        && tokio::fs::symlink_metadata(local_dst).await.is_ok()
-    {
-        tokio::fs::remove_file(local_dst)
-            .await
-            .map_err(|err| NexusError::io("replace existing download target", &err))?;
+    let actual = hash_provider_file(provider, path, chunk_cap, cancel).await?;
+    if actual != expected {
+        return Err(NexusError::IntegrityMismatch {
+            path: label.to_owned(),
+            expected,
+            actual,
+        });
     }
-    tokio::fs::rename(&part_path, local_dst)
-        .await
-        .map_err(|err| NexusError::io("commit staging download file", &err))?;
+    Ok(Some(Checksum::blake3(expected)))
+}
 
-    if let Some(cb) = on_progress {
-        cb(TransferProgress {
-            bytes_transferred: transferred,
+fn ensure_not_cancelled(cancel: &CancellationToken) -> NexusResult<()> {
+    if cancel.is_cancelled() {
+        Err(NexusError::TransferCancelled {
+            bytes_transferred: 0,
+        })
+    } else {
+        Ok(())
+    }
+}
+
+fn emit_progress(cb: Option<&ProgressCallback>, bytes_transferred: u64, total_bytes: Option<u64>) {
+    if let Some(f) = cb {
+        f(TransferProgress {
+            bytes_transferred,
             total_bytes,
         });
     }
+}
 
-    Ok(TransferSummary {
-        source: src_label.to_string(),
-        destination: local_dst.display().to_string(),
-        bytes_transferred: transferred,
-        skipped: false,
+const fn skipped_summary(
+    source: String,
+    destination: String,
+    destination_virtual_path: Option<VirtualPath>,
+) -> TransferSummary {
+    TransferSummary {
+        source,
+        destination,
+        bytes_transferred: 0,
+        skipped: true,
         used_native_copy: false,
-        checksum,
-        destination_virtual_path: None,
-    })
+        checksum: None,
+        destination_virtual_path,
+    }
 }
 
 /// Computes the streaming `BLAKE3` hex digest of a file stored on `provider`.
 pub async fn hash_provider_file(
     provider: &dyn StorageProvider,
     path: &ProviderPath,
-    chunk_size: usize,
+    _chunk_size: usize,
     cancel: &CancellationToken,
 ) -> NexusResult<String> {
     let mut reader = provider.read_stream(path, None).await?;
     let mut hasher = blake3::Hasher::new();
-    let _ = chunk_size;
     let mut seen: u64 = 0;
 
     while let Some(item) = tokio::select! {

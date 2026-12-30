@@ -15,6 +15,6 @@ pub use memory::MemoryProvider;
 pub use provider::{BoxByteStream, StorageProvider, StorageWriter};
 pub use registry::StorageRegistry;
 pub use transfer::{
-    ProgressCallback, copy_between_providers, download_to_local_file, hash_local_file,
-    hash_provider_file, upload_local_file,
+    ProgressCallback, TransferEndpoint, copy_between_providers, download_to_local_file,
+    hash_local_file, hash_provider_file, upload_local_file,
 };

@@ -69,14 +69,21 @@ impl StorageProvider for MemoryProvider {
     }
 
     async fn list(&self, path: &ProviderPath) -> NexusResult<Vec<EntryMetadata>> {
+        let dir_key = path.as_opendal_dir();
+        let entries = self
+            .op
+            .list(&dir_key)
+            .await
+            .map_err(|e| map_error(self.id.as_str(), path.as_str(), &e))?;
+
         if !path.is_root() {
-            let dir_key = path.as_opendal_dir();
-            if !self
-                .op
-                .exists(&dir_key)
-                .await
-                .map_err(|e| map_error(self.id.as_str(), path.as_str(), &e))?
-            {
+            let has_self_or_child = !entries.is_empty()
+                || self
+                    .op
+                    .exists(&dir_key)
+                    .await
+                    .map_err(|e| map_error(self.id.as_str(), path.as_str(), &e))?;
+            if !has_self_or_child {
                 if self
                     .op
                     .exists(path.as_str())
@@ -92,13 +99,6 @@ impl StorageProvider for MemoryProvider {
                 });
             }
         }
-
-        let dir_key = path.as_opendal_dir();
-        let entries = self
-            .op
-            .list(&dir_key)
-            .await
-            .map_err(|e| map_error(self.id.as_str(), path.as_str(), &e))?;
 
         let mut results = Vec::new();
         for entry in entries {
@@ -132,12 +132,42 @@ impl StorageProvider for MemoryProvider {
             Ok(meta) => Ok(map_metadata(path, &meta)),
             Err(err) if err.kind() == opendal::ErrorKind::NotFound => {
                 let dir_key = path.as_opendal_dir();
-                let meta = self
-                    .op
-                    .stat(&dir_key)
-                    .await
-                    .map_err(|e| map_error(self.id.as_str(), path.as_str(), &e))?;
-                Ok(map_metadata(path, &meta))
+                match self.op.stat(&dir_key).await {
+                    Ok(meta) => Ok(map_metadata(path, &meta)),
+                    Err(dir_err) if dir_err.kind() == opendal::ErrorKind::NotFound => {
+                        // In prefix-based stores (like OpenDAL Memory / S3), intermediate parent
+                        // directories exist virtually whenever any child key shares the prefix.
+                        let children = self
+                            .op
+                            .list(&dir_key)
+                            .await
+                            .map_err(|e| map_error(self.id.as_str(), path.as_str(), &e))?;
+                        let has_child = children
+                            .iter()
+                            .any(|e| e.path().trim_matches('/') != path.as_str());
+                        if has_child {
+                            Ok(EntryMetadata {
+                                name: path
+                                    .file_name()
+                                    .map_or_else(|| "/".to_owned(), ToOwned::to_owned),
+                                path: path.clone(),
+                                kind: nexus_core::EntryKind::Directory,
+                                size_bytes: None,
+                                modified_at: None,
+                                content_type: None,
+                                etag: None,
+                                checksum: None,
+                                file_id: None,
+                                dir_id: None,
+                            })
+                        } else {
+                            Err(NexusError::NotFound {
+                                path: path.to_string(),
+                            })
+                        }
+                    }
+                    Err(dir_err) => Err(map_error(self.id.as_str(), path.as_str(), &dir_err)),
+                }
             }
             Err(err) => Err(map_error(self.id.as_str(), path.as_str(), &err)),
         }
@@ -155,10 +185,22 @@ impl StorageProvider for MemoryProvider {
         {
             return Ok(true);
         }
-        self.op
+        if self
+            .op
             .exists(&path.as_opendal_dir())
             .await
-            .map_err(|e| map_error(self.id.as_str(), path.as_str(), &e))
+            .map_err(|e| map_error(self.id.as_str(), path.as_str(), &e))?
+        {
+            return Ok(true);
+        }
+        let children = self
+            .op
+            .list(&path.as_opendal_dir())
+            .await
+            .map_err(|e| map_error(self.id.as_str(), path.as_str(), &e))?;
+        Ok(children
+            .iter()
+            .any(|e| e.path().trim_matches('/') != path.as_str()))
     }
 
     async fn create_dir(&self, path: &ProviderPath) -> NexusResult<()> {
