@@ -18,8 +18,11 @@ workspace = true
 
 [dependencies]
 clap.workspace = true
+nexus_auth.workspace = true
 nexus_core.workspace = true
 nexus_storage.workspace = true
+reqwest.workspace = true
+secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

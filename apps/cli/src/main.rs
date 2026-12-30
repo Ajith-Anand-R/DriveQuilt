@@ -1,21 +1,30 @@
-//! Alpha Nexus CLI (`alpha-nexus`) — Phase 1 core storage engine interface.
+//! Alpha Nexus CLI (`alpha-nexus`) — Phase 2 storage & cloud manager interface.
 //!
-//! Structured logs are written exclusively to `stderr`. Command results and `--json`
-//! payloads are written cleanly to `stdout`.
+//! Structured logs and progress are written exclusively to `stderr`.
+//! Command results and `--json` payloads are written cleanly to `stdout`.
+
+mod cloud_cmds;
 
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use cloud_cmds::{
+    DEFAULT_GOOGLE_CLIENT_NAME, ProviderListItem, cmd_add_gdrive, cmd_add_webdav,
+    cmd_auth_configure, cmd_auth_status, cmd_provider_health, cmd_provider_login,
+    cmd_provider_logout, cmd_provider_quota, cmd_storage_summary, load_registry, write_json,
+    write_stdout,
+};
+use nexus_auth::{CredentialStore, GoogleDriveScope, OsKeyringStore};
 use nexus_core::{
     DEFAULT_BUFFER_SIZE, EntryKind, NexusError, NexusResult, OverwritePolicy, ProviderId,
     ProviderPath, TransferOptions, VirtualPath,
 };
 use nexus_storage::{
-    LocalFsProvider, LocalProviderConfig, NexusConfig, ProgressCallback, StorageProvider,
-    StorageRegistry, TransferEndpoint, copy_between_providers, default_config_path,
+    LocalFsProvider, LocalProviderConfig, NetworkPolicy, NexusConfig, ProgressCallback,
+    StorageProvider, TransferEndpoint, copy_between_providers, default_config_path,
     download_to_local_file, upload_local_file,
 };
 use serde::Serialize;
@@ -26,8 +35,8 @@ use tokio_util::sync::CancellationToken;
 #[command(
     name = "alpha-nexus",
     version,
-    about = "One App. All Your Storage. (Phase 1 core storage engine CLI)",
-    after_help = "Examples:\n  alpha-nexus provider add-local documents \"D:/Documents\"\n  alpha-nexus provider list\n  alpha-nexus ls /documents/\n  alpha-nexus copy /documents/report.pdf /backup/report.pdf\n  alpha-nexus doctor"
+    about = "One App. All Your Storage. (Phase 2 cloud & local storage CLI)",
+    after_help = "Examples:\n  alpha-nexus auth configure\n  alpha-nexus provider add-gdrive personal\n  alpha-nexus provider login personal\n  alpha-nexus provider add-webdav alpha-cloud https://cloud.example/dav --username you --alpha-cloud\n  alpha-nexus storage summary\n  alpha-nexus copy /personal/report.pdf /alpha-cloud/report.pdf"
 )]
 struct Cli {
     /// Override configuration file path (defaults to OS config directory or `ALPHA_NEXUS_CONFIG`).
@@ -47,36 +56,39 @@ enum Commands {
     /// Print version and build metadata.
     Version,
 
+    /// Manage `OAuth2` client configuration and authentication status.
+    Auth {
+        #[command(subcommand)]
+        command: AuthCommands,
+    },
+
     /// Manage connected storage providers.
     Provider {
         #[command(subcommand)]
         command: ProviderCommands,
     },
 
+    /// Show combined storage capacity summary across connected accounts.
+    Storage {
+        #[command(subcommand)]
+        command: StorageCommands,
+    },
+
     /// List namespace root or entries inside a virtual directory.
     Ls {
-        /// Virtual path (e.g., `/` or `/documents/`).
         #[arg(default_value = "/")]
         path: String,
     },
 
     /// Retrieve metadata for a virtual file or directory.
-    Stat {
-        /// Virtual path (e.g., `/documents/report.pdf`).
-        path: String,
-    },
+    Stat { path: String },
 
     /// Create a directory inside a registered provider.
-    Mkdir {
-        /// Virtual directory path (e.g., `/documents/2026`).
-        path: String,
-    },
+    Mkdir { path: String },
 
     /// Upload a local OS file into a registered provider.
     Upload {
-        /// Local source file path.
         local_src: PathBuf,
-        /// Destination virtual path (e.g., `/documents/report.pdf`).
         virtual_dst: String,
         #[command(flatten)]
         transfer: TransferFlags,
@@ -84,9 +96,7 @@ enum Commands {
 
     /// Download a file from a registered provider to a local OS path.
     Download {
-        /// Source virtual path (e.g., `/documents/report.pdf`).
         virtual_src: String,
-        /// Local destination file path.
         local_dst: PathBuf,
         #[command(flatten)]
         transfer: TransferFlags,
@@ -94,9 +104,7 @@ enum Commands {
 
     /// Copy a file between providers or within the same provider.
     Copy {
-        /// Source virtual path.
         src: String,
-        /// Destination virtual path.
         dst: String,
         #[command(flatten)]
         transfer: TransferFlags,
@@ -104,26 +112,19 @@ enum Commands {
 
     /// Rename or move a file within the same provider.
     Rename {
-        /// Source virtual path.
         src: String,
-        /// Destination virtual path (must belong to the same provider).
         dst: String,
-        /// Overwrite destination if it already exists.
         #[arg(long)]
         overwrite: bool,
-        /// Skip if destination already exists.
         #[arg(long, conflicts_with = "overwrite")]
         skip: bool,
     },
 
     /// Delete a file or empty directory (requires --yes confirmation).
     Delete {
-        /// Target virtual path.
         path: String,
-        /// Delete an empty directory instead of a file.
         #[arg(long)]
         dir: bool,
-        /// Confirm destructive deletion.
         #[arg(long)]
         yes: bool,
     },
@@ -133,46 +134,102 @@ enum Commands {
 }
 
 #[derive(Debug, Subcommand)]
+enum AuthCommands {
+    /// Interactively configure a Bring-Your-Own Google Desktop OAuth client ID in OS keyring.
+    Configure {
+        #[arg(long, default_value = DEFAULT_GOOGLE_CLIENT_NAME)]
+        client_name: String,
+    },
+    /// Show OS credential vault availability and non-secret auth state for all cloud accounts.
+    Status,
+}
+
+#[derive(Debug, Subcommand)]
+enum StorageCommands {
+    /// Display combined storage quota summary (marks incomplete/shared estimates honestly).
+    Summary,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum DriveScopeArg {
+    /// Restricted access (`drive.file`): files created/opened by Alpha Nexus only (default).
+    DriveFile,
+    /// Full access (`drive`): full read/write access to all Drive files.
+    Drive,
+}
+
+#[derive(Debug, Subcommand)]
 enum ProviderCommands {
     /// Register a local filesystem root as a storage provider.
     AddLocal {
-        /// Stable slug identifier (lowercase ASCII, digits, '-' or '_').
         id: String,
-        /// Existing local directory path to expose as the provider root.
         path: PathBuf,
-        /// Optional human-readable display name (defaults to id).
         #[arg(long)]
         name: Option<String>,
     },
+
+    /// Register a Google Drive account (run `provider login <id>` afterward).
+    AddGdrive {
+        id: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, value_enum, default_value_t = DriveScopeArg::DriveFile)]
+        scope: DriveScopeArg,
+        #[arg(long)]
+        drive_id: Option<String>,
+        #[arg(long, default_value = DEFAULT_GOOGLE_CLIENT_NAME)]
+        client_name: String,
+    },
+
+    /// Register a `WebDAV` or Alpha Cloud provider (prompts password interactively).
+    AddWebdav {
+        id: String,
+        endpoint: String,
+        #[arg(long)]
+        username: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value = "/")]
+        root: String,
+        #[arg(long)]
+        allow_insecure_http: bool,
+        #[arg(long)]
+        alpha_cloud: bool,
+    },
+
+    /// Authorize a Google Drive account via system browser `OAuth2` PKCE loopback flow.
+    Login { id: String },
+
+    /// Re-authorize an existing cloud account without losing its local provider ID.
+    Reconnect { id: String },
+
+    /// Revoke and delete local vault credentials (never deletes remote files).
+    Logout { id: String },
+
+    /// Retrieve storage quota for a provider.
+    Quota { id: String },
+
+    /// Check live health status for one or all providers.
+    Health { id: Option<String> },
 
     /// List all configured storage providers and their health status.
     List,
 
     /// Unregister a configured storage provider (never deletes user files).
-    Remove {
-        /// Provider identifier to remove.
-        id: String,
-    },
+    Remove { id: String },
 
     /// Display detailed capabilities, location, health, and quota info for a provider.
-    Info {
-        /// Provider identifier.
-        id: String,
-    },
+    Info { id: String },
 }
 
 #[derive(Debug, Args)]
 struct TransferFlags {
-    /// Replace destination if it already exists.
     #[arg(long)]
     overwrite: bool,
-    /// Skip transfer if destination already exists.
     #[arg(long, conflicts_with = "overwrite")]
     skip: bool,
-    /// Bounded streaming buffer size in bytes (4 KiB..16 MiB).
     #[arg(long, default_value_t = DEFAULT_BUFFER_SIZE)]
     buffer_size: usize,
-    /// Disable post-transfer BLAKE3 verification.
     #[arg(long)]
     no_verify: bool,
 }
@@ -205,15 +262,6 @@ struct VersionOutput {
 }
 
 #[derive(Serialize)]
-struct ProviderListItem {
-    id: String,
-    display_name: String,
-    kind: String,
-    location: String,
-    health: nexus_core::ProviderHealth,
-}
-
-#[derive(Serialize)]
 struct DoctorReport {
     config_path: String,
     config_exists: bool,
@@ -224,18 +272,6 @@ struct DoctorReport {
     os: &'static str,
     arch: &'static str,
     providers: Vec<ProviderListItem>,
-}
-
-fn write_stdout(text: &str) {
-    let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{text}");
-}
-
-fn write_json<T: Serialize>(value: &T) -> NexusResult<()> {
-    let rendered = serde_json::to_string_pretty(value)
-        .map_err(|err| NexusError::Internal(format!("json serialization failed: {err}")))?;
-    write_stdout(&rendered);
-    Ok(())
 }
 
 fn make_progress_cb(enabled: bool) -> Option<ProgressCallback> {
@@ -260,41 +296,6 @@ fn make_progress_cb(enabled: bool) -> Option<ProgressCallback> {
     }))
 }
 
-fn load_registry(config: &NexusConfig) -> (StorageRegistry, Vec<ProviderListItem>) {
-    let registry = StorageRegistry::new();
-    let mut statuses = Vec::new();
-    for entry in &config.local_providers {
-        match LocalFsProvider::new(entry.id.clone(), entry.name.clone(), &entry.root_path) {
-            Ok(provider) => {
-                let arc: Arc<dyn StorageProvider> = Arc::new(provider);
-                if let Err(err) = registry.register(arc) {
-                    statuses.push(ProviderListItem {
-                        id: entry.id.to_string(),
-                        display_name: entry.name.clone(),
-                        kind: "local_fs".to_owned(),
-                        location: entry.root_path.display().to_string(),
-                        health: nexus_core::ProviderHealth::Unavailable {
-                            reason: err.to_string(),
-                        },
-                    });
-                }
-            }
-            Err(err) => {
-                statuses.push(ProviderListItem {
-                    id: entry.id.to_string(),
-                    display_name: entry.name.clone(),
-                    kind: "local_fs".to_owned(),
-                    location: entry.root_path.display().to_string(),
-                    health: nexus_core::ProviderHealth::Unavailable {
-                        reason: err.to_string(),
-                    },
-                });
-            }
-        }
-    }
-    (registry, statuses)
-}
-
 fn overwrite_from_flags(overwrite: bool, skip: bool) -> OverwritePolicy {
     if overwrite {
         OverwritePolicy::Overwrite
@@ -303,6 +304,20 @@ fn overwrite_from_flags(overwrite: bool, skip: bool) -> OverwritePolicy {
     } else {
         OverwritePolicy::Fail
     }
+}
+
+fn load_ctx(
+    config_path: &std::path::Path,
+) -> NexusResult<(
+    NexusConfig,
+    nexus_storage::StorageRegistry,
+    Vec<ProviderListItem>,
+)> {
+    let cfg = NexusConfig::load_from(config_path)?;
+    let store: Arc<dyn CredentialStore> = Arc::new(OsKeyringStore::default());
+    let http = NetworkPolicy::default().build_http_client()?;
+    let (registry, unavail) = load_registry(&cfg, &store, &http);
+    Ok((cfg, registry, unavail))
 }
 
 async fn run_command(cli: Cli) -> NexusResult<()> {
@@ -315,7 +330,14 @@ async fn run_command(cli: Cli) -> NexusResult<()> {
 
     match cli.command {
         Commands::Version => cmd_version(json),
+        Commands::Auth { command } => match command {
+            AuthCommands::Configure { client_name } => cmd_auth_configure(&client_name, json),
+            AuthCommands::Status => cmd_auth_status(&config_path, json),
+        },
         Commands::Provider { command } => cmd_provider(&config_path, command, json).await,
+        Commands::Storage {
+            command: StorageCommands::Summary,
+        } => cmd_storage_summary(&config_path, json).await,
         Commands::Ls { path } => cmd_ls(&config_path, &path, json).await,
         Commands::Stat { path } => cmd_stat(&config_path, &path, json).await,
         Commands::Mkdir { path } => cmd_mkdir(&config_path, &path, json).await,
@@ -370,7 +392,7 @@ fn cmd_version(json: bool) -> NexusResult<()> {
         name: "alpha-nexus",
         version: env!("CARGO_PKG_VERSION"),
         edition: "2024",
-        target: "phase-1-core-storage",
+        target: "phase-2-cloud-storage",
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,
     };
@@ -406,7 +428,7 @@ async fn cmd_provider(
             cfg.save_to(config_path)?;
 
             if json {
-                write_json(&provider.descriptor())?;
+                write_json(&provider.descriptor())
             } else {
                 write_stdout(&format!(
                     "Registered provider '{}' ({}) -> {}",
@@ -414,120 +436,172 @@ async fn cmd_provider(
                     display_name,
                     canonical.display()
                 ));
+                Ok(())
             }
         }
-        ProviderCommands::List => {
-            let cfg = NexusConfig::load_from(config_path)?;
-            let (registry, mut unavailable) = load_registry(&cfg);
-            let mut items = Vec::new();
-            for desc in registry.descriptors()? {
-                let health = registry.get(&desc.id)?.health().await;
-                items.push(ProviderListItem {
-                    id: desc.id.to_string(),
-                    display_name: desc.display_name,
-                    kind: desc.kind.to_string(),
-                    location: desc.location,
-                    health,
-                });
-            }
-            items.append(&mut unavailable);
-            items.sort_by(|a, b| a.id.cmp(&b.id));
-
-            if json {
-                write_json(&items)?;
-            } else if items.is_empty() {
-                write_stdout(
-                    "No providers configured. Add one with: alpha-nexus provider add-local <id> <path>",
-                );
-            } else {
-                for item in items {
-                    write_stdout(&format!(
-                        "{:<16} {:<10} {:<12?} {}",
-                        item.id, item.kind, item.health, item.location
-                    ));
-                }
-            }
+        ProviderCommands::AddGdrive {
+            id,
+            name,
+            scope,
+            drive_id,
+            client_name,
+        } => {
+            let mapped = match scope {
+                DriveScopeArg::DriveFile => GoogleDriveScope::DriveFile,
+                DriveScopeArg::Drive => GoogleDriveScope::DriveFull,
+            };
+            cmd_add_gdrive(config_path, &id, name, mapped, drive_id, &client_name, json)
         }
+        ProviderCommands::AddWebdav {
+            id,
+            endpoint,
+            username,
+            name,
+            root,
+            allow_insecure_http,
+            alpha_cloud,
+        } => cmd_add_webdav(
+            config_path,
+            &cloud_cmds::AddWebdavParams {
+                id: &id,
+                endpoint: &endpoint,
+                username: &username,
+                name,
+                root: &root,
+                allow_insecure_http,
+                is_alpha_cloud: alpha_cloud,
+            },
+            json,
+        ),
+        ProviderCommands::Login { id } | ProviderCommands::Reconnect { id } => {
+            cmd_provider_login(config_path, &id, json).await
+        }
+        ProviderCommands::Logout { id } => cmd_provider_logout(config_path, &id, json).await,
+        ProviderCommands::Quota { id } => cmd_provider_quota(config_path, &id, json).await,
+        ProviderCommands::Health { id } => {
+            cmd_provider_health(config_path, id.as_deref(), json).await
+        }
+        ProviderCommands::List => cmd_provider_list(config_path, json).await,
         ProviderCommands::Remove { id } => {
             let pid = ProviderId::new(&id)?;
             let mut cfg = NexusConfig::load_from(config_path)?;
-            let removed = cfg.remove_local(&pid)?;
+            let removed_cred = cfg.remove_any(&pid)?;
             cfg.save_to(config_path)?;
+            if let Some(cred_id) = removed_cred {
+                let store: Arc<dyn CredentialStore> = Arc::new(OsKeyringStore::default());
+                let _ = store.delete(&cred_id);
+            }
             if json {
-                write_json(&removed)?;
+                write_json(&serde_json::json!({ "removed": pid.as_str() }))
             } else {
                 write_stdout(&format!(
-                    "Removed provider '{}' from configuration (files on disk were untouched).",
-                    removed.id
+                    "Removed provider '{pid}' from configuration (files on disk/cloud were untouched)."
                 ));
+                Ok(())
             }
         }
-        ProviderCommands::Info { id } => {
-            let pid = ProviderId::new(&id)?;
-            let cfg = NexusConfig::load_from(config_path)?;
-            let (registry, _) = load_registry(&cfg);
-            let provider = registry.get(&pid)?;
-            let desc = provider.descriptor();
-            let health = provider.health().await;
-            let quota = provider.quota().await?;
-            if json {
-                #[derive(Serialize)]
-                struct InfoOut {
-                    descriptor: nexus_core::ProviderDescriptor,
-                    health: nexus_core::ProviderHealth,
-                    quota: nexus_core::QuotaInfo,
-                }
-                write_json(&InfoOut {
-                    descriptor: desc,
-                    health,
-                    quota,
-                })?;
-            } else {
-                write_stdout(&format!("ID:           {}", desc.id));
-                write_stdout(&format!("Name:         {}", desc.display_name));
-                write_stdout(&format!("Kind:         {}", desc.kind));
-                write_stdout(&format!("Location:     {}", desc.location));
-                write_stdout(&format!("Health:       {health:?}"));
-                write_stdout(&format!(
-                    "Capabilities: read={} write={} list={} stat={} mkdir={} delete={} copy={} rename={} range={} quota={}",
-                    desc.capabilities.read,
-                    desc.capabilities.write,
-                    desc.capabilities.list,
-                    desc.capabilities.stat,
-                    desc.capabilities.create_dir,
-                    desc.capabilities.delete,
-                    desc.capabilities.copy,
-                    desc.capabilities.rename,
-                    desc.capabilities.range_read,
-                    desc.capabilities.quota_reporting
-                ));
-            }
-        }
+        ProviderCommands::Info { id } => cmd_provider_info(config_path, &id, json).await,
     }
-    Ok(())
+}
+
+async fn cmd_provider_list(config_path: &std::path::Path, json: bool) -> NexusResult<()> {
+    let (_cfg, registry, mut unavailable) = load_ctx(config_path)?;
+    let mut items = Vec::new();
+    for desc in registry.descriptors()? {
+        let health = registry.get(&desc.id)?.health().await;
+        items.push(ProviderListItem {
+            id: desc.id.to_string(),
+            display_name: desc.display_name,
+            kind: desc.kind.to_string(),
+            location: desc.location,
+            health,
+        });
+    }
+    items.append(&mut unavailable);
+    items.sort_by(|a, b| a.id.cmp(&b.id));
+
+    if json {
+        write_json(&items)
+    } else if items.is_empty() {
+        write_stdout(
+            "No providers configured. Add one with: alpha-nexus provider add-local <id> <path>",
+        );
+        Ok(())
+    } else {
+        for item in items {
+            write_stdout(&format!(
+                "{:<16} {:<12} {:<12?} {}",
+                item.id, item.kind, item.health, item.location
+            ));
+        }
+        Ok(())
+    }
+}
+
+async fn cmd_provider_info(config_path: &std::path::Path, id: &str, json: bool) -> NexusResult<()> {
+    let pid = ProviderId::new(id)?;
+    let (_cfg, registry, _) = load_ctx(config_path)?;
+    let provider = registry.get(&pid)?;
+    let desc = provider.descriptor();
+    let health = provider.health().await;
+    let quota = provider.quota().await?;
+    if json {
+        #[derive(Serialize)]
+        struct InfoOut {
+            descriptor: nexus_core::ProviderDescriptor,
+            health: nexus_core::ProviderHealth,
+            quota: nexus_core::QuotaInfo,
+        }
+        write_json(&InfoOut {
+            descriptor: desc,
+            health,
+            quota,
+        })
+    } else {
+        write_stdout(&format!("ID:           {}", desc.id));
+        write_stdout(&format!("Name:         {}", desc.display_name));
+        write_stdout(&format!("Kind:         {}", desc.kind));
+        write_stdout(&format!("Location:     {}", desc.location));
+        write_stdout(&format!("Health:       {health:?}"));
+        write_stdout(&format!(
+            "Capabilities: read={} write={} list={} stat={} mkdir={} delete={} copy={} rename={} range={} quota={} stable_ids={}",
+            desc.capabilities.read,
+            desc.capabilities.write,
+            desc.capabilities.list,
+            desc.capabilities.stat,
+            desc.capabilities.create_dir,
+            desc.capabilities.delete,
+            desc.capabilities.copy,
+            desc.capabilities.rename,
+            desc.capabilities.range_read,
+            desc.capabilities.quota_reporting,
+            desc.capabilities.stable_file_ids
+        ));
+        Ok(())
+    }
 }
 
 async fn cmd_ls(config_path: &std::path::Path, path: &str, json: bool) -> NexusResult<()> {
     let vp = VirtualPath::parse(path)?;
-    let cfg = NexusConfig::load_from(config_path)?;
-    let (registry, _) = load_registry(&cfg);
-
+    let (_cfg, registry, _) = load_ctx(config_path)?;
     if vp.is_root() {
         let descriptors = registry.descriptors()?;
         if json {
-            write_json(&descriptors)?;
+            write_json(&descriptors)
         } else if descriptors.is_empty() {
             write_stdout("Namespace root '/' is empty (no providers configured).");
+            Ok(())
         } else {
             for d in descriptors {
                 write_stdout(&format!("dir   /{}/  ({})", d.id, d.display_name));
             }
+            Ok(())
         }
     } else {
         let (provider, rel_path) = registry.resolve(&vp)?;
         let entries = provider.list(&rel_path).await?;
         if json {
-            write_json(&entries)?;
+            write_json(&entries)
         } else {
             for e in entries {
                 let kind = match e.kind {
@@ -541,20 +615,18 @@ async fn cmd_ls(config_path: &std::path::Path, path: &str, json: bool) -> NexusR
                     .map_or_else(|| "-".to_owned(), |s| s.to_string());
                 write_stdout(&format!("{kind:<5} {size:>12}  {}", e.name));
             }
+            Ok(())
         }
     }
-    Ok(())
 }
 
 async fn cmd_stat(config_path: &std::path::Path, path: &str, json: bool) -> NexusResult<()> {
     let vp = VirtualPath::parse(path)?;
-    let cfg = NexusConfig::load_from(config_path)?;
-    let (registry, _) = load_registry(&cfg);
+    let (_cfg, registry, _) = load_ctx(config_path)?;
     let (provider, rel_path) = registry.resolve(&vp)?;
     let meta = provider.stat(&rel_path).await?;
-
     if json {
-        write_json(&meta)?;
+        write_json(&meta)
     } else {
         write_stdout(&format!("Path:     {vp}"));
         write_stdout(&format!("Name:     {}", meta.name));
@@ -564,25 +636,27 @@ async fn cmd_stat(config_path: &std::path::Path, path: &str, json: bool) -> Nexu
             meta.size_bytes
                 .map_or_else(|| "-".to_owned(), |s| format!("{s} bytes"))
         ));
+        if let Some(fid) = &meta.file_id {
+            write_stdout(&format!("File ID:  {fid}"));
+        }
         if let Some(ts) = meta.modified_at {
             write_stdout(&format!("Modified: {ts}"));
         }
+        Ok(())
     }
-    Ok(())
 }
 
 async fn cmd_mkdir(config_path: &std::path::Path, path: &str, json: bool) -> NexusResult<()> {
     let vp = VirtualPath::parse(path)?;
-    let cfg = NexusConfig::load_from(config_path)?;
-    let (registry, _) = load_registry(&cfg);
+    let (_cfg, registry, _) = load_ctx(config_path)?;
     let (provider, rel_path) = registry.resolve(&vp)?;
     provider.create_dir(&rel_path).await?;
     if json {
-        write_json(&serde_json::json!({ "created": vp.as_str() }))?;
+        write_json(&serde_json::json!({ "created": vp.as_str() }))
     } else {
         write_stdout(&format!("Created directory {vp}"));
+        Ok(())
     }
-    Ok(())
 }
 
 async fn cmd_upload(
@@ -594,8 +668,7 @@ async fn cmd_upload(
     cancel: &CancellationToken,
 ) -> NexusResult<()> {
     let dst_vp = VirtualPath::parse(virtual_dst)?;
-    let cfg = NexusConfig::load_from(config_path)?;
-    let (registry, _) = load_registry(&cfg);
+    let (_cfg, registry, _) = load_ctx(config_path)?;
     let (dst_provider, dst_rel) = registry.resolve(&dst_vp)?;
     let opts = transfer.to_options();
     let cb = make_progress_cb(!json);
@@ -615,16 +688,17 @@ async fn cmd_upload(
         let _ = writeln!(std::io::stderr());
     }
     if json {
-        write_json(&summary)?;
+        write_json(&summary)
     } else if summary.skipped {
         write_stdout(&format!("Skipped existing destination {dst_vp}"));
+        Ok(())
     } else {
         write_stdout(&format!(
             "Uploaded {} bytes -> {dst_vp}",
             summary.bytes_transferred
         ));
+        Ok(())
     }
-    Ok(())
 }
 
 async fn cmd_download(
@@ -636,8 +710,7 @@ async fn cmd_download(
     cancel: &CancellationToken,
 ) -> NexusResult<()> {
     let src_vp = VirtualPath::parse(virtual_src)?;
-    let cfg = NexusConfig::load_from(config_path)?;
-    let (registry, _) = load_registry(&cfg);
+    let (_cfg, registry, _) = load_ctx(config_path)?;
     let (src_provider, src_rel) = registry.resolve(&src_vp)?;
     let opts = transfer.to_options();
     let cb = make_progress_cb(!json);
@@ -657,20 +730,21 @@ async fn cmd_download(
         let _ = writeln!(std::io::stderr());
     }
     if json {
-        write_json(&summary)?;
+        write_json(&summary)
     } else if summary.skipped {
         write_stdout(&format!(
             "Skipped existing destination {}",
             local_dst.display()
         ));
+        Ok(())
     } else {
         write_stdout(&format!(
             "Downloaded {} bytes -> {}",
             summary.bytes_transferred,
             local_dst.display()
         ));
+        Ok(())
     }
-    Ok(())
 }
 
 async fn cmd_copy(
@@ -683,8 +757,7 @@ async fn cmd_copy(
 ) -> NexusResult<()> {
     let src_vp = VirtualPath::parse(src)?;
     let dst_vp = VirtualPath::parse(dst)?;
-    let cfg = NexusConfig::load_from(config_path)?;
-    let (registry, _) = load_registry(&cfg);
+    let (_cfg, registry, _) = load_ctx(config_path)?;
     let (src_provider, src_rel) = registry.resolve(&src_vp)?;
     let (dst_provider, dst_rel) = registry.resolve(&dst_vp)?;
     let opts = transfer.to_options();
@@ -709,16 +782,17 @@ async fn cmd_copy(
         let _ = writeln!(std::io::stderr());
     }
     if json {
-        write_json(&summary)?;
+        write_json(&summary)
     } else if summary.skipped {
         write_stdout(&format!("Skipped existing destination {dst_vp}"));
+        Ok(())
     } else {
         write_stdout(&format!(
             "Copied {} bytes: {src_vp} -> {dst_vp}",
             summary.bytes_transferred
         ));
+        Ok(())
     }
-    Ok(())
 }
 
 async fn cmd_rename(
@@ -751,18 +825,17 @@ async fn cmd_rename(
             operation: "cross-provider rename/move is deferred until Phase 4 durable journal; use 'copy' then verified 'delete'".to_owned(),
         });
     }
-    let cfg = NexusConfig::load_from(config_path)?;
-    let (registry, _) = load_registry(&cfg);
+    let (_cfg, registry, _) = load_ctx(config_path)?;
     registry
         .get(&src_id)?
         .rename(&src_rel, &dst_rel, overwrite_from_flags(overwrite, skip))
         .await?;
     if json {
-        write_json(&serde_json::json!({ "from": src_vp.as_str(), "to": dst_vp.as_str() }))?;
+        write_json(&serde_json::json!({ "from": src_vp.as_str(), "to": dst_vp.as_str() }))
     } else {
         write_stdout(&format!("Renamed {src_vp} -> {dst_vp}"));
+        Ok(())
     }
-    Ok(())
 }
 
 async fn cmd_delete(
@@ -776,14 +849,13 @@ async fn cmd_delete(
     if !yes {
         return Err(NexusError::ConfirmationRequired {
             action: format!(
-                "re-run with --yes to permanently delete {}{}",
+                "re-run with --yes to delete {}{}",
                 if dir { "empty directory " } else { "file " },
                 vp
             ),
         });
     }
-    let cfg = NexusConfig::load_from(config_path)?;
-    let (registry, _) = load_registry(&cfg);
+    let (_cfg, registry, _) = load_ctx(config_path)?;
     let (provider, rel_path) = registry.resolve(&vp)?;
     if dir {
         provider.delete_empty_dir(&rel_path).await?;
@@ -791,17 +863,16 @@ async fn cmd_delete(
         provider.delete_file(&rel_path).await?;
     }
     if json {
-        write_json(&serde_json::json!({ "deleted": vp.as_str(), "dir": dir }))?;
+        write_json(&serde_json::json!({ "deleted": vp.as_str(), "dir": dir }))
     } else {
         write_stdout(&format!("Deleted {vp}"));
+        Ok(())
     }
-    Ok(())
 }
 
 async fn cmd_doctor(config_path: &std::path::Path, json: bool) -> NexusResult<()> {
     let config_exists = config_path.exists();
-    let cfg = NexusConfig::load_from(config_path)?;
-    let (registry, mut unavailable) = load_registry(&cfg);
+    let (cfg, registry, mut unavailable) = load_ctx(config_path)?;
     let mut items = Vec::new();
     let mut healthy_count = 0usize;
     for desc in registry.descriptors()? {
@@ -838,7 +909,7 @@ async fn cmd_doctor(config_path: &std::path::Path, json: bool) -> NexusResult<()
     };
 
     if json {
-        write_json(&report)?;
+        write_json(&report)
     } else {
         write_stdout("Alpha Nexus Doctor");
         write_stdout(&format!(
@@ -858,8 +929,8 @@ async fn cmd_doctor(config_path: &std::path::Path, json: bool) -> NexusResult<()
         for p in &report.providers {
             write_stdout(&format!("    - {} ({}): {:?}", p.id, p.kind, p.health));
         }
+        Ok(())
     }
-    Ok(())
 }
 
 #[tokio::main]
