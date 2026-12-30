@@ -216,6 +216,24 @@ fn populated_shots() -> Vec<Shot> {
             actions: vec![Action::Theme(ThemeMode::Dark), Action::Tab(NavTab::Storage)],
         },
         Shot {
+            name: "pools_dark",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 550,
+            actions: vec![Action::Theme(ThemeMode::Dark), Action::Tab(NavTab::Pools)],
+        },
+        Shot {
+            name: "sync_dark",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 550,
+            actions: vec![Action::Theme(ThemeMode::Dark), Action::Tab(NavTab::Sync)],
+        },
+        Shot {
+            name: "vault_dark",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 550,
+            actions: vec![Action::Theme(ThemeMode::Dark), Action::Tab(NavTab::Vault)],
+        },
+        Shot {
             name: "connect_modal_dark",
             size: Some(Size::new(1280.0, 720.0)),
             delay_ms: 300,

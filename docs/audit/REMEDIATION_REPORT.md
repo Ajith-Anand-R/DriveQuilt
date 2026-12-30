@@ -29,4 +29,18 @@ The first GUI inspection used an isolated `DRIVEQUILT_CONFIG` but inadvertently 
 - Fresh live cloud-provider tests, database scale benchmarks, interrupted large-file tests, cross-platform packaging and install/upgrade validation.
 - Full desktop interaction/accessibility pass. The current run checked selected empty and populated screens and themes, not every control.
 
-The audit changes were committed locally. No tag, push, publication, or cloud provisioning is implied by this report.
+## Stage 11 final release candidate verification
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo test --workspace --quiet` | Exit 0 |
+| `cargo nextest run --workspace --status-level fail` | Exit 0: **146 passed, 0 failed, 4 skipped** (`#[ignore]` 1 MiB–1 GiB streaming upload benchmarks executed separately) |
+| `cargo doc --workspace --no-deps` | Exit 0 |
+| `cargo deny check advisories licenses sources` | Exit 0 (`advisories ok, licenses ok, sources ok`; 3 unmatched license-allowance warnings) |
+| `cargo audit` | Exit 0; 758 locked crate dependencies, 7 allowed warnings (`lru 0.16.4` verified unreachable on all targets; 6 unmaintained transitive crates with no fixed upgrade) |
+| `cargo build --release --workspace` | Exit 0; CLI **19,250,176 B (18.36 MiB)**, desktop **23,463,424 B (22.38 MiB)** |
+| `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify_doc_links.ps1` | Exit 0: 145 Markdown files and 231 internal links valid |
+
+The audit remediation stages were committed locally on `main` (see `git log`). No tag, push, publication, Rustyard submission, or live cloud provisioning was performed.

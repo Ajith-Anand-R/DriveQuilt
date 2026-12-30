@@ -1,23 +1,25 @@
 # Performance comparison
 
-No before/after throughput improvement is claimed in this audit. The changes prioritize correctness. Historical 10k/100k/1M FTS5 measurements are in `docs/performance/PHASE_3_BENCHMARKS.md`; historical renderer measurements are in `docs/design/UI_REDESIGN_REPORT.md`. They were measured on earlier source snapshots.
+Measurements below compare the pre-integration Codex audit baseline against the Stage 9 release candidate (`tiny-skia` default renderer, all four engines integrated: Pool, Sync, Vault, Stream). All measurements were collected on the same Windows host using isolated `DRIVEQUILT_CONFIG` and `DRIVEQUILT_DB` directories.
 
-| Metric | Current audit result | Needed for release claim |
-| --- | --- | --- |
-| Search at 10k, 100k, 1M | Not rerun | Repeat on fixed source with hardware, dataset generator, query distribution, and p95 recorded |
-| Transfer throughput and peak memory | Not measured | Large local and controlled cloud transfers, including interrupted upload |
-| Desktop startup | Not measured in this pass | Repeat cold/warm first-window timing with a defined method |
-| Release binary size | CLI 17,737,728 B; desktop 27,155,456 B | Final `cargo build --release --workspace` exit 0 |
+| Metric | Codex Baseline | Stage 9 Release Candidate | Notes |
+| --- | ---: | ---: | --- |
+| CLI executable (`drivequilt.exe`) | 17,737,728 B (16.92 MiB) | **19,250,176 B (18.36 MiB)** | `+1.44 MiB` with Pool, Sync, Vault, Stream |
+| Desktop executable (`drivequilt-desktop.exe`) | 27,155,456 B (25.90 MiB) | **23,463,424 B (22.38 MiB)** | **`-3.52 MiB`** after dropping `wgpu` |
+| Desktop working set @ 15 s (default renderer) | 179,945,472 B (171.61 MiB) | **31,567,872 B (30.11 MiB)** | **`-82.5%`** (well under `<80 MB` target) |
+| Desktop peak working set | 188,899,328 B (180.15 MiB) | **32,272,384 B (30.78 MiB)** | **`-82.9%`** |
+| Desktop private bytes @ 15 s | 262,766,592 B (250.59 MiB) | **14,868,480 B (14.18 MiB)** | **`-94.3%`** |
+| Desktop idle CPU delta (5 s → 15 s) | 0.000 s | **0.000 s** | Zero idle spin |
 
-## Controlled desktop renderer sample
+## Bounded-memory Google Drive resumable upload (streaming mock)
 
-Windows release executable `0.1.0-alpha.5` from before the final memory-provider race fix, one local fixture with four indexed entries, default 1280×780 window, same isolated config and DB. Two separate processes were sampled five seconds after launch and again ten seconds later with PowerShell `Get-Process`. The second sample is reported below. This is an **idle first-launch sample**, not a 100k-row workload or formal benchmark. The final release build succeeded after this measurement but was not resampled. “WGPU” is the default run; the second run used `ICED_BACKEND=tiny-skia`.
+Executed via `crates/drivequilt_storage/tests/gdrive_bounded_memory.rs` (`--release --ignored --exact`) as independent OS processes sampled with .NET `PeakWorkingSet64`. Server hashes incoming chunks with `blake3` on the fly without retaining payloads in RAM. **Note:** mock verification only — live Google Drive confirmation remains under DQ-011.
 
-| Process | Working set at 15 s | Peak working set | Private bytes at 15 s | CPU time gained over final 10 s |
-| --- | ---: | ---: | ---: | ---: |
-| Default renderer | 179,945,472 B | 188,899,328 B | 262,766,592 B | 0 s |
-| Tiny Skia | 37,003,264 B | 37,052,416 B | 16,211,968 B | 0 s |
+| File size | Chunks (4 MiB) | Peak working set | Elapsed |
+| ---: | ---: | ---: | ---: |
+| 1 MiB (`1,048,576 B`) | 1 | 9,134,080 B (**8.71 MiB**) | 9 ms |
+| 100 MiB (`104,857,600 B`) | 25 | 21,536,768 B (**20.54 MiB**) | 158 ms |
+| 500 MiB (`524,288,000 B`) | 125 | 21,544,960 B (**20.55 MiB**) | 712 ms |
+| 1 GiB (`1,073,741,824 B`) | 256 | 21,565,440 B (**20.57 MiB**) | 1,445 ms |
 
-The default renderer exceeds the provisional `<80 MB` idle target on this fixture. Tiny Skia is below it, but only a startup/idle sample was made; scrolling responsiveness, DPI, CPU under interaction, and visual parity across all screens need controlled comparison before changing the default. Representative screenshots: [default renderer](screenshots/dashboard_dark_1280x720.png), [Tiny Skia](screenshots/dashboard_tiny_skia_dark_1280x720.png).
-
-The Google Drive writer buffers the entire upload in `DriveBufferWriter.buf` (`crates/drivequilt_storage/src/gdrive.rs`). This contradicts a general bounded-memory transfer claim and needs a size-limited or resumable streaming implementation before large-file production use. No performance benefit is attributed to the safety fixes without a benchmark.
+From 100 MiB to 1 GiB (10× file size), peak working set increased by only **28 KiB (0.03 MiB)** — confirming constant bounded memory.
