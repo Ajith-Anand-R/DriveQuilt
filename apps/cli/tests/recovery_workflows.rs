@@ -179,3 +179,125 @@ fn bidirectional_sync_detects_preserves_and_resolves_conflict_across_restarts() 
         b"v2-local-edit"
     );
 }
+
+#[test]
+fn pool_duplicates_and_vault_passphrase_rotation_work_end_to_end() {
+    let tmp = TempDir::new().expect("temp");
+    let d1 = tmp.path().join("p1");
+    let d2 = tmp.path().join("p2");
+    std::fs::create_dir_all(&d1).expect("mkdir p1");
+    std::fs::create_dir_all(&d2).expect("mkdir p2");
+    let dup_bytes = b"identical-duplicate-content-for-three-stage-blake3-verification";
+    std::fs::write(d1.join("a.bin"), dup_bytes).expect("write a");
+    std::fs::write(d2.join("b.bin"), dup_bytes).expect("write b");
+
+    let cfg = tmp.path().join("config.toml");
+    let db = tmp.path().join("metadata.db");
+    cli_cmd(&cfg, &db)
+        .args(["provider", "add-local", "p1", d1.to_str().expect("utf8")])
+        .assert()
+        .success();
+    cli_cmd(&cfg, &db)
+        .args(["provider", "add-local", "p2", d2.to_str().expect("utf8")])
+        .assert()
+        .success();
+    cli_cmd(&cfg, &db).args(["index"]).assert().success();
+
+    let dup_out = cli_cmd(&cfg, &db)
+        .args(["--json", "pool", "duplicates"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let dup_json: serde_json::Value = serde_json::from_slice(&dup_out).expect("dup json");
+    assert_eq!(
+        dup_json["confirmed_groups"].as_array().expect("arr").len(),
+        1
+    );
+    // Read-only invariant: both files untouched.
+    assert!(d1.join("a.bin").exists());
+    assert!(d2.join("b.bin").exists());
+
+    // Vault passphrase rotation keeps existing encrypted files decryptable without re-encryption.
+    let vdir = tmp.path().join("vault");
+    let src = tmp.path().join("note.txt");
+    std::fs::write(&src, b"rotate-passphrase-secret").expect("write note");
+    Command::cargo_bin("drivequilt")
+        .expect("bin")
+        .env("PW_OLD", "old-passphrase-123")
+        .args([
+            "vault",
+            "init",
+            vdir.to_str().expect("utf8"),
+            "--passphrase-env",
+            "PW_OLD",
+        ])
+        .assert()
+        .success();
+    Command::cargo_bin("drivequilt")
+        .expect("bin")
+        .env("PW_OLD", "old-passphrase-123")
+        .args([
+            "vault",
+            "encrypt",
+            vdir.to_str().expect("utf8"),
+            src.to_str().expect("utf8"),
+            "--passphrase-env",
+            "PW_OLD",
+        ])
+        .assert()
+        .success();
+    Command::cargo_bin("drivequilt")
+        .expect("bin")
+        .env("PW_OLD", "old-passphrase-123")
+        .env("PW_NEW", "new-passphrase-456")
+        .args([
+            "vault",
+            "rotate-passphrase",
+            vdir.to_str().expect("utf8"),
+            "--old-passphrase-env",
+            "PW_OLD",
+            "--new-passphrase-env",
+            "PW_NEW",
+        ])
+        .assert()
+        .success();
+
+    let dec_old = tmp.path().join("dec_old.txt");
+    Command::cargo_bin("drivequilt")
+        .expect("bin")
+        .env("PW_OLD", "old-passphrase-123")
+        .args([
+            "vault",
+            "decrypt",
+            vdir.to_str().expect("utf8"),
+            "note.txt.dqenc",
+            dec_old.to_str().expect("utf8"),
+            "--passphrase-env",
+            "PW_OLD",
+        ])
+        .assert()
+        .failure();
+    assert!(!dec_old.exists());
+
+    let dec_new = tmp.path().join("dec_new.txt");
+    Command::cargo_bin("drivequilt")
+        .expect("bin")
+        .env("PW_NEW", "new-passphrase-456")
+        .args([
+            "vault",
+            "decrypt",
+            vdir.to_str().expect("utf8"),
+            "note.txt.dqenc",
+            dec_new.to_str().expect("utf8"),
+            "--passphrase-env",
+            "PW_NEW",
+        ])
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read(&dec_new).expect("read dec"),
+        b"rotate-passphrase-secret"
+    );
+}

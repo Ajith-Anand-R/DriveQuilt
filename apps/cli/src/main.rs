@@ -335,6 +335,10 @@ enum PoolCommands {
         #[command(flatten)]
         transfer: TransferFlags,
     },
+    /// Run read-only 3-stage `BLAKE3` duplicate detection across indexed providers.
+    Duplicates,
+    /// Inspect replica protection status for a pooled file path.
+    Protection { pool_id: String, pool_path: String },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -455,6 +459,14 @@ enum VaultCommands {
         encrypted: String,
         #[arg(long)]
         passphrase_env: Option<String>,
+    },
+    /// Rotate the vault passphrase by re-wrapping the DEK (no file re-encryption required).
+    RotatePassphrase {
+        vault_dir: PathBuf,
+        #[arg(long)]
+        old_passphrase_env: Option<String>,
+        #[arg(long)]
+        new_passphrase_env: Option<String>,
     },
     /// Recover an encrypted file using the offline recovery key.
     Recover {
@@ -594,6 +606,76 @@ enum ProviderCommands {
         allow_insecure_http: bool,
         #[arg(long)]
         alpha_cloud: bool,
+    },
+
+    /// Register an S3, Cloudflare R2, or Backblaze B2 provider (prompts secret key into OS keyring).
+    AddS3 {
+        id: String,
+        bucket: String,
+        #[arg(long, default_value = "us-east-1")]
+        region: String,
+        #[arg(long)]
+        access_key_id: String,
+        #[arg(long)]
+        endpoint: Option<String>,
+        #[arg(long, default_value = "/")]
+        root: String,
+        #[arg(long, default_value = "s3")]
+        flavor: String,
+        #[arg(long)]
+        path_style: bool,
+        #[arg(long)]
+        allow_insecure_http: bool,
+        #[arg(long)]
+        name: Option<String>,
+    },
+
+    /// Register an SFTP server (strict host-key verification enabled by default).
+    AddSftp {
+        id: String,
+        host: String,
+        #[arg(long, default_value_t = 22)]
+        port: u16,
+        #[arg(long)]
+        username: String,
+        #[arg(long, default_value = "/")]
+        root: String,
+        #[arg(long)]
+        key_path: Option<PathBuf>,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        insecure_skip_host_key: bool,
+    },
+
+    /// Register a read-only HTTP(S) endpoint.
+    AddHttp {
+        id: String,
+        endpoint: String,
+        #[arg(long, default_value = "/")]
+        root: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        with_token: bool,
+        #[arg(long)]
+        allow_insecure_http: bool,
+    },
+
+    /// Register an FTP / FTPS server (requires `--allow-insecure-plaintext` for plain FTP).
+    AddFtp {
+        id: String,
+        host: String,
+        #[arg(long, default_value_t = 21)]
+        port: u16,
+        #[arg(long)]
+        username: String,
+        #[arg(long, default_value = "/")]
+        root: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        allow_insecure_plaintext: bool,
     },
 
     /// Authorize a Google Drive account via system browser `OAuth2` PKCE loopback flow.
@@ -881,6 +963,19 @@ async fn run_command(cli: Cli) -> DriveQuiltResult<()> {
                 })
                 .await
             }
+            PoolCommands::Duplicates => {
+                pool_cmds::cmd_pool_duplicates(&config_path, cli.db.as_deref(), json).await
+            }
+            PoolCommands::Protection { pool_id, pool_path } => {
+                pool_cmds::cmd_pool_protection(
+                    &config_path,
+                    cli.db.as_deref(),
+                    &pool_id,
+                    &pool_path,
+                    json,
+                )
+                .await
+            }
         },
         Commands::Sync { command } => match command {
             SyncCommands::List => {
@@ -1040,6 +1135,16 @@ async fn run_command(cli: Cli) -> DriveQuiltResult<()> {
                 &vault_dir,
                 &encrypted,
                 passphrase_env.as_deref(),
+                json,
+            ),
+            VaultCommands::RotatePassphrase {
+                vault_dir,
+                old_passphrase_env,
+                new_passphrase_env,
+            } => vault_cmds::cmd_vault_rotate_passphrase(
+                &vault_dir,
+                old_passphrase_env.as_deref(),
+                new_passphrase_env.as_deref(),
                 json,
             ),
             VaultCommands::Recover {
@@ -1285,6 +1390,7 @@ fn cmd_version(json: bool) -> DriveQuiltResult<()> {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 async fn cmd_provider(
     config_path: &std::path::Path,
     command: ProviderCommands,
@@ -1351,6 +1457,106 @@ async fn cmd_provider(
             },
             json,
         ),
+        ProviderCommands::AddS3 {
+            id,
+            bucket,
+            region,
+            access_key_id,
+            endpoint,
+            root,
+            flavor,
+            path_style,
+            allow_insecure_http,
+            name,
+        } => {
+            let mapped = match flavor.to_ascii_lowercase().as_str() {
+                "s3" => drivequilt_storage::S3CompatFlavor::S3,
+                "r2" | "cloudflare_r2" | "cloudflare-r2" => {
+                    drivequilt_storage::S3CompatFlavor::CloudflareR2
+                }
+                "b2" | "backblaze_b2" | "backblaze-b2" => {
+                    drivequilt_storage::S3CompatFlavor::BackblazeB2
+                }
+                other => {
+                    return Err(DriveQuiltError::InvalidConfig {
+                        reason: format!("unknown S3 flavor '{other}' (expected s3, r2, or b2)"),
+                    });
+                }
+            };
+            cloud_cmds::cmd_add_s3(
+                config_path,
+                &cloud_cmds::AddS3Params {
+                    id: &id,
+                    flavor: mapped,
+                    bucket: &bucket,
+                    region: &region,
+                    endpoint,
+                    root: &root,
+                    access_key_id: &access_key_id,
+                    path_style,
+                    allow_insecure_http,
+                    name,
+                },
+                json,
+            )
+        }
+        ProviderCommands::AddSftp {
+            id,
+            host,
+            port,
+            username,
+            root,
+            key_path,
+            name,
+            insecure_skip_host_key,
+        } => cloud_cmds::cmd_add_sftp(
+            config_path,
+            &id,
+            &host,
+            port,
+            &username,
+            &root,
+            key_path,
+            name,
+            !insecure_skip_host_key,
+            json,
+        ),
+        ProviderCommands::AddHttp {
+            id,
+            endpoint,
+            root,
+            name,
+            with_token,
+            allow_insecure_http,
+        } => cloud_cmds::cmd_add_http(
+            config_path,
+            &id,
+            &endpoint,
+            &root,
+            name,
+            with_token,
+            allow_insecure_http,
+            json,
+        ),
+        ProviderCommands::AddFtp {
+            id,
+            host,
+            port,
+            username,
+            root,
+            name,
+            allow_insecure_plaintext,
+        } => cloud_cmds::cmd_add_ftp(
+            config_path,
+            &id,
+            &host,
+            port,
+            &username,
+            &root,
+            name,
+            allow_insecure_plaintext,
+            json,
+        ),
         ProviderCommands::Login { id } | ProviderCommands::Reconnect { id } => {
             cmd_provider_login(config_path, &id, json).await
         }
@@ -1367,7 +1573,11 @@ async fn cmd_provider(
             cfg.save_to(config_path)?;
             if let Some(cred_id) = removed_cred {
                 let store: Arc<dyn CredentialStore> = Arc::new(OsKeyringStore::default());
-                let _ = store.delete(&cred_id);
+                if let Err(err) = store.delete(&cred_id) {
+                    return Err(DriveQuiltError::Internal(format!(
+                        "removed provider '{pid}' from config, but failed to delete OS keyring credential: {err}"
+                    )));
+                }
             }
             if json {
                 write_json(&serde_json::json!({ "removed": pid.as_str() }))

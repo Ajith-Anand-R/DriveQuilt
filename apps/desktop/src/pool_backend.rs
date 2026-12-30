@@ -479,84 +479,6 @@ pub(crate) async fn list_pooled_files(
     Ok(merged.into_values().collect())
 }
 
-/// Uploads a local file directly into a pool using the configured placement policy.
-pub(crate) async fn upload_to_pool(pool_id: String, local_src: PathBuf) -> Result<String, String> {
-    let file_name = local_src
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| "Selected file has an invalid filename.".to_owned())?
-        .to_owned();
-    let meta = tokio::fs::metadata(&local_src)
-        .await
-        .map_err(|e| format!("Failed to read source file: {e}"))?;
-    let pid = ProviderId::new(&pool_id).map_err(|e| e.to_string())?;
-    let rel = ProviderPath::parse(&file_name).map_err(|e| e.to_string())?;
-
-    let (cfg, registry, _) = load_runtime()?;
-    let Some(pool_cfg) = cfg.find_pool(&pid) else {
-        return Err(format!("Pool '{pool_id}' not found."));
-    };
-    let spec = PoolSpec::try_from(pool_cfg.clone()).map_err(|e| e.to_string())?;
-    let router = StorageRouter::new(spec);
-    let snaps = collect_snapshots(&cfg, &registry, pool_cfg).await;
-    let req = FilePlacementRequest::new(&file_name, Some(meta.len()));
-    let decision = router.route(&req, &snaps).map_err(|e| e.to_string())?;
-
-    let dst = registry
-        .get(&decision.chosen_account)
-        .map_err(|e| e.to_string())?;
-    let dst_vp = VirtualPath::from_parts(&decision.chosen_account, &rel);
-    let summary = upload_local_file(
-        &local_src,
-        TransferEndpoint {
-            provider: dst.as_ref(),
-            path: &rel,
-            label: &dst_vp,
-        },
-        &TransferOptions {
-            overwrite: OverwritePolicy::Fail,
-            ..TransferOptions::default()
-        },
-        &CancellationToken::new(),
-        None,
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-
-    let db = open_metadata_db(true)?;
-    sync_pool_to_db(&db, &registry, pool_cfg).await?;
-    let acct_id = ensure_account_row(&db, &registry, &decision.chosen_account).await?;
-    let now = now_epoch_ms();
-    let _ = db
-        .upsert_entries_batch(vec![EntryRecord {
-            id: 0,
-            account_id: acct_id,
-            native_id: None,
-            parent_key: "/".to_owned(),
-            name: file_name.clone(),
-            name_folded: file_name.to_lowercase(),
-            logical_path: format!("/{file_name}"),
-            entry_kind: "file".to_owned(),
-            size_bytes: Some(summary.bytes_transferred),
-            mime_type: None,
-            extension: EntryRecord::extract_extension(&file_name),
-            modified_at: Some(now),
-            checksum_kind: summary.checksum.as_ref().map(|_| "blake3".to_owned()),
-            checksum_value: summary.checksum.as_ref().map(|c| c.value.clone()),
-            is_trashed: false,
-            is_shared: false,
-            indexed_at: now,
-        }])
-        .await
-        .map_err(|e| e.to_string())?;
-    let _ = db.close().await;
-
-    Ok(format!(
-        "Uploaded '{file_name}' into pool '{pool_id}' → {} ({})",
-        decision.chosen_account, decision.reason
-    ))
-}
-
 /// Downloads a pooled file from the first online provider holding it.
 pub(crate) async fn download_from_pool(
     pool_id: String,
@@ -641,5 +563,153 @@ pub(crate) async fn locate_in_pool(pool_id: String, pool_path: String) -> Result
         } else {
             format!(" · replicas: [{}]", cached.join(", "))
         }
+    ))
+}
+
+/// Runs the read-only 3-stage `BLAKE3` duplicate scan across all indexed providers.
+pub(crate) async fn scan_duplicates() -> Result<drivequilt_pool::DuplicateReport, String> {
+    let (_cfg, registry, _) = load_runtime()?;
+    let db = open_metadata_db(true)?;
+    let report = drivequilt_pool::find_duplicates(&db, &registry, &CancellationToken::new())
+        .await
+        .map_err(|e| e.to_string())?;
+    db.close().await.map_err(|e| e.to_string())?;
+    Ok(report)
+}
+
+/// Adds or updates a member account inside an existing pool without touching files.
+/// Adds or updates a member account inside an existing pool without touching files.
+pub(crate) async fn add_or_update_member(
+    pool_id: String,
+    account_id: String,
+    priority: i32,
+    reserve_mib: u64,
+) -> Result<String, String> {
+    let pid = ProviderId::new(&pool_id).map_err(|e| e.to_string())?;
+    let aid = ProviderId::new(&account_id).map_err(|e| e.to_string())?;
+    let cfg_path = default_config_path().map_err(|e| e.to_string())?;
+    let mut cfg = DriveQuiltConfig::load_from(&cfg_path).map_err(|e| e.to_string())?;
+    let Some(pool) = cfg.pools.iter_mut().find(|p| p.id == pid) else {
+        return Err(format!("Pool '{pool_id}' not found."));
+    };
+    let member_cfg = PoolMemberConfig {
+        account: aid.clone(),
+        priority,
+        safety_reserve_bytes: reserve_mib.saturating_mul(1024 * 1024),
+        failure_domain: None,
+        residency_tags: Vec::new(),
+        max_file_size_bytes: None,
+        enabled: true,
+    };
+    if let Some(existing) = pool.members.iter_mut().find(|m| m.account == aid) {
+        *existing = member_cfg;
+    } else {
+        pool.members.push(member_cfg);
+    }
+    let updated = pool.clone();
+    cfg.save_to(&cfg_path).map_err(|e| e.to_string())?;
+
+    let (_, registry, _) = load_runtime()?;
+    let db = open_metadata_db(true)?;
+    sync_pool_to_db(&db, &registry, &updated).await?;
+    db.close().await.map_err(|e| e.to_string())?;
+    Ok(format!(
+        "Updated '{account_id}' in pool '{pool_id}' (priority={priority}, reserve={reserve_mib} MiB)."
+    ))
+}
+
+/// Uploads a local file into a specific subdirectory path inside a pool.
+pub(crate) async fn upload_to_pool_dir(
+    pool_id: String,
+    pool_dir: String,
+    local_src: PathBuf,
+) -> Result<String, String> {
+    let file_name = local_src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "Selected file has an invalid filename.".to_owned())?
+        .to_owned();
+    let trimmed_dir = pool_dir.trim().trim_matches('/');
+    let rel_str = if trimmed_dir.is_empty() {
+        file_name.clone()
+    } else {
+        format!("{trimmed_dir}/{file_name}")
+    };
+    let meta = tokio::fs::metadata(&local_src)
+        .await
+        .map_err(|e| format!("Failed to read source file: {e}"))?;
+    let pid = ProviderId::new(&pool_id).map_err(|e| e.to_string())?;
+    let rel = ProviderPath::parse(&rel_str).map_err(|e| e.to_string())?;
+
+    let (cfg, registry, _) = load_runtime()?;
+    let Some(pool_cfg) = cfg.find_pool(&pid) else {
+        return Err(format!("Pool '{pool_id}' not found."));
+    };
+    let spec = PoolSpec::try_from(pool_cfg.clone()).map_err(|e| e.to_string())?;
+    let router = StorageRouter::new(spec);
+    let snaps = collect_snapshots(&cfg, &registry, pool_cfg).await;
+    let parent_key = if trimmed_dir.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/{trimmed_dir}")
+    };
+    let req = FilePlacementRequest {
+        name: file_name.clone(),
+        parent_path: Some(parent_key.clone()),
+        size_bytes: Some(meta.len()),
+        ..FilePlacementRequest::default()
+    };
+    let decision = router.route(&req, &snaps).map_err(|e| e.to_string())?;
+    let dst = registry
+        .get(&decision.chosen_account)
+        .map_err(|e| e.to_string())?;
+    let dst_vp = VirtualPath::from_parts(&decision.chosen_account, &rel);
+    let summary = upload_local_file(
+        &local_src,
+        TransferEndpoint {
+            provider: dst.as_ref(),
+            path: &rel,
+            label: &dst_vp,
+        },
+        &TransferOptions {
+            overwrite: OverwritePolicy::Fail,
+            ..TransferOptions::default()
+        },
+        &CancellationToken::new(),
+        None,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let db = open_metadata_db(true)?;
+    sync_pool_to_db(&db, &registry, pool_cfg).await?;
+    let acct_id = ensure_account_row(&db, &registry, &decision.chosen_account).await?;
+    let now = now_epoch_ms();
+    db.upsert_entries_batch(vec![EntryRecord {
+        id: 0,
+        account_id: acct_id,
+        native_id: None,
+        parent_key,
+        name: file_name.clone(),
+        name_folded: file_name.to_lowercase(),
+        logical_path: format!("/{rel_str}"),
+        entry_kind: "file".to_owned(),
+        size_bytes: Some(summary.bytes_transferred),
+        mime_type: None,
+        extension: EntryRecord::extract_extension(&file_name),
+        modified_at: Some(now),
+        checksum_kind: summary.checksum.as_ref().map(|_| "blake3".to_owned()),
+        checksum_value: summary.checksum.as_ref().map(|c| c.value.clone()),
+        is_trashed: false,
+        is_shared: false,
+        indexed_at: now,
+    }])
+    .await
+    .map_err(|e| e.to_string())?;
+    db.close().await.map_err(|e| e.to_string())?;
+
+    Ok(format!(
+        "Uploaded '/{rel_str}' into pool '{pool_id}' → {} ({})",
+        decision.chosen_account, decision.reason
     ))
 }

@@ -52,12 +52,27 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
     } else {
         let mut col = column![].spacing(SP_MD).width(Length::Fill);
         for p in &app.sync_pairs {
-            col = col.push(pair_card(p, dark));
+            let preview_lines = app.sync_previews.get(&p.id).map_or(&[][..], Vec::as_slice);
+            col = col.push(pair_card(p, preview_lines, app.sync_cancel.is_some(), dark));
         }
         col.into()
     };
 
-    let content = column![header, list].spacing(SP_LG).width(Length::Fill);
+    let cancel_row: Element<'_, Message> = if app.sync_cancel.is_some() {
+        components::danger_btn(
+            Icon::Close,
+            "Cancel Active Sync",
+            dark,
+            false,
+            Some(Message::CancelActiveSync),
+        )
+    } else {
+        space().height(0).into()
+    };
+
+    let content = column![header, cancel_row, list]
+        .spacing(SP_LG)
+        .width(Length::Fill);
     components::slim_scroll(
         container(content).padding([20, 24]).width(Length::Fill),
         dark,
@@ -67,7 +82,12 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
 }
 
 #[allow(clippy::too_many_lines)]
-fn pair_card(p: &SyncPairView, dark: bool) -> Element<'_, Message> {
+fn pair_card<'a>(
+    p: &'a SyncPairView,
+    preview_lines: &'a [String],
+    any_running: bool,
+    dark: bool,
+) -> Element<'a, Message> {
     let t = theme::tokens(dark);
     let preview_id = p.id.clone();
     let run_id = p.id.clone();
@@ -75,6 +95,20 @@ fn pair_card(p: &SyncPairView, dark: bool) -> Element<'_, Message> {
     let del_id = p.id.clone();
 
     let mut details = column![].spacing(4);
+    if !preview_lines.is_empty() {
+        details = details.push(
+            text("Proposed preview changes (no files modified):")
+                .size(FS_MICRO)
+                .color(t.accent),
+        );
+        for line in preview_lines.iter().take(12) {
+            details = details.push(
+                text(format!("  • {line}"))
+                    .size(FS_MICRO)
+                    .color(t.text_secondary),
+            );
+        }
+    }
     for r in p.runs.iter().take(3) {
         details = details.push(
             text(format!(
@@ -109,13 +143,31 @@ fn pair_card(p: &SyncPairView, dark: bool) -> Element<'_, Message> {
                     Icon::Check,
                     "Keep Local",
                     dark,
-                    Some(Message::ResolveSyncConflict(pid_l, cid_l, true)),
+                    Some(Message::ResolveSyncConflict(
+                        pid_l,
+                        cid_l,
+                        "keep_local".to_owned(),
+                    )),
                 ),
                 components::secondary_btn(
                     Icon::Cloud,
                     "Keep Remote",
                     dark,
-                    Some(Message::ResolveSyncConflict(pid_r, cid_r, false)),
+                    Some(Message::ResolveSyncConflict(
+                        pid_r,
+                        cid_r,
+                        "keep_remote".to_owned(),
+                    )),
+                ),
+                components::secondary_btn(
+                    Icon::Copy,
+                    "Keep Both",
+                    dark,
+                    Some(Message::ResolveSyncConflict(
+                        p.id.clone(),
+                        c.id.clone(),
+                        "keep_both".to_owned(),
+                    )),
                 ),
             ]
             .spacing(6)
@@ -160,13 +212,13 @@ fn pair_card(p: &SyncPairView, dark: bool) -> Element<'_, Message> {
                     Icon::Eye,
                     "Preview",
                     dark,
-                    Some(Message::PreviewSyncPair(preview_id)),
+                    (!any_running).then_some(Message::PreviewSyncPair(preview_id)),
                 ),
                 components::primary_btn(
                     Icon::Play,
                     "Run",
                     dark,
-                    p.enabled.then_some(Message::RunSyncPair(run_id)),
+                    (p.enabled && !any_running).then_some(Message::RunSyncPair(run_id)),
                 ),
                 components::secondary_btn(
                     if p.enabled { Icon::Pause } else { Icon::Play },
@@ -196,6 +248,7 @@ fn pair_card(p: &SyncPairView, dark: bool) -> Element<'_, Message> {
 
 /// Modal dialog for creating a new synchronization/backup job.
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub(crate) fn create_sync_modal_overlay(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
     let t = theme::tokens(dark);
     let content = column![
@@ -291,6 +344,34 @@ pub(crate) fn create_sync_modal_overlay(app: &DriveQuiltApp, dark: bool) -> Elem
             .text_size(FS_CAPTION)
             .style(theme::styled_checkbox(dark))
             .on_toggle(Message::SyncBidirectionalToggled),
+        row![
+            column![
+                text("Deletion Policy")
+                    .size(FS_CAPTION)
+                    .color(t.text_secondary),
+                text_input(
+                    "preserve | trash_or_archive | mirror",
+                    &app.new_sync_delete_policy,
+                )
+                .size(FS_SMALL)
+                .padding([8, 10])
+                .style(theme::styled_input(dark, R_MD))
+                .on_input(Message::SyncDeletePolicyInput),
+            ]
+            .spacing(4)
+            .width(Length::FillPortion(2)),
+            column![
+                text("Guard %").size(FS_CAPTION).color(t.text_secondary),
+                text_input("20", &app.new_sync_guard_pct)
+                    .size(FS_SMALL)
+                    .padding([8, 10])
+                    .style(theme::styled_input(dark, R_MD))
+                    .on_input(Message::SyncGuardPctInput),
+            ]
+            .spacing(4)
+            .width(Length::FillPortion(1)),
+        ]
+        .spacing(SP_MD),
         row![
             space().width(Length::Fill),
             components::secondary_btn(

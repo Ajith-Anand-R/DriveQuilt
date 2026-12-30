@@ -44,3 +44,18 @@ The first GUI inspection used an isolated `DRIVEQUILT_CONFIG` but inadvertently 
 | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify_doc_links.ps1` | Exit 0: 145 Markdown files and 231 internal links valid |
 
 The audit remediation stages were committed locally on `main` (see `git log`). No tag, push, publication, Rustyard submission, or live cloud provisioning was performed.
+
+## Post-Stage 11 full wiring & hardening verification
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Exit 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Exit 0 (split `pool_member_editor_row` from `pooled_files_panel` in `apps/desktop/src/views/pools.rs`) |
+| `cargo nextest run --workspace --build-jobs 1 --status-level fail` | Exit 0: **147 passed, 0 failed, 4 skipped** (includes new `pool_duplicates_and_vault_passphrase_rotation_work_end_to_end`) |
+| `cargo doc --workspace --no-deps --jobs 1` | Exit 0 |
+| `cargo deny check advisories licenses sources` | Exit 0 (`advisories ok, licenses ok, sources ok`; 3 unmatched license-allowance warnings) |
+| `cargo audit` | Exit 0; 758 locked crate dependencies, 7 allowed warnings (`lru 0.16.4` verified unreachable on all targets; 6 unmaintained transitive crates with no fixed upgrade) |
+| `cargo build --release --workspace --jobs 1` | Exit 0; CLI **21,044,736 B (20.07 MiB)**, desktop **25,158,656 B (23.99 MiB)** |
+| `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify_doc_links.ps1` | Exit 0: 145 Markdown files and 229 internal links valid |
+
+Note: running `cargo nextest` concurrently with `cargo deny`/`cargo audit` initially hit Windows paging-file exhaustion (`Os { code: 1455 }`); re-running with `--build-jobs 1` completed cleanly with zero failures.

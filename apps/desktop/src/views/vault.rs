@@ -87,6 +87,7 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
                 let verify_path = f.path.clone();
                 let dec_path = f.path.clone();
                 let dec_name = f.name.clone();
+                let up_path = f.path.clone();
                 list = list.push(
                     row![
                         icons::icon(Icon::Lock, 14.0, t.accent),
@@ -102,6 +103,12 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
                             "Verify",
                             dark,
                             Some(Message::VaultVerifyFile(verify_path)),
+                        ),
+                        components::secondary_btn(
+                            Icon::Upload,
+                            "Upload",
+                            dark,
+                            Some(Message::VaultUploadEncrypted(up_path)),
                         ),
                         components::primary_btn(
                             Icon::Download,
@@ -152,6 +159,41 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
                 .align_y(Alignment::Center),
                 h_divider(dark),
                 list,
+                h_divider(dark),
+                row![
+                    text_input(
+                        "Target provider ID for encrypted upload (e.g. personal)",
+                        &app.vault_upload_provider,
+                    )
+                    .size(FS_SMALL)
+                    .padding([7, 10])
+                    .width(Length::Fill)
+                    .style(theme::styled_input(dark, R_MD))
+                    .on_input(Message::VaultUploadProviderInput),
+                ],
+                row![
+                    text_input("Current passphrase", &app.vault_old_passphrase)
+                        .secure(true)
+                        .size(FS_SMALL)
+                        .padding([7, 10])
+                        .width(Length::Fill)
+                        .style(theme::styled_input(dark, R_MD))
+                        .on_input(Message::VaultOldPassphraseInput),
+                    text_input("New passphrase", &app.vault_new_passphrase)
+                        .secure(true)
+                        .size(FS_SMALL)
+                        .padding([7, 10])
+                        .width(Length::Fill)
+                        .style(theme::styled_input(dark, R_MD))
+                        .on_input(Message::VaultNewPassphraseInput),
+                    components::secondary_btn(
+                        Icon::Key,
+                        "Rotate Passphrase",
+                        dark,
+                        Some(Message::VaultRotatePassphrase),
+                    ),
+                ]
+                .spacing(SP_SM),
             ]
             .spacing(SP_SM),
             dark,

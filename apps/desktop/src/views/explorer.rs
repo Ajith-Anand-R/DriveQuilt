@@ -774,6 +774,27 @@ fn build_details_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> 
                 col = col.push(stream_btn);
             }
 
+            if !app.explorer_offline {
+                col = col.push(
+                    row![
+                        text_input("New filename…", &app.rename_input)
+                            .size(FS_CAPTION)
+                            .padding([6, 8])
+                            .width(Length::Fill)
+                            .style(theme::styled_input(dark, R_MD))
+                            .on_input(Message::RenameInput),
+                        components::secondary_btn(
+                            Icon::Check,
+                            "Rename",
+                            dark,
+                            Some(Message::RenameEntrySubmit(entry.virtual_path.clone())),
+                        ),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                );
+            }
+
             // Preview section
             if is_previewable_text(&entry.name) {
                 col = col.push(h_divider(dark));

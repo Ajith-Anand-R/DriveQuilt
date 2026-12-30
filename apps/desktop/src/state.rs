@@ -353,10 +353,24 @@ pub(crate) struct DriveQuiltApp {
     pub(crate) new_pool_priority: String,
     /// Selected member provider IDs for the new pool.
     pub(crate) new_pool_members: BTreeSet<String>,
+    /// Current subdirectory browsed inside the selected pool.
+    pub(crate) pool_current_path: String,
+    /// Inline member account ID input for adding/updating a pool member.
+    pub(crate) pool_edit_account: String,
+    /// Inline member priority input for adding/updating a pool member.
+    pub(crate) pool_edit_priority: String,
+    /// Inline member reserve (MiB) input for adding/updating a pool member.
+    pub(crate) pool_edit_reserve_mib: String,
+    /// Last read-only 3-stage BLAKE3 duplicate scan report.
+    pub(crate) duplicate_report: Option<drivequilt_pool::DuplicateReport>,
 
     // Sync & Backup state
     /// Loaded sync and backup pairs.
     pub(crate) sync_pairs: Vec<crate::sync_backend::SyncPairView>,
+    /// Last dry-run preview action lines keyed by pair ID.
+    pub(crate) sync_previews: BTreeMap<String, Vec<String>>,
+    /// Active cancellation token while a sync job is executing.
+    pub(crate) sync_cancel: Option<tokio_util::sync::CancellationToken>,
     /// Create sync modal open flag.
     pub(crate) create_sync_modal: bool,
     /// New sync pair slug ID input.
@@ -371,6 +385,10 @@ pub(crate) struct DriveQuiltApp {
     pub(crate) new_sync_remote_root: String,
     /// New sync pair ignore patterns CSV input.
     pub(crate) new_sync_ignore: String,
+    /// New sync deletion policy (`preserve` default).
+    pub(crate) new_sync_delete_policy: String,
+    /// New sync deletion guard percentage.
+    pub(crate) new_sync_guard_pct: String,
     /// Bidirectional toggle (default false = one-way backup).
     pub(crate) new_sync_bidirectional: bool,
 
@@ -379,6 +397,12 @@ pub(crate) struct DriveQuiltApp {
     pub(crate) vault_dir_input: String,
     /// Passphrase or recovery key input (cleared immediately on submit).
     pub(crate) vault_secret_input: String,
+    /// Current passphrase input for passphrase rotation.
+    pub(crate) vault_old_passphrase: String,
+    /// New passphrase input for passphrase rotation.
+    pub(crate) vault_new_passphrase: String,
+    /// Target provider ID for uploading encrypted `.dqenc` files.
+    pub(crate) vault_upload_provider: String,
     /// Unlock using offline recovery key toggle.
     pub(crate) vault_use_recovery: bool,
     /// In-memory unlocked vault handle (zeroized when dropped/locked).
@@ -388,7 +412,9 @@ pub(crate) struct DriveQuiltApp {
     /// One-time offline recovery key displayed immediately after vault creation.
     pub(crate) vault_recovery_once: Option<String>,
 
-    // Media Streaming state
+    // Explorer rename & Media Streaming state
+    /// Inline rename input in Explorer details panel.
+    pub(crate) rename_input: String,
     /// Active loopback-only media streaming session (stopped on Cancel/Close).
     pub(crate) active_stream: Option<backend::ActiveStream>,
 }
@@ -548,7 +574,14 @@ impl Default for DriveQuiltApp {
             new_pool_reserve_mib: "0".to_owned(),
             new_pool_priority: "0".to_owned(),
             new_pool_members: BTreeSet::new(),
+            pool_current_path: "/".to_owned(),
+            pool_edit_account: String::new(),
+            pool_edit_priority: "0".to_owned(),
+            pool_edit_reserve_mib: "0".to_owned(),
+            duplicate_report: None,
             sync_pairs: Vec::new(),
+            sync_previews: BTreeMap::new(),
+            sync_cancel: None,
             create_sync_modal: false,
             new_sync_id: String::new(),
             new_sync_name: String::new(),
@@ -556,13 +589,19 @@ impl Default for DriveQuiltApp {
             new_sync_remote_account: String::new(),
             new_sync_remote_root: String::new(),
             new_sync_ignore: String::new(),
+            new_sync_delete_policy: "preserve".to_owned(),
+            new_sync_guard_pct: "20".to_owned(),
             new_sync_bidirectional: false,
             vault_dir_input: String::new(),
             vault_secret_input: String::new(),
+            vault_old_passphrase: String::new(),
+            vault_new_passphrase: String::new(),
+            vault_upload_provider: String::new(),
             vault_use_recovery: false,
             vault_handle: None,
             vault_status: None,
             vault_recovery_once: None,
+            rename_input: String::new(),
             active_stream: None,
         }
     }
@@ -709,6 +748,13 @@ pub(crate) enum Message {
     UploadToPoolPick(String),
     DownloadPooledFile(String, String),
     LocatePooledFile(String, String),
+    NavigatePoolDir(String, String),
+    PoolEditAccountInput(String),
+    PoolEditPriorityInput(String),
+    PoolEditReserveInput(String),
+    PoolAddOrUpdateMember(String),
+    ScanPoolDuplicates,
+    DuplicatesScanned(Result<drivequilt_pool::DuplicateReport, String>),
     PoolActionDone(Result<String, String>),
 
     // Sync & Backup messages
@@ -724,12 +770,16 @@ pub(crate) enum Message {
     SyncRemoteAccountInput(String),
     SyncRemoteRootInput(String),
     SyncIgnoreInput(String),
+    SyncDeletePolicyInput(String),
+    SyncGuardPctInput(String),
     SyncBidirectionalToggled(bool),
     CreateSyncSubmit,
     PreviewSyncPair(String),
     RunSyncPair(String),
+    CancelActiveSync,
+    SyncRunFinished(Result<crate::sync_backend::SyncRunOutcome, String>),
     ToggleSyncPairEnabled(String, bool),
-    ResolveSyncConflict(String, String, bool),
+    ResolveSyncConflict(String, String, String),
     DeleteSyncPair(String),
     SyncActionDone(Result<String, String>),
 
@@ -738,6 +788,11 @@ pub(crate) enum Message {
     VaultBrowseDir,
     VaultDirPicked(Option<PathBuf>),
     VaultSecretInput(String),
+    VaultOldPassphraseInput(String),
+    VaultNewPassphraseInput(String),
+    VaultUploadProviderInput(String),
+    VaultRotatePassphrase,
+    VaultUploadEncrypted(PathBuf),
     VaultUseRecoveryToggled(bool),
     VaultCreateSubmit,
     VaultUnlockSubmit,
@@ -750,7 +805,9 @@ pub(crate) enum Message {
     VaultDecryptPick(PathBuf, String),
     VaultFileOpDone(Result<String, String>),
 
-    // Media Streaming messages
+    // Explorer Rename & Media Streaming messages
+    RenameInput(String),
+    RenameEntrySubmit(String),
     StartMediaStream(String),
     MediaStreamStarted(Result<backend::ActiveStream, String>),
     StopMediaStream,
@@ -970,10 +1027,62 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
         ),
         Message::SelectPool(pool_id) => {
             app.selected_pool_id = Some(pool_id.clone());
+            "/".clone_into(&mut app.pool_current_path);
             Task::perform(
                 crate::pool_backend::list_pooled_files(pool_id, "/".to_owned()),
                 Message::PooledFilesLoaded,
             )
+        }
+        Message::NavigatePoolDir(pool_id, dir_path) => {
+            app.selected_pool_id = Some(pool_id.clone());
+            app.pool_current_path.clone_from(&dir_path);
+            Task::perform(
+                crate::pool_backend::list_pooled_files(pool_id, dir_path),
+                Message::PooledFilesLoaded,
+            )
+        }
+        Message::PoolEditAccountInput(s) => {
+            app.pool_edit_account = s;
+            Task::none()
+        }
+        Message::PoolEditPriorityInput(s) => {
+            app.pool_edit_priority = s;
+            Task::none()
+        }
+        Message::PoolEditReserveInput(s) => {
+            app.pool_edit_reserve_mib = s;
+            Task::none()
+        }
+        Message::PoolAddOrUpdateMember(pool_id) => {
+            let acct = std::mem::take(&mut app.pool_edit_account);
+            let prio = app.pool_edit_priority.trim().parse::<i32>().unwrap_or(0);
+            let reserve = app.pool_edit_reserve_mib.trim().parse::<u64>().unwrap_or(0);
+            Task::perform(
+                crate::pool_backend::add_or_update_member(pool_id, acct, prio, reserve),
+                Message::PoolActionDone,
+            )
+        }
+        Message::ScanPoolDuplicates => {
+            set_status(
+                app,
+                "Running read-only 3-stage BLAKE3 duplicate scan…".to_owned(),
+                false,
+                true,
+            );
+            Task::perform(
+                crate::pool_backend::scan_duplicates(),
+                Message::DuplicatesScanned,
+            )
+        }
+        Message::DuplicatesScanned(Ok(report)) => {
+            let msg = format!(
+                "Duplicate scan complete: {} confirmed group(s), {} skipped.",
+                report.confirmed_groups.len(),
+                report.skipped_entries.len()
+            );
+            app.duplicate_report = Some(report);
+            set_status(app, msg.clone(), false, false);
+            push_notice(app, NoticeSeverity::Info, msg)
         }
         Message::PooledFilesLoaded(Ok(files)) => {
             app.pooled_files = files;
@@ -1050,19 +1159,31 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
                 Message::PoolActionDone,
             )
         }
-        Message::UploadToPoolPick(pool_id) => Task::perform(
-            async move {
-                let picked = rfd::AsyncFileDialog::new()
-                    .set_title("Choose File to Upload into Pool")
-                    .pick_file()
-                    .await;
-                let Some(handle) = picked else {
-                    return Ok("Upload cancelled.".to_owned());
-                };
-                crate::pool_backend::upload_to_pool(pool_id, handle.path().to_path_buf()).await
-            },
-            Message::PoolActionDone,
-        ),
+        Message::UploadToPoolPick(pool_id) => {
+            let pool_dir = if app.selected_pool_id.as_deref() == Some(pool_id.as_str()) {
+                app.pool_current_path.clone()
+            } else {
+                "/".to_owned()
+            };
+            Task::perform(
+                async move {
+                    let picked = rfd::AsyncFileDialog::new()
+                        .set_title("Choose File to Upload into Pool")
+                        .pick_file()
+                        .await;
+                    let Some(handle) = picked else {
+                        return Ok("Upload cancelled.".to_owned());
+                    };
+                    crate::pool_backend::upload_to_pool_dir(
+                        pool_id,
+                        pool_dir,
+                        handle.path().to_path_buf(),
+                    )
+                    .await
+                },
+                Message::PoolActionDone,
+            )
+        }
         Message::DownloadPooledFile(pool_id, pool_path) => {
             let suggested = basename(&pool_path).to_owned();
             Task::perform(
@@ -1103,7 +1224,8 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
             };
             Task::batch([t1, t2, t3])
         }
-        Message::PoolActionDone(Err(err))
+        Message::DuplicatesScanned(Err(err))
+        | Message::PoolActionDone(Err(err))
         | Message::SyncActionDone(Err(err))
         | Message::VaultUnlocked(Err(err))
         | Message::VaultFileOpDone(Err(err))
@@ -1171,6 +1293,14 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
             app.new_sync_ignore = s;
             Task::none()
         }
+        Message::SyncDeletePolicyInput(s) => {
+            app.new_sync_delete_policy = s;
+            Task::none()
+        }
+        Message::SyncGuardPctInput(s) => {
+            app.new_sync_guard_pct = s;
+            Task::none()
+        }
         Message::SyncBidirectionalToggled(on) => {
             app.new_sync_bidirectional = on;
             Task::none()
@@ -1183,6 +1313,8 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
             let remote_root = app.new_sync_remote_root.clone();
             let bidirectional = app.new_sync_bidirectional;
             let ignore_csv = app.new_sync_ignore.clone();
+            let delete_policy = app.new_sync_delete_policy.clone();
+            let guard_pct = app.new_sync_guard_pct.trim().parse::<u8>().unwrap_or(20);
             app.create_sync_modal = false;
             app.new_sync_id.clear();
             app.new_sync_name.clear();
@@ -1195,24 +1327,62 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
                     remote_root,
                     bidirectional,
                     ignore_csv,
+                    delete_policy,
+                    guard_pct,
                 ),
                 Message::SyncActionDone,
             )
         }
-        Message::PreviewSyncPair(id) => Task::perform(
-            crate::sync_backend::run_sync_pair(id, true),
-            Message::SyncActionDone,
-        ),
-        Message::RunSyncPair(id) => Task::perform(
-            crate::sync_backend::run_sync_pair(id, false),
-            Message::SyncActionDone,
-        ),
+        Message::PreviewSyncPair(id) => {
+            let token = tokio_util::sync::CancellationToken::new();
+            app.sync_cancel = Some(token.clone());
+            set_status(app, format!("Previewing sync pair '{id}'…"), false, true);
+            Task::perform(
+                crate::sync_backend::run_sync_pair(id, true, token),
+                Message::SyncRunFinished,
+            )
+        }
+        Message::RunSyncPair(id) => {
+            let token = tokio_util::sync::CancellationToken::new();
+            app.sync_cancel = Some(token.clone());
+            set_status(app, format!("Running sync pair '{id}'…"), false, true);
+            Task::perform(
+                crate::sync_backend::run_sync_pair(id, false, token),
+                Message::SyncRunFinished,
+            )
+        }
+        Message::CancelActiveSync => {
+            if let Some(tok) = app.sync_cancel.take() {
+                tok.cancel();
+                set_status(app, "Cancelling active sync…".to_owned(), false, true);
+            }
+            Task::none()
+        }
+        Message::SyncRunFinished(Ok(outcome)) => {
+            app.sync_cancel = None;
+            if outcome.preview_actions.is_empty() {
+                app.sync_previews.remove(&outcome.pair_id);
+            } else {
+                app.sync_previews
+                    .insert(outcome.pair_id, outcome.preview_actions);
+            }
+            set_status(app, outcome.message.clone(), false, false);
+            Task::batch([
+                push_notice(app, NoticeSeverity::Success, outcome.message),
+                Task::perform(crate::sync_backend::load_sync_pairs(), Message::SyncLoaded),
+            ])
+        }
+        Message::SyncRunFinished(Err(err)) => {
+            app.sync_cancel = None;
+            set_status(app, err.clone(), true, false);
+            push_notice(app, NoticeSeverity::Error, err)
+        }
         Message::ToggleSyncPairEnabled(id, enabled) => Task::perform(
             crate::sync_backend::set_sync_pair_enabled(id, enabled),
             Message::SyncActionDone,
         ),
-        Message::ResolveSyncConflict(pair_id, conflict_id, keep_local) => Task::perform(
-            crate::sync_backend::resolve_sync_conflict(pair_id, conflict_id, keep_local),
+        Message::ResolveSyncConflict(pair_id, conflict_id, mode) => Task::perform(
+            crate::sync_backend::resolve_sync_conflict(pair_id, conflict_id, mode),
             Message::SyncActionDone,
         ),
         Message::DeleteSyncPair(id) => Task::perform(
@@ -1247,6 +1417,54 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
         Message::VaultSecretInput(s) => {
             app.vault_secret_input = s;
             Task::none()
+        }
+        Message::VaultOldPassphraseInput(s) => {
+            app.vault_old_passphrase = s;
+            Task::none()
+        }
+        Message::VaultNewPassphraseInput(s) => {
+            app.vault_new_passphrase = s;
+            Task::none()
+        }
+        Message::VaultUploadProviderInput(s) => {
+            app.vault_upload_provider = s;
+            Task::none()
+        }
+        Message::VaultRotatePassphrase => {
+            let Some(vault_dir) = app.vault_status.as_ref().map(|s| s.vault_dir.clone()) else {
+                return Task::none();
+            };
+            let old_pw = std::mem::take(&mut app.vault_old_passphrase);
+            let new_pw = std::mem::take(&mut app.vault_new_passphrase);
+            Task::perform(
+                crate::vault_backend::change_vault_passphrase(vault_dir, old_pw, new_pw),
+                Message::VaultUnlocked,
+            )
+        }
+        Message::VaultUploadEncrypted(enc_path) => {
+            let target = app.vault_upload_provider.trim().to_owned();
+            if target.is_empty() {
+                return push_notice(
+                    app,
+                    NoticeSeverity::Warning,
+                    "Enter a target connected provider ID first.".to_owned(),
+                );
+            }
+            Task::perform(
+                crate::vault_backend::upload_encrypted_to_provider(enc_path, target),
+                Message::VaultFileOpDone,
+            )
+        }
+        Message::RenameInput(s) => {
+            app.rename_input = s;
+            Task::none()
+        }
+        Message::RenameEntrySubmit(src_vp) => {
+            let new_name = std::mem::take(&mut app.rename_input);
+            Task::perform(
+                backend::rename_virtual_entry(src_vp, new_name),
+                Message::ActionDone,
+            )
         }
         Message::VaultUseRecoveryToggled(on) => {
             app.vault_use_recovery = on;

@@ -7,6 +7,7 @@ pub mod dropbox;
 pub mod ftp;
 pub mod gdrive;
 pub mod http_ro;
+pub mod loader;
 pub mod local;
 pub mod memory;
 pub mod network;
@@ -32,6 +33,7 @@ pub use gdrive::{
     GoogleDriveProvider,
 };
 pub use http_ro::{HttpAuth, HttpReadOnlyConfig, HttpReadOnlyProvider};
+pub use loader::{UnavailableProvider, load_configured_registry};
 pub use local::LocalFsProvider;
 pub use memory::MemoryProvider;
 pub use network::{

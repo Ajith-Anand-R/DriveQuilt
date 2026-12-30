@@ -1100,3 +1100,90 @@ pub(crate) async fn cmd_pool_get(params: &PoolGetParams<'_>) -> DriveQuiltResult
         ),
     })
 }
+
+/// Runs the read-only 3-stage `BLAKE3` duplicate detector across indexed providers.
+pub(crate) async fn cmd_pool_duplicates(
+    config_path: &Path,
+    db_override: Option<&Path>,
+    json: bool,
+) -> DriveQuiltResult<()> {
+    let (_cfg, registry, _unavail) = load_ctx(config_path)?;
+    let db = open_db(db_override, true)?;
+    let report = drivequilt_pool::find_duplicates(&db, &registry, &CancellationToken::new())
+        .await
+        .map_err(|e| pool_err(&e))?;
+    db.close().await.map_err(DriveQuiltError::from)?;
+    if json {
+        return write_json(&report);
+    }
+    write_stdout(&format!(
+        "Duplicate scan (read-only): {} size group(s), {} confirmed duplicate group(s), {} skipped",
+        report.size_candidate_groups,
+        report.confirmed_groups.len(),
+        report.skipped_entries.len()
+    ));
+    for g in &report.confirmed_groups {
+        write_stdout(&format!(
+            "  BLAKE3 {} ({} B × {} copies, {} B reclaimable):",
+            &g.blake3_hex[..g.blake3_hex.len().min(16)],
+            g.size_bytes,
+            g.entries.len(),
+            g.reclaimable_bytes
+        ));
+        for e in &g.entries {
+            write_stdout(&format!(
+                "    - /{}/{}{}",
+                e.account_label, "", e.logical_path
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Summarizes replica protection health for a pooled logical path.
+pub(crate) async fn cmd_pool_protection(
+    config_path: &Path,
+    db_override: Option<&Path>,
+    pool_id_raw: &str,
+    pool_path_raw: &str,
+    json: bool,
+) -> DriveQuiltResult<()> {
+    let pool_id = ProviderId::new(pool_id_raw)?;
+    let rel = normalize_pool_path(pool_path_raw)?;
+    let logical = format!("/{}", rel.as_str().trim_matches('/'));
+    let cfg = DriveQuiltConfig::load_from(config_path)?;
+    let Some(pool_cfg) = cfg.find_pool(&pool_id) else {
+        return Err(DriveQuiltError::NotFound {
+            path: format!("pool '{pool_id}'"),
+        });
+    };
+    let db = open_db(db_override, true)?;
+    let records = list_replica_health_for_path(&db, pool_id.to_string(), logical.clone())
+        .await
+        .map_err(|e| pool_err(&e))?;
+    db.close().await.map_err(DriveQuiltError::from)?;
+    let summary = drivequilt_pool::summarize_protection_status(
+        &records,
+        usize::try_from(pool_cfg.min_replicas.max(1)).unwrap_or(1),
+        pool_cfg.distinct_failure_domains,
+    );
+    let out = serde_json::json!({
+        "pool_id": pool_id.as_str(),
+        "pool_path": logical,
+        "min_replicas": pool_cfg.min_replicas,
+        "distinct_failure_domains": pool_cfg.distinct_failure_domains,
+        "status": format!("{summary:?}").to_lowercase(),
+        "replica_count": records.len(),
+        "replicas": records,
+    });
+    if json {
+        write_json(&out)
+    } else {
+        write_stdout(&format!(
+            "Protection for {logical} in pool '{pool_id}': {summary:?} ({} replica record(s), target >= {})",
+            records.len(),
+            pool_cfg.min_replicas
+        ));
+        Ok(())
+    }
+}

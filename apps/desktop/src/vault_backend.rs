@@ -273,3 +273,75 @@ pub(crate) async fn verify_vault_file(
     .await
     .map_err(|e| e.to_string())?
 }
+
+/// Rotates the vault passphrase by re-wrapping the existing DEK without re-encrypting files.
+pub(crate) async fn change_vault_passphrase(
+    vault_dir: PathBuf,
+    old_passphrase: String,
+    new_passphrase: String,
+) -> Result<VaultUnlockResult, String> {
+    tokio::task::spawn_blocking(move || {
+        let hp = vault_dir.join(HEADER_FILENAME);
+        let header = load_header(&vault_dir)?;
+        let old_secret = SecretString::from(old_passphrase);
+        let new_secret = SecretString::from(new_passphrase);
+        let mut vault = CryptoVault::unlock(&header, &old_secret).map_err(|e| e.to_string())?;
+        let new_header = vault
+            .change_passphrase(&old_secret, &new_secret)
+            .map_err(|e| e.to_string())?;
+        let json = new_header.to_json().map_err(|e| e.to_string())?;
+        let stage = vault_dir.join(format!("{HEADER_FILENAME}.part"));
+        std::fs::write(&stage, json).map_err(|e| format!("Could not write new header: {e}"))?;
+        std::fs::rename(&stage, &hp).map_err(|e| format!("Could not commit new header: {e}"))?;
+        let status = VaultStatusView {
+            vault_id: vault.vault_id().to_string(),
+            recovery_enabled: new_header.recovery_wrapped_dek.is_some(),
+            files: list_entries(&vault_dir),
+            vault_dir,
+        };
+        Ok(VaultUnlockResult {
+            vault: Arc::new(vault),
+            status,
+            recovery_key_once: None,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Uploads an already-encrypted `.dqenc` vault file straight to any connected storage provider.
+pub(crate) async fn upload_encrypted_to_provider(
+    encrypted_path: PathBuf,
+    provider_id: String,
+) -> Result<String, String> {
+    let pid = drivequilt_core::ProviderId::new(provider_id.trim()).map_err(|e| e.to_string())?;
+    let name = encrypted_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "Invalid encrypted filename.".to_owned())?
+        .to_owned();
+    let rel = drivequilt_core::ProviderPath::parse(&name).map_err(|e| e.to_string())?;
+    let (_cfg, registry, _) = crate::backend::load_runtime()?;
+    let provider = registry.get(&pid).map_err(|e| e.to_string())?;
+    let vp = drivequilt_core::VirtualPath::from_parts(&pid, &rel);
+    let summary = drivequilt_storage::upload_local_file(
+        &encrypted_path,
+        drivequilt_storage::TransferEndpoint {
+            provider: provider.as_ref(),
+            path: &rel,
+            label: &vp,
+        },
+        &drivequilt_core::TransferOptions {
+            overwrite: drivequilt_core::OverwritePolicy::Fail,
+            ..drivequilt_core::TransferOptions::default()
+        },
+        &tokio_util::sync::CancellationToken::new(),
+        None,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(format!(
+        "Uploaded encrypted '{}' ({} bytes) → {}.",
+        name, summary.bytes_transferred, vp
+    ))
+}

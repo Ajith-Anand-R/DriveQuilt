@@ -458,3 +458,40 @@ pub(crate) fn cmd_vault_verify(
         Ok(())
     }
 }
+
+/// Rotates a vault's passphrase atomically without re-encrypting stored files.
+pub(crate) fn cmd_vault_rotate_passphrase(
+    vault_dir: &Path,
+    old_passphrase_env: Option<&str>,
+    new_passphrase_env: Option<&str>,
+    json: bool,
+) -> DriveQuiltResult<()> {
+    let hp = header_path_for(vault_dir);
+    let header = load_header(vault_dir)?;
+    let old_pw = read_secret_from_env_or_prompt(old_passphrase_env, "Current vault passphrase: ")?;
+    let new_pw = read_secret_from_env_or_prompt(new_passphrase_env, "New vault passphrase: ")?;
+    let mut vault = CryptoVault::unlock(&header, &old_pw).map_err(|e| crypto_err(&e))?;
+    let new_header = vault
+        .change_passphrase(&old_pw, &new_pw)
+        .map_err(|e| crypto_err(&e))?;
+    let serialized = new_header.to_json().map_err(|e| crypto_err(&e))?;
+    let stage = vault_dir.join(format!("{HEADER_FILENAME}.part"));
+    std::fs::write(&stage, serialized)
+        .map_err(|e| DriveQuiltError::io("write rotated vault header", &e))?;
+    std::fs::rename(&stage, &hp)
+        .map_err(|e| DriveQuiltError::io("commit rotated vault header", &e))?;
+    let report = serde_json::json!({
+        "vault_id": vault.vault_id().to_string(),
+        "passphrase_rotated": true,
+        "files_reencrypted": false,
+    });
+    if json {
+        crate::cloud_cmds::write_json(&report)
+    } else {
+        crate::cloud_cmds::write_stdout(&format!(
+            "Rotated passphrase for vault {} (existing encrypted files did not need re-encryption).",
+            vault.vault_id()
+        ));
+        Ok(())
+    }
+}

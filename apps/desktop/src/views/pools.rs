@@ -27,6 +27,12 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
         ]
         .spacing(2)
         .width(Length::Fill),
+        components::secondary_btn(
+            Icon::Search,
+            "Scan Duplicates",
+            dark,
+            Some(Message::ScanPoolDuplicates),
+        ),
         components::secondary_btn(Icon::Refresh, "Refresh", dark, Some(Message::RefreshPools)),
         components::primary_btn(Icon::Plus, "Create Pool", dark, Some(Message::OpenCreatePoolModal)),
     ]
@@ -61,12 +67,76 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
     };
 
     let browser_section: Element<'_, Message> = if let Some(ref pool_id) = app.selected_pool_id {
-        pooled_files_panel(pool_id, &app.pooled_files, dark)
+        pooled_files_panel(
+            app,
+            pool_id,
+            &app.pool_current_path,
+            &app.pooled_files,
+            dark,
+        )
     } else {
         space().height(0).into()
     };
 
-    let content = column![header, pool_list, browser_section]
+    let dup_section: Element<'_, Message> = if let Some(ref rep) = app.duplicate_report {
+        let mut dlist = column![].spacing(4);
+        if rep.confirmed_groups.is_empty() {
+            dlist = dlist.push(
+                text(format!(
+                    "No confirmed BLAKE3 duplicates across {} size-candidate group(s) ({} skipped).",
+                    rep.size_candidate_groups,
+                    rep.skipped_entries.len()
+                ))
+                .size(FS_CAPTION)
+                .color(t.text_muted),
+            );
+        } else {
+            for g in rep.confirmed_groups.iter().take(15) {
+                let paths = g
+                    .entries
+                    .iter()
+                    .map(|e| format!("/{}{}", e.account_label, e.logical_path))
+                    .collect::<Vec<_>>()
+                    .join("  ·  ");
+                dlist = dlist.push(
+                    text(format!(
+                        "{} × {} ({} reclaimable): {paths}",
+                        g.entries.len(),
+                        format_bytes(g.size_bytes),
+                        format_bytes(g.reclaimable_bytes)
+                    ))
+                    .size(FS_MICRO)
+                    .color(t.text_secondary),
+                );
+            }
+        }
+        card(
+            column![
+                row![
+                    text("Duplicate Scan Report (Read-Only)")
+                        .size(FS_BODY)
+                        .color(t.text_primary)
+                        .width(Length::Fill),
+                    badge(
+                        format!("{} group(s)", rep.confirmed_groups.len()),
+                        t.info,
+                        t.info_soft
+                    ),
+                ]
+                .align_y(Alignment::Center),
+                h_divider(dark),
+                dlist,
+            ]
+            .spacing(SP_SM),
+            dark,
+        )
+        .width(Length::Fill)
+        .into()
+    } else {
+        space().height(0).into()
+    };
+
+    let content = column![header, pool_list, browser_section, dup_section]
         .spacing(SP_LG)
         .width(Length::Fill);
 
@@ -209,7 +279,9 @@ fn pool_card(p: &PoolView, selected: bool, dark: bool) -> Element<'_, Message> {
 }
 
 fn pooled_files_panel<'a>(
+    app: &'a DriveQuiltApp,
     pool_id: &'a str,
+    current_dir: &'a str,
     files: &'a [PooledFileView],
     dark: bool,
 ) -> Element<'a, Message> {
@@ -217,7 +289,7 @@ fn pooled_files_panel<'a>(
     let mut list = column![].spacing(6);
     if files.is_empty() {
         list = list.push(
-            text("No files found in this pool yet. Click 'Upload to Pool' to place a file automatically.")
+            text("No files found in this pool folder. Click 'Upload to Pool' to place a file automatically.")
                 .size(FS_CAPTION)
                 .color(t.text_muted),
         );
@@ -227,10 +299,27 @@ fn pooled_files_panel<'a>(
             let loc_path = f.pool_path.clone();
             let dl_id = pool_id.to_owned();
             let dl_path = f.pool_path.clone();
+            let open_dir_id = pool_id.to_owned();
+            let open_dir_path = f.pool_path.clone();
             let cache_badge: Element<'_, Message> = if f.from_offline_cache {
                 badge("Offline cache", t.warning, t.warning_soft)
             } else {
                 space().width(0).into()
+            };
+            let action_btn: Element<'_, Message> = if f.is_dir {
+                components::secondary_btn(
+                    Icon::FolderOpen,
+                    "Open",
+                    dark,
+                    Some(Message::NavigatePoolDir(open_dir_id, open_dir_path)),
+                )
+            } else {
+                components::secondary_btn(
+                    Icon::Download,
+                    "Download",
+                    dark,
+                    Some(Message::DownloadPooledFile(dl_id, dl_path)),
+                )
             };
             list = list.push(
                 row![
@@ -254,12 +343,7 @@ fn pooled_files_panel<'a>(
                         dark,
                         Some(Message::LocatePooledFile(loc_id, loc_path)),
                     ),
-                    components::secondary_btn(
-                        Icon::Download,
-                        "Download",
-                        dark,
-                        (!f.is_dir).then_some(Message::DownloadPooledFile(dl_id, dl_path)),
-                    ),
+                    action_btn,
                 ]
                 .spacing(SP_SM)
                 .align_y(Alignment::Center),
@@ -267,28 +351,95 @@ fn pooled_files_panel<'a>(
         }
     }
 
+    let up_btn: Element<'_, Message> = if current_dir == "/" {
+        space().width(0).into()
+    } else {
+        let parent = current_dir
+            .trim_end_matches('/')
+            .rsplit_once('/')
+            .map_or_else(
+                || "/".to_owned(),
+                |(p, _)| {
+                    if p.is_empty() {
+                        "/".to_owned()
+                    } else {
+                        p.to_owned()
+                    }
+                },
+            );
+        components::secondary_btn(
+            Icon::ArrowUp,
+            "Up",
+            dark,
+            Some(Message::NavigatePoolDir(pool_id.to_owned(), parent)),
+        )
+    };
+
     card(
         column![
             row![
-                text(format!("Pooled Files — {pool_id}"))
+                text(format!("Pooled Files — {pool_id} ({current_dir})"))
                     .size(FS_BODY)
                     .color(t.text_primary)
                     .width(Length::Fill),
+                up_btn,
                 components::secondary_btn(
                     Icon::Refresh,
                     "Reload",
                     dark,
-                    Some(Message::SelectPool(pool_id.to_owned())),
+                    Some(Message::NavigatePoolDir(
+                        pool_id.to_owned(),
+                        current_dir.to_owned()
+                    )),
                 ),
             ]
+            .spacing(SP_SM)
             .align_y(Alignment::Center),
             h_divider(dark),
             list,
+            h_divider(dark),
+            pool_member_editor_row(app, pool_id, dark),
         ]
         .spacing(SP_SM),
         dark,
     )
     .width(Length::Fill)
+    .into()
+}
+
+fn pool_member_editor_row<'a>(
+    app: &'a DriveQuiltApp,
+    pool_id: &'a str,
+    dark: bool,
+) -> Element<'a, Message> {
+    row![
+        text_input("Add / update provider ID", &app.pool_edit_account)
+            .size(FS_SMALL)
+            .padding([6, 8])
+            .width(Length::FillPortion(2))
+            .style(theme::styled_input(dark, R_MD))
+            .on_input(Message::PoolEditAccountInput),
+        text_input("Priority", &app.pool_edit_priority)
+            .size(FS_SMALL)
+            .padding([6, 8])
+            .width(Length::FillPortion(1))
+            .style(theme::styled_input(dark, R_MD))
+            .on_input(Message::PoolEditPriorityInput),
+        text_input("Reserve MiB", &app.pool_edit_reserve_mib)
+            .size(FS_SMALL)
+            .padding([6, 8])
+            .width(Length::FillPortion(1))
+            .style(theme::styled_input(dark, R_MD))
+            .on_input(Message::PoolEditReserveInput),
+        components::secondary_btn(
+            Icon::Plus,
+            "Save Member",
+            dark,
+            Some(Message::PoolAddOrUpdateMember(pool_id.to_owned())),
+        ),
+    ]
+    .spacing(SP_SM)
+    .align_y(Alignment::Center)
     .into()
 }
 

@@ -130,7 +130,19 @@ pub(crate) async fn load_sync_pairs() -> Result<Vec<SyncPairView>, String> {
     Ok(out)
 }
 
+/// Detailed preview or execution result returned by `run_sync_pair`.
+#[derive(Debug, Clone)]
+pub(crate) struct SyncRunOutcome {
+    /// Pair slug ID.
+    pub(crate) pair_id: String,
+    /// Human-readable status summary.
+    pub(crate) message: String,
+    /// Planned actions when running a preview (`dry_run = true`).
+    pub(crate) preview_actions: Vec<String>,
+}
+
 /// Creates a new sync pair (never propagates deletions by default).
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn create_sync_pair(
     id: String,
     name: String,
@@ -139,6 +151,8 @@ pub(crate) async fn create_sync_pair(
     remote_root: String,
     bidirectional: bool,
     ignore_csv: String,
+    delete_policy_str: String,
+    delete_guard_pct: u8,
 ) -> Result<String, String> {
     let pair_id = ProviderId::new(id.trim()).map_err(|e| e.to_string())?;
     let remote_pid = ProviderId::new(remote_account.trim()).map_err(|e| e.to_string())?;
@@ -155,6 +169,12 @@ pub(crate) async fn create_sync_pair(
     } else {
         SyncMode::OneWayBackup
     };
+    let delete_policy = match delete_policy_str.trim() {
+        "trash_or_archive" => DeletePolicy::TrashOrArchive,
+        "mirror" => DeletePolicy::Mirror,
+        _ => DeletePolicy::Preserve,
+    };
+    let guard_pct = delete_guard_pct.min(100);
     let display_name = if name.trim().is_empty() {
         pair_id.to_string()
     } else {
@@ -178,8 +198,8 @@ pub(crate) async fn create_sync_pair(
         remote_account: remote_pid.clone(),
         remote_root: remote_root.trim().to_owned(),
         ignore_patterns: ignore_patterns.clone(),
-        delete_guard_pct: 20,
-        soft_delete: true,
+        delete_guard_pct: guard_pct,
+        soft_delete: delete_policy != DeletePolicy::Mirror,
         enabled: true,
     });
     let cfg_path = default_config_path().map_err(|e| e.to_string())?;
@@ -197,17 +217,22 @@ pub(crate) async fn create_sync_pair(
         remote_root.trim().trim_matches('/'),
     );
     pair.ignore_patterns = ignore_patterns;
-    // Always preserve files by default (never propagate deletions silently).
-    pair.delete_policy = DeletePolicy::Preserve;
+    pair.delete_policy = delete_policy;
+    pair.delete_guard_pct = guard_pct;
     store.upsert_pair(&pair).await.map_err(|e| e.to_string())?;
-    let _ = db.close().await;
+    db.close().await.map_err(|e| e.to_string())?;
     Ok(format!(
-        "Created sync pair '{pair_id}' (delete policy: preserve)."
+        "Created sync pair '{pair_id}' (delete policy: {}, guard: {guard_pct}%).",
+        delete_policy.as_str()
     ))
 }
 
-/// Previews or executes a sync pair run.
-pub(crate) async fn run_sync_pair(pair_id: String, dry_run: bool) -> Result<String, String> {
+/// Previews or executes a sync pair run with real cancellation support.
+pub(crate) async fn run_sync_pair(
+    pair_id: String,
+    dry_run: bool,
+    cancel: CancellationToken,
+) -> Result<SyncRunOutcome, String> {
     let (cfg, registry, _) = load_runtime()?;
     let Some(toml_pair) = cfg.sync_pairs.iter().find(|p| p.id.as_str() == pair_id) else {
         return Err(format!("Sync pair '{pair_id}' not found."));
@@ -220,7 +245,7 @@ pub(crate) async fn run_sync_pair(pair_id: String, dry_run: bool) -> Result<Stri
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Sync pair '{pair_id}' missing from metadata DB."))?;
     if !dry_run && !pair.enabled {
-        let _ = db.close().await;
+        db.close().await.map_err(|e| e.to_string())?;
         return Err(format!("Sync pair '{pair_id}' is paused."));
     }
     let local = LocalFsProvider::new(
@@ -242,21 +267,36 @@ pub(crate) async fn run_sync_pair(pair_id: String, dry_run: bool) -> Result<Stri
                 dry_run,
                 ..SyncExecuteOptions::default()
             },
-            &CancellationToken::new(),
+            &cancel,
         )
         .await
         .map_err(|e| e.to_string())?;
-    let _ = db.close().await;
+    db.close().await.map_err(|e| e.to_string())?;
+    let preview_actions: Vec<String> = if dry_run {
+        report
+            .plan
+            .actions
+            .iter()
+            .take(40)
+            .map(|a| format!("{a:?}"))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let label = if dry_run { "Preview" } else { "Sync" };
-    Ok(format!(
-        "{label} '{pair_id}': {:?} — {} action(s), {} pushed, {} pulled, {} conflict(s), {} error(s).",
-        report.state,
-        report.plan.actions.len(),
-        report.summary.pushed,
-        report.summary.pulled,
-        report.conflicts_created.len(),
-        report.errors.len()
-    ))
+    Ok(SyncRunOutcome {
+        pair_id: pair_id.clone(),
+        message: format!(
+            "{label} '{pair_id}': {:?} — {} action(s), {} pushed, {} pulled, {} conflict(s), {} error(s).",
+            report.state,
+            report.plan.actions.len(),
+            report.summary.pushed,
+            report.summary.pulled,
+            report.conflicts_created.len(),
+            report.errors.len()
+        ),
+        preview_actions,
+    })
 }
 
 /// Pauses or resumes a sync pair.
@@ -287,11 +327,11 @@ pub(crate) async fn set_sync_pair_enabled(
     ))
 }
 
-/// Resolves a sync conflict safely.
+/// Resolves a sync conflict safely (`"keep_local"`, `"keep_remote"`, or `"keep_both"`).
 pub(crate) async fn resolve_sync_conflict(
     pair_id: String,
     conflict_id: String,
-    keep_local: bool,
+    mode: String,
 ) -> Result<String, String> {
     let (cfg, registry, _) = load_runtime()?;
     let Some(toml_pair) = cfg.sync_pairs.iter().find(|p| p.id.as_str() == pair_id) else {
@@ -313,10 +353,10 @@ pub(crate) async fn resolve_sync_conflict(
     let remote = registry
         .get(&toml_pair.remote_account)
         .map_err(|e| e.to_string())?;
-    let resolution = if keep_local {
-        ConflictResolution::KeepLocal
-    } else {
-        ConflictResolution::KeepRemote
+    let resolution = match mode.as_str() {
+        "keep_local" => ConflictResolution::KeepLocal,
+        "keep_remote" => ConflictResolution::KeepRemote,
+        _ => ConflictResolution::KeepBoth,
     };
     SyncEngine::new(store)
         .resolve_conflict(

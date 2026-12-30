@@ -16,8 +16,8 @@ use drivequilt_core::{
     QuotaStatus,
 };
 use drivequilt_storage::{
-    DriveQuiltConfig, GdriveAccountConfig, GoogleDriveConfig, GoogleDriveProvider, LocalFsProvider,
-    NetworkPolicy, StorageRegistry, WebDavConfig, WebDavProvider, WebdavAccountConfig,
+    DriveQuiltConfig, GdriveAccountConfig, GoogleDriveConfig, GoogleDriveProvider, NetworkPolicy,
+    StorageRegistry, WebDavConfig, WebDavProvider, WebdavAccountConfig,
 };
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
@@ -37,6 +37,254 @@ pub(crate) fn write_json<T: Serialize>(value: &T) -> DriveQuiltResult<()> {
         .map_err(|err| DriveQuiltError::Internal(format!("json serialization failed: {err}")))?;
     write_stdout(&rendered);
     Ok(())
+}
+
+/// Parameters for registering an S3-compatible (S3, Cloudflare R2, Backblaze B2) provider.
+pub(crate) struct AddS3Params<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) flavor: drivequilt_storage::S3CompatFlavor,
+    pub(crate) bucket: &'a str,
+    pub(crate) region: &'a str,
+    pub(crate) endpoint: Option<String>,
+    pub(crate) root: &'a str,
+    pub(crate) access_key_id: &'a str,
+    pub(crate) path_style: bool,
+    pub(crate) allow_insecure_http: bool,
+    pub(crate) name: Option<String>,
+}
+
+/// Registers an S3 / R2 / B2 provider (prompts secret key securely into OS keyring).
+pub(crate) fn cmd_add_s3(
+    config_path: &Path,
+    params: &AddS3Params<'_>,
+    json: bool,
+) -> DriveQuiltResult<()> {
+    let pid = ProviderId::new(params.id)?;
+    let display_name = params.name.clone().unwrap_or_else(|| pid.to_string());
+    let account_id = AccountId::new();
+    let cred_ref = CredentialId::for_provider_account(pid.as_str(), &account_id.to_string());
+
+    let secret_key =
+        prompt_secret("S3 Secret Access Key: ").map_err(|e| DriveQuiltError::InvalidConfig {
+            reason: e.to_string(),
+        })?;
+    let session_tok =
+        prompt_optional_secret("Session Token (optional, Enter to skip): ").map_err(|e| {
+            DriveQuiltError::InvalidConfig {
+                reason: e.to_string(),
+            }
+        })?;
+    let bundle = serde_json::json!({
+        "access_key_id": params.access_key_id,
+        "secret_access_key": secrecy::ExposeSecret::expose_secret(&secret_key),
+        "session_token": session_tok.as_ref().map(secrecy::ExposeSecret::expose_secret),
+    });
+
+    let store: Arc<dyn CredentialStore> = Arc::new(OsKeyringStore::default());
+    store
+        .save(&cred_ref, &secrecy::SecretString::from(bundle.to_string()))
+        .map_err(|e| DriveQuiltError::ProviderUnavailable {
+            provider: "keyring".to_owned(),
+            reason: e.to_string(),
+        })?;
+
+    let mut cfg = DriveQuiltConfig::load_from(config_path)?;
+    let entry = drivequilt_storage::S3ProviderConfig {
+        id: pid.clone(),
+        name: display_name,
+        account_id,
+        flavor: params.flavor,
+        bucket: params.bucket.to_owned(),
+        region: params.region.to_owned(),
+        endpoint: params.endpoint.clone(),
+        root: params.root.to_owned(),
+        path_style: params.path_style,
+        credential_ref: cred_ref,
+        allow_insecure_http: params.allow_insecure_http,
+    };
+    cfg.add_s3(entry.clone())?;
+    cfg.save_to(config_path)?;
+
+    if json {
+        write_json(&entry)
+    } else {
+        write_stdout(&format!(
+            "Registered S3-compatible provider '{}' (bucket '{}', region '{}'). Secrets stored in OS keyring.",
+            pid, params.bucket, params.region
+        ));
+        Ok(())
+    }
+}
+
+/// Registers an SFTP provider (password prompted into OS keyring unless `key_path` is provided).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn cmd_add_sftp(
+    config_path: &Path,
+    id: &str,
+    host: &str,
+    port: u16,
+    username: &str,
+    root: &str,
+    key_path: Option<std::path::PathBuf>,
+    name: Option<String>,
+    verify_host_key: bool,
+    json: bool,
+) -> DriveQuiltResult<()> {
+    let pid = ProviderId::new(id)?;
+    let display_name = name.unwrap_or_else(|| pid.to_string());
+    let account_id = AccountId::new();
+    let credential_ref = if key_path.is_none() {
+        let cred_id = CredentialId::for_provider_account(pid.as_str(), &account_id.to_string());
+        let pw = prompt_secret("SFTP Password: ").map_err(|e| DriveQuiltError::InvalidConfig {
+            reason: e.to_string(),
+        })?;
+        let store: Arc<dyn CredentialStore> = Arc::new(OsKeyringStore::default());
+        store
+            .save(&cred_id, &pw)
+            .map_err(|e| DriveQuiltError::ProviderUnavailable {
+                provider: "keyring".to_owned(),
+                reason: e.to_string(),
+            })?;
+        Some(cred_id)
+    } else {
+        None
+    };
+
+    let mut cfg = DriveQuiltConfig::load_from(config_path)?;
+    let entry = drivequilt_storage::SftpProviderConfig {
+        id: pid.clone(),
+        name: display_name,
+        account_id,
+        host: host.to_owned(),
+        port,
+        username: username.to_owned(),
+        root: root.to_owned(),
+        key_path,
+        credential_ref,
+        verify_host_key,
+    };
+    cfg.add_sftp(entry.clone())?;
+    cfg.save_to(config_path)?;
+
+    if json {
+        write_json(&entry)
+    } else {
+        write_stdout(&format!(
+            "Registered SFTP provider '{pid}' ({host}:{port}{root})."
+        ));
+        Ok(())
+    }
+}
+
+/// Registers a read-only HTTP(S) provider (optional bearer token saved in OS keyring).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn cmd_add_http(
+    config_path: &Path,
+    id: &str,
+    endpoint: &str,
+    root: &str,
+    name: Option<String>,
+    with_token: bool,
+    allow_insecure_http: bool,
+    json: bool,
+) -> DriveQuiltResult<()> {
+    let pid = ProviderId::new(id)?;
+    let display_name = name.unwrap_or_else(|| pid.to_string());
+    let account_id = AccountId::new();
+    let credential_ref = if with_token {
+        let cred_id = CredentialId::for_provider_account(pid.as_str(), &account_id.to_string());
+        let tok = prompt_secret("Bearer Token: ").map_err(|e| DriveQuiltError::InvalidConfig {
+            reason: e.to_string(),
+        })?;
+        let store: Arc<dyn CredentialStore> = Arc::new(OsKeyringStore::default());
+        store
+            .save(&cred_id, &tok)
+            .map_err(|e| DriveQuiltError::ProviderUnavailable {
+                provider: "keyring".to_owned(),
+                reason: e.to_string(),
+            })?;
+        Some(cred_id)
+    } else {
+        None
+    };
+
+    let mut cfg = DriveQuiltConfig::load_from(config_path)?;
+    let entry = drivequilt_storage::HttpProviderConfig {
+        id: pid.clone(),
+        name: display_name,
+        account_id,
+        endpoint: endpoint.to_owned(),
+        root: root.to_owned(),
+        credential_ref,
+        allow_insecure_http,
+    };
+    cfg.add_http(entry.clone())?;
+    cfg.save_to(config_path)?;
+
+    if json {
+        write_json(&entry)
+    } else {
+        write_stdout(&format!(
+            "Registered read-only HTTP provider '{pid}' ({endpoint})."
+        ));
+        Ok(())
+    }
+}
+
+/// Registers an FTP / FTPS provider (password saved in OS keyring).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn cmd_add_ftp(
+    config_path: &Path,
+    id: &str,
+    host: &str,
+    port: u16,
+    username: &str,
+    root: &str,
+    name: Option<String>,
+    allow_insecure_plaintext: bool,
+    json: bool,
+) -> DriveQuiltResult<()> {
+    let pid = ProviderId::new(id)?;
+    let display_name = name.unwrap_or_else(|| pid.to_string());
+    let account_id = AccountId::new();
+    let cred_id = CredentialId::for_provider_account(pid.as_str(), &account_id.to_string());
+    let pw = prompt_secret("FTP Password: ").map_err(|e| DriveQuiltError::InvalidConfig {
+        reason: e.to_string(),
+    })?;
+    let store: Arc<dyn CredentialStore> = Arc::new(OsKeyringStore::default());
+    store
+        .save(&cred_id, &pw)
+        .map_err(|e| DriveQuiltError::ProviderUnavailable {
+            provider: "keyring".to_owned(),
+            reason: e.to_string(),
+        })?;
+
+    let mut cfg = DriveQuiltConfig::load_from(config_path)?;
+    let entry = drivequilt_storage::FtpProviderConfig {
+        id: pid.clone(),
+        name: display_name,
+        account_id,
+        host: host.to_owned(),
+        port,
+        username: username.to_owned(),
+        root: root.to_owned(),
+        credential_ref: cred_id,
+        allow_insecure_plaintext,
+    };
+    cfg.add_ftp(entry.clone())?;
+    cfg.save_to(config_path)?;
+
+    if json {
+        write_json(&entry)
+    } else {
+        if allow_insecure_plaintext {
+            write_stdout(drivequilt_storage::FTP_PLAINTEXT_WARNING);
+        }
+        write_stdout(&format!(
+            "Registered FTP provider '{pid}' ({host}:{port}{root})."
+        ));
+        Ok(())
+    }
 }
 
 /// Summary row for listing providers or running `doctor`.
@@ -82,147 +330,25 @@ struct SummaryEntry {
     deduplicated_shared_account: bool,
 }
 
-/// Loads all configured local, Google Drive, and `WebDAV` providers into a [`StorageRegistry`].
+/// Loads all configured storage providers into a [`StorageRegistry`] via the
+/// canonical `drivequilt_storage::load_configured_registry` loader.
 pub(crate) fn load_registry(
     config: &DriveQuiltConfig,
     store: &Arc<dyn CredentialStore>,
     http: &reqwest::Client,
 ) -> (StorageRegistry, Vec<ProviderListItem>) {
-    let registry = StorageRegistry::new();
-    let mut unavailable = Vec::new();
-    let tokens = TokenManager::new(Arc::clone(store), http.clone());
-
-    for entry in &config.local_providers {
-        match LocalFsProvider::new(entry.id.clone(), entry.name.clone(), &entry.root_path) {
-            Ok(p) => {
-                if let Err(err) = registry.register(Arc::new(p)) {
-                    unavailable.push(unavail_item(
-                        &entry.id,
-                        &entry.name,
-                        "local_fs",
-                        &entry.root_path.display().to_string(),
-                        &err,
-                    ));
-                }
-            }
-            Err(err) => unavailable.push(unavail_item(
-                &entry.id,
-                &entry.name,
-                "local_fs",
-                &entry.root_path.display().to_string(),
-                &err,
-            )),
-        }
-    }
-
-    for entry in &config.gdrive_providers {
-        let loc = format!(
-            "gdrive://{} ({})",
-            entry.drive_id.as_deref().unwrap_or("My Drive"),
-            entry.scope.as_uri()
-        );
-        match tokens.load_client_config(&entry.oauth_client_ref) {
-            Ok(oauth_client) => {
-                let mut gcfg = GoogleDriveConfig::production(
-                    entry.id.clone(),
-                    entry.name.clone(),
-                    entry.credential_ref.clone(),
-                    oauth_client,
-                    entry.scope,
-                );
-                gcfg.drive_id.clone_from(&entry.drive_id);
-                let provider = GoogleDriveProvider::new(gcfg, http.clone(), tokens.clone());
-                if let Err(err) = registry.register(Arc::new(provider)) {
-                    unavailable.push(unavail_item(
-                        &entry.id,
-                        &entry.name,
-                        "google_drive",
-                        &loc,
-                        &err,
-                    ));
-                }
-            }
-            Err(_err) => unavailable.push(ProviderListItem {
-                id: entry.id.to_string(),
-                display_name: entry.name.clone(),
-                kind: "google_drive".to_owned(),
-                location: loc,
-                health: ProviderHealth::NeedsReauth,
-            }),
-        }
-        let _ = entry.remote_email.as_deref();
-    }
-
-    for entry in &config.webdav_providers {
-        let kind_label = if entry.is_alpha_cloud {
-            "alpha_cloud"
-        } else {
-            "webdav"
-        };
-        match store.load(&entry.credential_ref) {
-            Ok(password) => {
-                let wcfg = WebDavConfig {
-                    id: entry.id.clone(),
-                    display_name: entry.name.clone(),
-                    endpoint: entry.endpoint.clone(),
-                    root: entry.root.clone(),
-                    username: entry.username.clone(),
-                    password,
-                    allow_insecure_http: entry.allow_insecure_http,
-                    disable_depth_infinity: entry.disable_depth_infinity,
-                    is_alpha_cloud: entry.is_alpha_cloud,
-                    network: NetworkPolicy::default(),
-                };
-                match WebDavProvider::new(wcfg) {
-                    Ok(p) => {
-                        if let Err(err) = registry.register(Arc::new(p)) {
-                            unavailable.push(unavail_item(
-                                &entry.id,
-                                &entry.name,
-                                kind_label,
-                                &entry.endpoint,
-                                &err,
-                            ));
-                        }
-                    }
-                    Err(err) => unavailable.push(unavail_item(
-                        &entry.id,
-                        &entry.name,
-                        kind_label,
-                        &entry.endpoint,
-                        &err,
-                    )),
-                }
-            }
-            Err(_) => unavailable.push(ProviderListItem {
-                id: entry.id.to_string(),
-                display_name: entry.name.clone(),
-                kind: kind_label.to_owned(),
-                location: entry.endpoint.clone(),
-                health: ProviderHealth::NeedsReauth,
-            }),
-        }
-    }
-
-    (registry, unavailable)
-}
-
-fn unavail_item(
-    id: &ProviderId,
-    name: &str,
-    kind: &str,
-    loc: &str,
-    err: &DriveQuiltError,
-) -> ProviderListItem {
-    ProviderListItem {
-        id: id.to_string(),
-        display_name: name.to_owned(),
-        kind: kind.to_owned(),
-        location: loc.to_owned(),
-        health: ProviderHealth::Unavailable {
-            reason: err.to_string(),
-        },
-    }
+    let (registry, unavail) = drivequilt_storage::load_configured_registry(config, store, http);
+    let items = unavail
+        .into_iter()
+        .map(|u| ProviderListItem {
+            id: u.id.to_string(),
+            display_name: u.display_name,
+            kind: u.kind,
+            location: u.location,
+            health: u.health,
+        })
+        .collect();
+    (registry, items)
 }
 
 /// Interactive BYO Google Desktop OAuth client configuration (saved in OS keyring).

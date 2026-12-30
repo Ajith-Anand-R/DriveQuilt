@@ -12,10 +12,10 @@
 ## Current local evidence
 
 Current Windows release executables (`0.1.0-alpha.5`, `tiny-skia` default renderer):
-- `target/release/drivequilt.exe`: **19,250,176 B (18.36 MiB)**
-- `target/release/drivequilt-desktop.exe`: **23,463,424 B (22.38 MiB)** — down **3.52 MiB** from 25.90 MiB despite integrating Pool, Sync, Vault, and Stream.
-- Idle desktop memory at 15 s: **31,567,872 B (30.11 MiB)** working set, **32,272,384 B (30.78 MiB)** peak working set, **14,868,480 B (14.18 MiB)** private bytes, **0.000 s** idle CPU delta.
+- `target/release/drivequilt.exe`: **21,044,736 B (20.07 MiB)** (all 9 storage adapters via shared `load_configured_registry`, `provider add-s3`/`add-sftp`/`add-http`/`add-ftp`, `pool duplicates`/`protection`, `vault rotate-passphrase`)
+- `target/release/drivequilt-desktop.exe`: **25,158,656 B (23.99 MiB)** — **1.91 MiB** smaller than the original 25.90 MiB `wgpu` baseline despite integrating all 9 storage adapters, Pool, Sync, Vault, Stream, and Explorer inline rename.
+- Idle desktop memory at 15 s (Stage 9 measurement, pre-final wiring pass): **31,567,872 B (30.11 MiB)** working set, **32,272,384 B (30.78 MiB)** peak working set, **14,868,480 B (14.18 MiB)** private bytes, **0.000 s** idle CPU delta.
 - Google Drive resumable upload (streaming mock): **1 MiB = 8.71 MiB**, **100 MiB = 20.54 MiB**, **500 MiB = 20.55 MiB**, **1 GiB = 20.57 MiB** peak working set (`+28 KiB` from 100 MiB to 1 GiB).
-- Verification suite: `cargo nextest run --workspace` **146 passed, 0 failed, 4 skipped** (the 4 skipped are the `#[ignore]` large-file benchmarks verified separately).
+- Verification suite: `cargo nextest run --workspace --build-jobs 1 --status-level fail` **147 passed, 0 failed, 4 skipped** (the 4 skipped are the `#[ignore]` large-file benchmarks verified separately).
 
 **Release recommendation:** proceed to independent Codex re-audit and controlled live-cloud testing. Do not tag, publish, or submit to Rustyard without explicit owner authorization.

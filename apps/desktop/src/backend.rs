@@ -345,148 +345,47 @@ pub(crate) fn load_runtime()
     let http = NetworkPolicy::default()
         .build_http_client()
         .map_err(|e| e.to_string())?;
-    let tokens = TokenManager::new(Arc::clone(&store), http.clone());
-    let registry = StorageRegistry::new();
-    let mut offline = Vec::new();
-
-    for local in &cfg.local_providers {
-        match LocalFsProvider::new(local.id.clone(), local.name.clone(), &local.root_path) {
-            Ok(p) => {
-                if let Err(err) = registry.register(Arc::new(p)) {
-                    offline.push(unavail_summary(
-                        local.id.as_str(),
-                        &local.name,
-                        "local_fs",
-                        &local.root_path.display().to_string(),
-                        &err.to_string(),
-                    ));
+    let (registry, unavail) = drivequilt_storage::load_configured_registry(&cfg, &store, &http);
+    let offline = unavail
+        .into_iter()
+        .map(|u| match u.health {
+            ProviderHealth::NeedsReauth => {
+                let gd = cfg.gdrive_providers.iter().find(|g| g.id == u.id);
+                let wd = cfg.webdav_providers.iter().find(|w| w.id == u.id);
+                ProviderSummary {
+                    id: u.id.to_string(),
+                    name: u.display_name,
+                    kind: u.kind,
+                    location: u.location,
+                    health: "needs_reauth".to_owned(),
+                    is_online: false,
+                    needs_reauth: true,
+                    total_bytes: None,
+                    used_bytes: None,
+                    available_bytes: None,
+                    is_shared: gd.is_some(),
+                    quota_status: if gd.is_some() {
+                        "Unavailable (OAuth sign-in required)".to_owned()
+                    } else {
+                        "Credentials missing".to_owned()
+                    },
+                    remote_email: gd
+                        .and_then(|g| g.remote_email.clone())
+                        .or_else(|| wd.map(|w| w.username.clone())),
+                    scope_label: gd.map(|g| g.scope.summary().to_owned()),
                 }
             }
-            Err(err) => offline.push(unavail_summary(
-                local.id.as_str(),
-                &local.name,
-                "local_fs",
-                &local.root_path.display().to_string(),
-                &err.to_string(),
-            )),
-        }
-    }
-
-    for gd in &cfg.gdrive_providers {
-        let loc = format!(
-            "gdrive://{} ({})",
-            gd.drive_id.as_deref().unwrap_or("My Drive"),
-            gd.scope.as_uri()
-        );
-        match tokens.load_client_config(&gd.oauth_client_ref) {
-            Ok(oauth_client) => {
-                let mut gcfg = GoogleDriveConfig::production(
-                    gd.id.clone(),
-                    gd.name.clone(),
-                    gd.credential_ref.clone(),
-                    oauth_client,
-                    gd.scope,
-                );
-                gcfg.drive_id.clone_from(&gd.drive_id);
-                let provider = GoogleDriveProvider::new(gcfg, http.clone(), tokens.clone());
-                if let Err(err) = registry.register(Arc::new(provider)) {
-                    offline.push(unavail_summary(
-                        gd.id.as_str(),
-                        &gd.name,
-                        "google_drive",
-                        &loc,
-                        &err.to_string(),
-                    ));
-                }
-            }
-            Err(_) => offline.push(ProviderSummary {
-                id: gd.id.to_string(),
-                name: gd.name.clone(),
-                kind: "google_drive".to_owned(),
-                location: loc,
-                health: "needs_reauth".to_owned(),
-                is_online: false,
-                needs_reauth: true,
-                total_bytes: None,
-                used_bytes: None,
-                available_bytes: None,
-                is_shared: true,
-                quota_status: "Unavailable (OAuth sign-in required)".to_owned(),
-                remote_email: gd.remote_email.clone(),
-                scope_label: Some(gd.scope.summary().to_owned()),
-            }),
-        }
-    }
-
-    for wd in &cfg.webdav_providers {
-        register_webdav_provider(wd, &store, &registry, &mut offline);
-    }
+            other => unavail_summary(
+                u.id.as_str(),
+                &u.display_name,
+                &u.kind,
+                &u.location,
+                &format!("{other:?}"),
+            ),
+        })
+        .collect();
 
     Ok((cfg, registry, offline))
-}
-
-fn register_webdav_provider(
-    wd: &WebdavAccountConfig,
-    store: &Arc<dyn CredentialStore>,
-    registry: &StorageRegistry,
-    offline: &mut Vec<ProviderSummary>,
-) {
-    let kind = if wd.is_alpha_cloud {
-        "alpha_cloud"
-    } else {
-        "webdav"
-    };
-    let Ok(password) = store.load(&wd.credential_ref) else {
-        offline.push(ProviderSummary {
-            id: wd.id.to_string(),
-            name: wd.name.clone(),
-            kind: kind.to_owned(),
-            location: wd.endpoint.clone(),
-            health: "needs_reauth".to_owned(),
-            is_online: false,
-            needs_reauth: true,
-            total_bytes: None,
-            used_bytes: None,
-            available_bytes: None,
-            is_shared: false,
-            quota_status: "Credentials missing".to_owned(),
-            remote_email: Some(wd.username.clone()),
-            scope_label: None,
-        });
-        return;
-    };
-    let wcfg = WebDavConfig {
-        id: wd.id.clone(),
-        display_name: wd.name.clone(),
-        endpoint: wd.endpoint.clone(),
-        root: wd.root.clone(),
-        username: wd.username.clone(),
-        password,
-        allow_insecure_http: wd.allow_insecure_http,
-        disable_depth_infinity: wd.disable_depth_infinity,
-        is_alpha_cloud: wd.is_alpha_cloud,
-        network: NetworkPolicy::default(),
-    };
-    match WebDavProvider::new(wcfg) {
-        Ok(p) => {
-            if let Err(err) = registry.register(Arc::new(p)) {
-                offline.push(unavail_summary(
-                    wd.id.as_str(),
-                    &wd.name,
-                    kind,
-                    &wd.endpoint,
-                    &err.to_string(),
-                ));
-            }
-        }
-        Err(err) => offline.push(unavail_summary(
-            wd.id.as_str(),
-            &wd.name,
-            kind,
-            &wd.endpoint,
-            &err.to_string(),
-        )),
-    }
 }
 
 fn unavail_summary(id: &str, name: &str, kind: &str, loc: &str, reason: &str) -> ProviderSummary {
@@ -976,6 +875,77 @@ fn build_root_listing(cfg: &DriveQuiltConfig) -> ExplorerListing {
             } else {
                 "webdav".to_owned()
             },
+            size_bytes: None,
+            modified_at: None,
+        });
+    }
+    for s in &cfg.s3_providers {
+        let kind_label = match s.flavor {
+            drivequilt_storage::S3CompatFlavor::S3 => "s3",
+            drivequilt_storage::S3CompatFlavor::CloudflareR2 => "cloudflare_r2",
+            drivequilt_storage::S3CompatFlavor::BackblazeB2 => "backblaze_b2",
+        };
+        entries.push(ExplorerEntry {
+            name: s.name.clone(),
+            virtual_path: format!("/{}", s.id),
+            provider_id: s.id.to_string(),
+            is_dir: true,
+            kind_label: kind_label.to_owned(),
+            size_bytes: None,
+            modified_at: None,
+        });
+    }
+    for o in &cfg.onedrive_providers {
+        entries.push(ExplorerEntry {
+            name: o.name.clone(),
+            virtual_path: format!("/{}", o.id),
+            provider_id: o.id.to_string(),
+            is_dir: true,
+            kind_label: "onedrive".to_owned(),
+            size_bytes: None,
+            modified_at: None,
+        });
+    }
+    for d in &cfg.dropbox_providers {
+        entries.push(ExplorerEntry {
+            name: d.name.clone(),
+            virtual_path: format!("/{}", d.id),
+            provider_id: d.id.to_string(),
+            is_dir: true,
+            kind_label: "dropbox".to_owned(),
+            size_bytes: None,
+            modified_at: None,
+        });
+    }
+    for sf in &cfg.sftp_providers {
+        entries.push(ExplorerEntry {
+            name: sf.name.clone(),
+            virtual_path: format!("/{}", sf.id),
+            provider_id: sf.id.to_string(),
+            is_dir: true,
+            kind_label: "sftp".to_owned(),
+            size_bytes: None,
+            modified_at: None,
+        });
+    }
+    for h in &cfg.http_providers {
+        entries.push(ExplorerEntry {
+            name: h.name.clone(),
+            virtual_path: format!("/{}", h.id),
+            provider_id: h.id.to_string(),
+            is_dir: true,
+            kind_label: "http".to_owned(),
+            size_bytes: None,
+            modified_at: None,
+        });
+    }
+    for f in &cfg.ftp_providers {
+        entries.push(ExplorerEntry {
+            name: f.name.clone(),
+            virtual_path: format!("/{}", f.id),
+            provider_id: f.id.to_string(),
+            is_dir: true,
+            kind_label: "ftp".to_owned(),
             size_bytes: None,
             modified_at: None,
         });
@@ -1820,6 +1790,38 @@ pub(crate) async fn stop_media_stream(stream: ActiveStream) -> Result<String, St
         handle.shutdown().await.map_err(|e| e.to_string())?;
     }
     Ok(format!("Stopped streaming '{}'.", stream.virtual_path))
+}
+
+/// Renames a file or directory within the same provider without overwriting existing targets.
+pub(crate) async fn rename_virtual_entry(
+    src_virtual_path: String,
+    new_name: String,
+) -> Result<String, String> {
+    let trimmed = new_name.trim();
+    if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains('\\') {
+        return Err("Enter a valid filename without path separators.".to_owned());
+    }
+    let src_vp = VirtualPath::parse(&src_virtual_path).map_err(|e| e.to_string())?;
+    let (pid, src_rel) = src_vp
+        .resolve()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Cannot rename namespace root.".to_owned())?;
+    let dst_rel = match src_rel.parent() {
+        Some(parent) if !parent.as_str().is_empty() => {
+            parent.join(trimmed).map_err(|e| e.to_string())?
+        }
+        _ => ProviderPath::parse(trimmed).map_err(|e| e.to_string())?,
+    };
+    let (_cfg, registry, _) = load_runtime()?;
+    let provider = registry.get(&pid).map_err(|e| e.to_string())?;
+    provider
+        .rename(&src_rel, &dst_rel, OverwritePolicy::Fail)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(format!(
+        "Renamed '{src_virtual_path}' → '/{pid}/{}'.",
+        dst_rel.as_str()
+    ))
 }
 
 #[cfg(test)]
