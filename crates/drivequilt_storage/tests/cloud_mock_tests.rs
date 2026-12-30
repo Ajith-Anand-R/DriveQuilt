@@ -44,6 +44,13 @@ struct MockFile {
 }
 
 #[derive(Clone)]
+struct ResumableSession {
+    name: String,
+    parent: String,
+    data: Vec<u8>,
+}
+
+#[derive(Clone)]
 struct MockDriveState {
     valid_token: Arc<Mutex<String>>,
     email: String,
@@ -51,10 +58,14 @@ struct MockDriveState {
     quota_limit: Option<u64>,
     quota_used: u64,
     files: Arc<Mutex<HashMap<String, MockFile>>>,
+    sessions: Arc<Mutex<HashMap<String, ResumableSession>>>,
+    base_url: Arc<Mutex<String>>,
     next_id: Arc<AtomicUsize>,
     refresh_hits: Arc<AtomicUsize>,
     rate_limit_once: Arc<AtomicUsize>,
     revoke_refresh: Arc<std::sync::atomic::AtomicBool>,
+    resumable_chunks_seen: Arc<AtomicUsize>,
+    aborted_sessions: Arc<AtomicUsize>,
 }
 
 impl MockDriveState {
@@ -66,10 +77,14 @@ impl MockDriveState {
             quota_limit: limit,
             quota_used: used,
             files: Arc::new(Mutex::new(HashMap::new())),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            base_url: Arc::new(Mutex::new(String::new())),
             next_id: Arc::new(AtomicUsize::new(1)),
             refresh_hits: Arc::new(AtomicUsize::new(0)),
             rate_limit_once: Arc::new(AtomicUsize::new(0)),
             revoke_refresh: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            resumable_chunks_seen: Arc::new(AtomicUsize::new(0)),
+            aborted_sessions: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -345,10 +360,38 @@ fn parse_multipart_payload(body: &[u8]) -> (String, String, Vec<u8>) {
 async fn drive_upload_new(
     State(st): State<MockDriveState>,
     headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Response {
     if let Err(r) = check_bearer(&st, &headers).await {
         return r;
+    }
+    if q.get("uploadType").map(String::as_str) == Some("resumable") {
+        let val: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+        let name = val
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("uploaded.bin")
+            .to_owned();
+        let parent = val
+            .get("parents")
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.first())
+            .and_then(|v| v.as_str())
+            .unwrap_or("root")
+            .to_owned();
+        let sid = format!("sess_{}", st.next_id.fetch_add(1, Ordering::SeqCst));
+        st.sessions.lock().await.insert(
+            sid.clone(),
+            ResumableSession {
+                name,
+                parent,
+                data: Vec::new(),
+            },
+        );
+        let base = st.base_url.lock().await.clone();
+        let location = format!("{base}/upload/resumable/{sid}");
+        return (StatusCode::OK, [(header::LOCATION, location)], "").into_response();
     }
     let (name, parent, data) = parse_multipart_payload(&body);
     let len = data.len();
@@ -362,6 +405,96 @@ async fn drive_upload_new(
         "size": len.to_string()
     }))
     .into_response()
+}
+
+fn parse_content_range(hdr: &str) -> (Option<usize>, Option<usize>, Option<usize>) {
+    // Supports "bytes 0-99/*", "bytes 0-99/100", "bytes */0"
+    let Some(spec) = hdr.strip_prefix("bytes ") else {
+        return (None, None, None);
+    };
+    let Some((range_part, total_part)) = spec.split_once('/') else {
+        return (None, None, None);
+    };
+    let total = if total_part == "*" {
+        None
+    } else {
+        total_part.parse::<usize>().ok()
+    };
+    if range_part == "*" {
+        return (None, None, total);
+    }
+    let Some((s, e)) = range_part.split_once('-') else {
+        return (None, None, total);
+    };
+    (s.parse().ok(), e.parse().ok(), total)
+}
+
+async fn drive_resumable_session_op(
+    State(st): State<MockDriveState>,
+    method: Method,
+    headers: HeaderMap,
+    AxPath(sid): AxPath<String>,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = check_bearer(&st, &headers).await {
+        return r;
+    }
+    if method == Method::DELETE {
+        if st.sessions.lock().await.remove(&sid).is_some() {
+            st.aborted_sessions.fetch_add(1, Ordering::SeqCst);
+        }
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    let range_hdr = headers
+        .get(header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let (start_opt, _end_opt, total_opt) = parse_content_range(range_hdr);
+
+    st.resumable_chunks_seen.fetch_add(1, Ordering::SeqCst);
+    let mut sessions = st.sessions.lock().await;
+    let Some(sess) = sessions.get_mut(&sid) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if let Some(start) = start_opt {
+        if start != sess.data.len() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "offset_mismatch", "expected": sess.data.len(), "got": start })),
+            )
+                .into_response();
+        }
+        sess.data.extend_from_slice(&body);
+    }
+    if let Some(total) = total_opt
+        && sess.data.len() == total
+    {
+        let finished = sessions.remove(&sid).expect("session");
+        drop(sessions);
+        let len = finished.data.len();
+        let id = st
+            .insert(
+                &finished.name,
+                "application/octet-stream",
+                &finished.parent,
+                finished.data,
+            )
+            .await;
+        return Json(json!({
+            "id": id,
+            "name": finished.name,
+            "mimeType": "application/octet-stream",
+            "size": len.to_string()
+        }))
+        .into_response();
+    }
+    let last_byte = sess.data.len().saturating_sub(1);
+    (
+        StatusCode::PERMANENT_REDIRECT,
+        [(header::RANGE, format!("bytes=0-{last_byte}"))],
+        "",
+    )
+        .into_response()
 }
 
 async fn drive_upload_patch(
@@ -413,6 +546,7 @@ async fn oauth_token_endpoint(
 }
 
 async fn spawn_mock_drive(state: MockDriveState) -> String {
+    let base_holder = Arc::clone(&state.base_url);
     let app = Router::new()
         .route("/drive/v3/about", get(drive_about))
         .route(
@@ -428,17 +562,24 @@ async fn spawn_mock_drive(state: MockDriveState) -> String {
         .route("/drive/v3/files/{id}/copy", post(drive_file_copy))
         .route("/upload/drive/v3/files", post(drive_upload_new))
         .route("/upload/drive/v3/files/{id}", patch(drive_upload_patch))
+        .route(
+            "/upload/resumable/{sid}",
+            axum::routing::put(drive_resumable_session_op).delete(drive_resumable_session_op),
+        )
         .route("/oauth/token", post(oauth_token_endpoint))
+        .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .expect("bind mock drive");
     let addr = listener.local_addr().expect("addr");
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    *base_holder.lock().await = base.clone();
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    format!("http://127.0.0.1:{}", addr.port())
+    base
 }
 
 fn make_drive_provider(
@@ -1060,4 +1201,102 @@ fn config_v1_backward_compat_and_zero_secrets_in_toml() {
     assert!(!raw.contains("refresh_token"));
     assert!(!raw.contains("client_secret"));
     assert!(!raw.contains("password"));
+}
+
+#[tokio::test]
+async fn gdrive_resumable_upload_handles_zero_exact_multichunk_and_abort() {
+    let st = MockDriveState::new("tok-r", "res@example.com", "perm-r", Some(100_000_000), 0);
+    let base = spawn_mock_drive(st.clone()).await;
+    let store = Arc::new(InMemoryCredentialStore::new());
+    let (drive, _, _) = make_drive_provider(
+        "resumable",
+        &base,
+        store,
+        "tok-r",
+        3600,
+        GoogleDriveScope::DriveFile,
+    );
+    assert!(drive.capabilities().resumable_upload);
+    assert!(!drive.capabilities().multipart_upload);
+
+    // 1. Zero-byte file.
+    let zero_path = ProviderPath::parse("empty.bin").expect("zero");
+    let w0 = drive
+        .open_writer(&zero_path, OverwritePolicy::Fail)
+        .await
+        .expect("open zero");
+    let meta0 = w0.finish().await.expect("finish zero");
+    assert_eq!(meta0.size_bytes, Some(0));
+
+    // 2. Exact 4 MiB multiple (1 chunk sent on finish with /total).
+    let exact_len: usize = 4 * 1024 * 1024;
+    let exact_payload: Vec<u8> = (0..exact_len)
+        .map(|i| u8::try_from(i % 251).expect("u8"))
+        .collect();
+    let exact_path = ProviderPath::parse("exact4m.bin").expect("exact");
+    let mut w_exact = drive
+        .open_writer(&exact_path, OverwritePolicy::Fail)
+        .await
+        .expect("open exact");
+    w_exact
+        .write_chunk(Bytes::copy_from_slice(&exact_payload))
+        .await
+        .expect("write exact");
+    let meta_exact = w_exact.finish().await.expect("finish exact");
+    assert_eq!(meta_exact.size_bytes, Some(exact_len as u64));
+    assert_eq!(
+        read_all_bytes(drive.as_ref(), &exact_path)
+            .await
+            .expect("read exact"),
+        exact_payload
+    );
+
+    // 3. Multi-chunk 9.5 MiB upload via upload_local_file with progress + BLAKE3 verify.
+    let tmp = temp_workspace().expect("tmp");
+    let big_file = tmp.path().join("multi.bin");
+    let big_len: usize = 9 * 1024 * 1024 + 512 * 1024;
+    let big_payload: Vec<u8> = (0..big_len)
+        .map(|i| u8::try_from((i * 7 + 13) % 256).expect("u8"))
+        .collect();
+    std::fs::write(&big_file, &big_payload).expect("write big");
+    let before_chunks = st.resumable_chunks_seen.load(Ordering::SeqCst);
+    let progress_calls = Arc::new(AtomicUsize::new(0));
+    let pc = Arc::clone(&progress_calls);
+    let cb: drivequilt_storage::ProgressCallback = Arc::new(move |_p| {
+        pc.fetch_add(1, Ordering::SeqCst);
+    });
+    let big_path = ProviderPath::parse("multi.bin").expect("multi");
+    let big_vp = VirtualPath::from_parts(&drive.descriptor().id, &big_path);
+    let summary = upload_local_file(
+        &big_file,
+        TransferEndpoint {
+            provider: drive.as_ref(),
+            path: &big_path,
+            label: &big_vp,
+        },
+        &TransferOptions::default(),
+        &CancellationToken::new(),
+        Some(&cb),
+    )
+    .await
+    .expect("upload multi");
+    assert_eq!(summary.bytes_transferred, big_len as u64);
+    assert!(summary.checksum.is_some());
+    assert!(progress_calls.load(Ordering::SeqCst) >= 3);
+    assert!(st.resumable_chunks_seen.load(Ordering::SeqCst) - before_chunks >= 3);
+
+    // 4. Aborted multi-chunk upload cleans up remote resumable session and never commits file.
+    let cancel_path = ProviderPath::parse("aborted.bin").expect("aborted");
+    let mut w_abort = drive
+        .open_writer(&cancel_path, OverwritePolicy::Fail)
+        .await
+        .expect("open abort");
+    w_abort
+        .write_chunk(Bytes::from(vec![0xABu8; 5 * 1024 * 1024]))
+        .await
+        .expect("write abort chunk");
+    w_abort.abort().await.expect("abort");
+    assert_eq!(st.aborted_sessions.load(Ordering::SeqCst), 1);
+    assert!(st.sessions.lock().await.is_empty());
+    assert!(!drive.exists(&cancel_path).await.expect("exists"));
 }

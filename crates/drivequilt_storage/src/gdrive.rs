@@ -37,6 +37,12 @@ pub const GOOGLE_DRIVE_UPLOAD_BASE: &str = "https://www.googleapis.com/upload/dr
 const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 const GOOGLE_APPS_PREFIX: &str = "application/vnd.google-apps.";
 const DEFAULT_PAGE_SIZE: usize = 100;
+/// Google Drive resumable upload chunks (except the final chunk) must be multiples of `256 KiB`.
+const RESUMABLE_GRANULARITY: usize = 256 * 1024;
+/// Bounded in-memory buffer size for Google Drive resumable uploads (`4 MiB` = 16 × `256 KiB`).
+pub const GOOGLE_DRIVE_UPLOAD_CHUNK_SIZE: usize = 16 * RESUMABLE_GRANULARITY;
+/// Official Google Drive per-file upload limit (`5 TiB`).
+pub const GOOGLE_DRIVE_MAX_UPLOAD_BYTES: u64 = 5 * 1024 * 1024 * 1024 * 1024;
 
 /// Configuration for creating a [`GoogleDriveProvider`] instance.
 #[derive(Debug, Clone)]
@@ -126,8 +132,8 @@ impl GoogleDriveProvider {
             copy: true,
             rename: true,
             range_read: true,
-            resumable_upload: false,
-            multipart_upload: true,
+            resumable_upload: true,
+            multipart_upload: false,
             server_side_copy: true,
             file_versioning: false,
             trash_recovery: cfg.trash_on_delete,
@@ -414,99 +420,342 @@ impl GoogleDriveProvider {
         })
     }
 
-    async fn upload_multipart(
+    /// Initiates a Google Drive v3 resumable upload session and returns the session URI.
+    async fn start_resumable_upload(
         &self,
         parent_id: &str,
         name: &str,
-        existing_id: Option<&str>,
-        data: Bytes,
-        path: &ProviderPath,
-    ) -> DriveQuiltResult<EntryMetadata> {
-        let (method_patch, url) = match existing_id {
-            Some(id) => (
-                true,
-                format!(
-                    "{}/files/{id}?uploadType=multipart&supportsAllDrives=true&fields=id,name,mimeType,size,modifiedTime,md5Checksum",
-                    self.cfg.upload_base_url.trim_end_matches('/')
-                ),
-            ),
-            None => (
-                false,
-                format!(
-                    "{}/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,mimeType,size,modifiedTime,md5Checksum",
-                    self.cfg.upload_base_url.trim_end_matches('/')
-                ),
-            ),
-        };
-        let meta_json = if method_patch {
-            serde_json::json!({ "name": name })
-        } else {
-            serde_json::json!({ "name": name, "parents": [parent_id] })
-        };
-        let meta_bytes = meta_json.to_string();
+    ) -> DriveQuiltResult<String> {
+        let url = format!(
+            "{}/files?uploadType=resumable&supportsAllDrives=true&fields=id,name,mimeType,size,modifiedTime,md5Checksum",
+            self.cfg.upload_base_url.trim_end_matches('/')
+        );
+        let meta_json = serde_json::json!({ "name": name, "parents": [parent_id] });
 
         let resp = self
-            .authed_request(method_patch, |tok| {
-                let form = reqwest::multipart::Form::new()
-                    .part(
-                        "metadata",
-                        reqwest::multipart::Part::text(meta_bytes.clone())
-                            .mime_str("application/json")
-                            .unwrap_or_else(|_| reqwest::multipart::Part::text(meta_bytes.clone())),
+            .authed_request(false, |tok| {
+                self.http
+                    .post(&url)
+                    .bearer_auth(tok)
+                    .header(
+                        reqwest::header::CONTENT_TYPE,
+                        "application/json; charset=UTF-8",
                     )
-                    .part(
-                        "file",
-                        reqwest::multipart::Part::bytes(data.to_vec())
-                            .mime_str("application/octet-stream")
-                            .unwrap_or_else(|_| reqwest::multipart::Part::bytes(data.to_vec())),
-                    );
-                let builder = if method_patch {
-                    self.http.patch(&url)
-                } else {
-                    self.http.post(&url)
-                };
-                builder.bearer_auth(tok).multipart(form)
+                    .header("X-Upload-Content-Type", "application/octet-stream")
+                    .json(&meta_json)
             })
             .await?;
 
-        let raw: RawDriveFile = resp.json().await.map_err(|e| DriveQuiltError::Io {
-            context: format!("{}:upload", self.cfg.id),
-            message: format!("invalid upload response JSON: {e}"),
-        })?;
-        Ok(raw_to_metadata(path, &raw))
+        let location = resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DriveQuiltError::Io {
+                context: format!("{}:resumable_init", self.cfg.id),
+                message: "Google Drive resumable upload response missing Location header"
+                    .to_owned(),
+            })?;
+        Ok(location.to_owned())
+    }
+
+    /// Uploads a single bounded chunk to an active resumable upload session.
+    ///
+    /// When `final_total` is `None`, the server is expected to respond with
+    /// `308 Resume Incomplete` (and optionally a `Range: bytes=0-<last>` header).
+    /// When `final_total` is `Some(total)`, the server must commit the file and
+    /// respond with `200`/`201` containing the created file metadata JSON.
+    async fn upload_resumable_chunk(
+        &self,
+        session_url: &str,
+        start: u64,
+        data: Bytes,
+        final_total: Option<u64>,
+        path: &ProviderPath,
+    ) -> DriveQuiltResult<ResumableChunkOutcome> {
+        let len = data.len() as u64;
+        let content_range = match final_total {
+            Some(total) if len == 0 => format!("bytes */{total}"),
+            Some(total) => format!("bytes {start}-{}/{total}", start + len - 1),
+            None => format!("bytes {start}-{}/*", start + len - 1),
+        };
+        let cancel = CancellationToken::new();
+        let mut refreshed_once = false;
+        let mut offset_in_chunk: u64 = 0;
+
+        loop {
+            let access = self
+                .tokens
+                .get_valid_access_token(&self.cfg.credential_id, &self.cfg.oauth_client)
+                .await
+                .map_err(|e| map_auth_error(self.cfg.id.as_str(), &e))?;
+
+            let slice_start = usize::try_from(offset_in_chunk).unwrap_or(data.len());
+            let chunk_slice = data.slice(slice_start..);
+            let slice_start_byte = start.saturating_add(offset_in_chunk);
+            let slice_len = chunk_slice.len() as u64;
+            let range_hdr = if offset_in_chunk == 0 {
+                content_range.clone()
+            } else {
+                match final_total {
+                    Some(total) if slice_len == 0 => format!("bytes */{total}"),
+                    Some(total) => {
+                        format!(
+                            "bytes {slice_start_byte}-{}/{total}",
+                            slice_start_byte + slice_len - 1
+                        )
+                    }
+                    None => format!(
+                        "bytes {slice_start_byte}-{}/*",
+                        slice_start_byte + slice_len - 1
+                    ),
+                }
+            };
+
+            let res = execute_with_retry(&self.cfg.network, &self.limiter, &cancel, true, || {
+                let body = chunk_slice.clone();
+                let req = self
+                    .http
+                    .put(session_url)
+                    .bearer_auth(access.expose_secret())
+                    .header(reqwest::header::CONTENT_LENGTH, slice_len)
+                    .header(reqwest::header::CONTENT_RANGE, range_hdr.clone())
+                    .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+                    .body(body)
+                    .timeout(self.cfg.network.request_timeout);
+                let pid = self.cfg.id.clone();
+                async move {
+                    let resp = req.send().await.map_err(|e| {
+                        (
+                            FailureClass::Transient,
+                            DriveQuiltError::ProviderUnavailable {
+                                provider: pid.to_string(),
+                                reason: e.to_string(),
+                            },
+                        )
+                    })?;
+                    let status = resp.status();
+                    if status == reqwest::StatusCode::PERMANENT_REDIRECT || status.as_u16() == 308 {
+                        let acked = parse_range_header_end(resp.headers());
+                        return Ok(RawChunkReply::Incomplete { acked_end: acked });
+                    }
+                    if status.is_success() {
+                        let raw: RawDriveFile = resp.json().await.map_err(|e| {
+                            (
+                                FailureClass::Permanent,
+                                DriveQuiltError::Io {
+                                    context: format!("{pid}:resumable_finish"),
+                                    message: format!("invalid upload response JSON: {e}"),
+                                },
+                            )
+                        })?;
+                        return Ok(RawChunkReply::Complete(Box::new(raw)));
+                    }
+                    let class = classify_http_status(status, resp.headers());
+                    let body = resp.text().await.unwrap_or_default();
+                    let err = if status == reqwest::StatusCode::GONE {
+                        DriveQuiltError::TransferInterrupted {
+                            bytes_transferred: slice_start_byte,
+                            reason: "Google Drive resumable upload session expired (HTTP 410)"
+                                .to_owned(),
+                        }
+                    } else {
+                        map_drive_http_error(pid.as_str(), status, &body)
+                    };
+                    Err((class, err))
+                }
+            })
+            .await;
+
+            match res {
+                Ok(RawChunkReply::Incomplete { acked_end }) => {
+                    if let Some(end_byte) = acked_end {
+                        let next_byte = end_byte.saturating_add(1);
+                        let target_end = start.saturating_add(len);
+                        if final_total.is_none() && next_byte < target_end && next_byte >= start {
+                            offset_in_chunk = next_byte - start;
+                            continue;
+                        }
+                        return Ok(ResumableChunkOutcome::Incomplete(next_byte));
+                    }
+                    return Ok(ResumableChunkOutcome::Incomplete(start.saturating_add(len)));
+                }
+                Ok(RawChunkReply::Complete(raw)) => {
+                    return Ok(ResumableChunkOutcome::Complete(Box::new(raw_to_metadata(
+                        path, &raw,
+                    ))));
+                }
+                Err((FailureClass::AuthExpired, _)) if !refreshed_once => {
+                    refreshed_once = true;
+                    self.tokens
+                        .force_refresh(&self.cfg.credential_id, &self.cfg.oauth_client)
+                        .await
+                        .map_err(|e| map_auth_error(self.cfg.id.as_str(), &e))?;
+                }
+                Err((_, err)) => return Err(err),
+            }
+        }
+    }
+
+    async fn abort_resumable_upload(&self, session_url: &str) {
+        let mut req = self.http.delete(session_url);
+        if let Ok(tok) = self
+            .tokens
+            .get_valid_access_token(&self.cfg.credential_id, &self.cfg.oauth_client)
+            .await
+        {
+            req = req.bearer_auth(tok.expose_secret());
+        }
+        if let Err(err) = req.timeout(self.cfg.network.request_timeout).send().await {
+            tracing::warn!(
+                provider = %self.cfg.id,
+                error = %err,
+                "failed to cancel Google Drive resumable upload session"
+            );
+        }
     }
 }
 
-struct DriveBufferWriter {
+enum RawChunkReply {
+    Incomplete { acked_end: Option<u64> },
+    Complete(Box<RawDriveFile>),
+}
+
+enum ResumableChunkOutcome {
+    Incomplete(u64),
+    Complete(Box<EntryMetadata>),
+}
+
+/// Parses `Range: bytes=0-<end>` from a `308 Resume Incomplete` response.
+fn parse_range_header_end(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    let val = headers.get(reqwest::header::RANGE)?.to_str().ok()?;
+    let spec = val.strip_prefix("bytes=")?;
+    let (_, end) = spec.split_once('-')?;
+    end.trim().parse::<u64>().ok()
+}
+
+/// Bounded-memory streaming writer backed by Google Drive REST API v3 resumable uploads.
+///
+/// Buffers at most `GOOGLE_DRIVE_UPLOAD_CHUNK_SIZE` (4 MiB) plus the currently arriving
+/// chunk before flushing aligned `256 KiB`-multiple slices via `PUT Content-Range`.
+/// Holds back the trailing slice until `finish()` so the final request carries the
+/// exact total length.
+struct DriveResumableWriter {
     provider: Arc<GoogleDriveProvider>,
     parent_id: String,
     name: String,
-    existing_id: Option<String>,
     path: ProviderPath,
-    buf: Vec<u8>,
+    session_url: Option<String>,
+    buf: bytes::BytesMut,
+    uploaded_bytes: u64,
+    chunk_size: usize,
+}
+
+impl DriveResumableWriter {
+    async fn ensure_session(&mut self) -> DriveQuiltResult<String> {
+        if let Some(url) = &self.session_url {
+            return Ok(url.clone());
+        }
+        let url = self
+            .provider
+            .start_resumable_upload(&self.parent_id, &self.name)
+            .await?;
+        self.session_url = Some(url.clone());
+        Ok(url)
+    }
+
+    async fn flush_full_chunks(&mut self) -> DriveQuiltResult<()> {
+        // Strictly `>` so at least 1 byte remains in `buf` for the final PUT carrying `/total`.
+        while self.buf.len() > self.chunk_size {
+            let session_url = self.ensure_session().await?;
+            let chunk = self.buf.split_to(self.chunk_size).freeze();
+            let start = self.uploaded_bytes;
+            let expected_end = start.saturating_add(chunk.len() as u64);
+            if expected_end > GOOGLE_DRIVE_MAX_UPLOAD_BYTES {
+                return Err(DriveQuiltError::StorageExhausted {
+                    provider: self.provider.cfg.id.to_string(),
+                    reason: "file exceeds Google Drive 5 TiB per-file upload limit".to_owned(),
+                });
+            }
+            match self
+                .provider
+                .upload_resumable_chunk(&session_url, start, chunk, None, &self.path)
+                .await?
+            {
+                ResumableChunkOutcome::Incomplete(next_byte) => {
+                    if next_byte != expected_end {
+                        return Err(DriveQuiltError::TransferInterrupted {
+                            bytes_transferred: next_byte,
+                            reason: format!(
+                                "resumable upload offset mismatch: expected {expected_end}, server acknowledged {next_byte}"
+                            ),
+                        });
+                    }
+                    self.uploaded_bytes = expected_end;
+                }
+                ResumableChunkOutcome::Complete(_) => {
+                    return Err(DriveQuiltError::TransferInterrupted {
+                        bytes_transferred: expected_end,
+                        reason: "server finalized resumable upload unexpectedly before final chunk"
+                            .to_owned(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
-impl StorageWriter for DriveBufferWriter {
+impl StorageWriter for DriveResumableWriter {
     async fn write_chunk(&mut self, chunk: Bytes) -> DriveQuiltResult<()> {
+        if chunk.is_empty() {
+            return Ok(());
+        }
+        let projected = self
+            .uploaded_bytes
+            .saturating_add(self.buf.len() as u64)
+            .saturating_add(chunk.len() as u64);
+        if projected > GOOGLE_DRIVE_MAX_UPLOAD_BYTES {
+            return Err(DriveQuiltError::StorageExhausted {
+                provider: self.provider.cfg.id.to_string(),
+                reason: "file exceeds Google Drive 5 TiB per-file upload limit".to_owned(),
+            });
+        }
         self.buf.extend_from_slice(&chunk);
-        Ok(())
+        self.flush_full_chunks().await
     }
 
-    async fn finish(self: Box<Self>) -> DriveQuiltResult<EntryMetadata> {
-        self.provider
-            .upload_multipart(
-                &self.parent_id,
-                &self.name,
-                self.existing_id.as_deref(),
-                Bytes::from(self.buf),
-                &self.path,
-            )
+    async fn finish(mut self: Box<Self>) -> DriveQuiltResult<EntryMetadata> {
+        self.flush_full_chunks().await?;
+        let session_url = self.ensure_session().await?;
+        let start = self.uploaded_bytes;
+        let final_chunk = self.buf.freeze();
+        let total = start.saturating_add(final_chunk.len() as u64);
+        match self
+            .provider
+            .upload_resumable_chunk(&session_url, start, final_chunk, Some(total), &self.path)
             .await
+        {
+            Ok(ResumableChunkOutcome::Complete(meta)) => Ok(*meta),
+            Ok(ResumableChunkOutcome::Incomplete(acked)) => {
+                self.provider.abort_resumable_upload(&session_url).await;
+                Err(DriveQuiltError::TransferInterrupted {
+                    bytes_transferred: acked,
+                    reason: "Google Drive did not finalize upload after final chunk".to_owned(),
+                })
+            }
+            Err(err) => {
+                self.provider.abort_resumable_upload(&session_url).await;
+                Err(err)
+            }
+        }
     }
 
     async fn abort(self: Box<Self>) -> DriveQuiltResult<()> {
-        // Nothing was sent until multipart finish().
+        if let Some(session_url) = self.session_url {
+            self.provider.abort_resumable_upload(&session_url).await;
+        }
         Ok(())
     }
 }
@@ -719,7 +968,7 @@ impl StorageProvider for GoogleDriveProvider {
             });
         }
         let (parent_id, name) = self.resolve_parent_and_name(path).await?;
-        let existing_id = match self.resolve_unique(path).await {
+        match self.resolve_unique(path).await {
             Ok(ResolvedDriveEntry::File(f)) => {
                 if f.mime_type == FOLDER_MIME {
                     return Err(DriveQuiltError::IsADirectory {
@@ -743,11 +992,11 @@ impl StorageProvider for GoogleDriveProvider {
                     path: path.to_string(),
                 });
             }
-            Err(DriveQuiltError::NotFound { .. }) => None,
+            Err(DriveQuiltError::NotFound { .. }) => {}
             Err(err) => return Err(err),
-        };
+        }
 
-        Ok(Box::new(DriveBufferWriter {
+        Ok(Box::new(DriveResumableWriter {
             provider: Arc::new(Self::new(
                 self.cfg.clone(),
                 self.http.clone(),
@@ -755,9 +1004,11 @@ impl StorageProvider for GoogleDriveProvider {
             )),
             parent_id,
             name,
-            existing_id,
             path: path.clone(),
-            buf: Vec::new(),
+            session_url: None,
+            buf: bytes::BytesMut::with_capacity(GOOGLE_DRIVE_UPLOAD_CHUNK_SIZE),
+            uploaded_bytes: 0,
+            chunk_size: GOOGLE_DRIVE_UPLOAD_CHUNK_SIZE,
         }))
     }
 
