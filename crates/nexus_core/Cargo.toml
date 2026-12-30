@@ -7,7 +7,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "Core domain types, capability definitions, error taxonomy, and invariants for Alpha Nexus."
+description = "Core domain types, virtual paths, capability definitions, and error taxonomy for Alpha Nexus."
 
 [lints]
 workspace = true
@@ -15,3 +15,9 @@ workspace = true
 [dependencies]
 serde.workspace = true
 thiserror.workspace = true
+time.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+serde_json.workspace = true

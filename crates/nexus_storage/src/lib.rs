@@ -1,23 +1,20 @@
-//! Storage abstraction boundary for Alpha Nexus.
-//!
-//! Phase 0 scaffolding only. Concrete provider adapters, capability probing,
-//! and contract-tested `OpenDAL` wrappers will be implemented in Phase 1.
+//! Storage abstraction, Apache `OpenDAL` adapters, provider registry,
+//! streaming transfer foundation, and TOML configuration for Alpha Nexus.
 
-/// Returns the crate integration marker used during Phase 0 workspace verification.
-#[must_use]
-pub const fn phase_status() -> &'static str {
-    "phase0-scaffold"
-}
+pub mod config;
+pub mod local;
+pub mod memory;
+pub mod opendal_adapter;
+pub mod provider;
+pub mod registry;
+pub mod transfer;
 
-#[cfg(test)]
-mod tests {
-    use super::phase_status;
-
-    #[test]
-    fn opendal_memory_builder_links() {
-        let builder = opendal::services::Memory::default();
-        let op = opendal::Operator::new(builder);
-        assert!(op.is_ok());
-        assert_eq!(phase_status(), "phase0-scaffold");
-    }
-}
+pub use config::{CONFIG_SCHEMA_VERSION, LocalProviderConfig, NexusConfig, default_config_path};
+pub use local::LocalFsProvider;
+pub use memory::MemoryProvider;
+pub use provider::{BoxByteStream, StorageProvider, StorageWriter};
+pub use registry::StorageRegistry;
+pub use transfer::{
+    ProgressCallback, copy_between_providers, download_to_local_file, hash_local_file,
+    hash_provider_file, upload_local_file,
+};

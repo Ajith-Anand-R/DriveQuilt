@@ -11,7 +11,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.0.0-phase0"
+version = "0.1.0-alpha.1"
 edition = "2024"
 rust-version = "1.95"
 authors = ["Alpha Innovations"]
@@ -23,23 +23,34 @@ publish = false
 
 [workspace.dependencies]
 # Internal workspace crates
+nexus_core = { path = "crates/nexus_core" }
 nexus_storage = { path = "crates/nexus_storage" }
 
 # Core runtime, errors, serialization, observability (verified 2026-12-30 on crates.io)
-# Note: Only crates actively consumed by Phase 0 scaffold members are listed here
-# to satisfy Rust 1.100's `cargo::unused_workspace_dependencies` lint.
-# Full planned dependency matrix: docs/engineering/DEPENDENCY_MATRIX.md
+async-trait = "0.1.95"
+blake3 = "1.8.9"
+bytes = "1.12.2"
 clap = { version = "4.6.10", features = ["derive"] }
+futures = "0.3.34"
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 thiserror = "2.0.27"
-tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time", "signal"] }
+time = { version = "0.3.55", features = ["serde", "formatting", "parsing"] }
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time", "signal", "process"] }
+tokio-util = { version = "0.7.20", features = ["io"] }
+toml = "1.2.3"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt"] }
+uuid = { version = "1.30.0", features = ["v4", "v7", "serde"] }
 
 # Storage abstraction (verified 2026-12-30; MSRV 1.95)
 opendal = { version = "0.60.0", default-features = false, features = ["services-memory", "services-fs", "executors-tokio"] }
 
-# Testing (dev-dependencies)
+# Testing & benchmarking (dev-dependencies)
+assert_cmd = "2.2.2"
+criterion = "0.8.2"
+predicates = "3.1.4"
+proptest = "1.12.0"
 tempfile = "3.27.0"
 
 [workspace.lints.rust]
