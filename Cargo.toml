@@ -38,10 +38,6 @@ drivequilt_storage = { path = "crates/drivequilt_storage" }
 drivequilt_metadata = { path = "crates/drivequilt_metadata" }
 drivequilt_search = { path = "crates/drivequilt_search" }
 drivequilt_transfer = { path = "crates/drivequilt_transfer" }
-drivequilt_pool = { path = "crates/drivequilt_pool" }
-drivequilt_sync = { path = "crates/drivequilt_sync" }
-drivequilt_stream = { path = "crates/drivequilt_stream" }
-drivequilt_crypto = { path = "crates/drivequilt_crypto" }
 drivequilt_testkit = { path = "crates/drivequilt_testkit" }
 
 # Core runtime, errors, serialization, observability (verified 2026-12-30 on crates.io)

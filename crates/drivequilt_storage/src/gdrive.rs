@@ -726,12 +726,17 @@ impl StorageProvider for GoogleDriveProvider {
                         path: path.to_string(),
                     });
                 }
-                if overwrite == OverwritePolicy::Fail {
-                    return Err(DriveQuiltError::AlreadyExists {
-                        path: path.to_string(),
+                if overwrite == OverwritePolicy::Overwrite {
+                    return Err(DriveQuiltError::UnsupportedOperation {
+                        provider: self.cfg.id.to_string(),
+                        operation:
+                            "Google Drive upload with overwrite; choose a different destination name"
+                                .to_owned(),
                     });
                 }
-                Some(f.id)
+                return Err(DriveQuiltError::AlreadyExists {
+                    path: path.to_string(),
+                });
             }
             Ok(ResolvedDriveEntry::Root(_)) => {
                 return Err(DriveQuiltError::IsADirectory {
@@ -858,7 +863,14 @@ impl StorageProvider for GoogleDriveProvider {
                     });
                 }
                 OverwritePolicy::Skip => return self.stat(to).await,
-                OverwritePolicy::Overwrite => self.delete_file(to).await?,
+                OverwritePolicy::Overwrite => {
+                    return Err(DriveQuiltError::UnsupportedOperation {
+                        provider: self.cfg.id.to_string(),
+                        operation:
+                            "Google Drive copy with overwrite; choose a different destination name"
+                                .to_owned(),
+                    });
+                }
             }
         }
         let (parent_id, name) = self.resolve_parent_and_name(to).await?;
@@ -897,6 +909,15 @@ impl StorageProvider for GoogleDriveProvider {
             }
             ResolvedDriveEntry::File(f) => f,
         };
+        if from == to {
+            return Ok(());
+        }
+        if from.parent() != to.parent() {
+            return Err(DriveQuiltError::UnsupportedOperation {
+                provider: self.cfg.id.to_string(),
+                operation: "Google Drive move between folders".to_owned(),
+            });
+        }
         if self.exists(to).await? {
             match overwrite {
                 OverwritePolicy::Fail => {
@@ -905,7 +926,14 @@ impl StorageProvider for GoogleDriveProvider {
                     });
                 }
                 OverwritePolicy::Skip => return Ok(()),
-                OverwritePolicy::Overwrite => self.delete_file(to).await?,
+                OverwritePolicy::Overwrite => {
+                    return Err(DriveQuiltError::UnsupportedOperation {
+                        provider: self.cfg.id.to_string(),
+                        operation:
+                            "Google Drive rename with overwrite; choose a different destination name"
+                                .to_owned(),
+                    });
+                }
             }
         }
         let (_, new_name) = self.resolve_parent_and_name(to).await?;

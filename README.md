@@ -2,36 +2,44 @@
 
 **One App. All Your Storage.**
 
-DriveQuilt is an open-source universal storage manager built in Rust by Alpha Innovations. It connects, organizes, searches, backs up, and transfers files across cloud storage accounts, personal servers (including Alpha Cloud), object storage, network protocols, and physical drives through a single native application.
+DriveQuilt is an alpha-stage storage manager built in Rust by Alpha Innovations. The CLI and native desktop app provide local storage management, indexed search, and queued transfers. Several additional engines exist as workspace crates but are not yet connected to the apps.
 
-> **Project Status: Phase 5 Complete (`0.1.0-alpha.5` — Native `Iced` Desktop UI; Awaiting Owner Approval for Phase 6)**
+> **Project status: `0.1.0-alpha.5`, under product audit.** See [production readiness](docs/audit/PRODUCTION_READINESS.md) for verified behavior and release blockers.
 >
-> DriveQuilt now ships both the **`drivequilt` CLI (`10.26 MiB`)** and the native GPU-accelerated **`drivequilt-desktop` GUI (`16.52 MiB`, `iced 0.14.0` + `rfd 0.18.0`, zero Electron/Node/WebView)** — complete with local, Google Drive v3 (BYO OAuth2 PKCE + OS keyring), WebDAV, and Alpha Cloud v7.0 (`/dav/`) storage, SQLite WAL + FTS5 search (**`10.7–23.1 ms` p95** broad / **`0.3 ms` p95** selective at **1,000,000 records**), and a persistent transfer manager with `backon` retries, crash recovery, and safe cross-provider `move`.
+> Local storage has automated coverage. Cloud adapters and account setup paths require live verification with controlled accounts before production claims. Pooling, sync, streaming, and encryption crates are present but are not wired into the CLI or desktop app. Historical performance figures in phase reports are not current release measurements.
 
 ## Core Principles
 
 - **Privacy First:** Local processing with no mandatory hosted service or subscription.
-- **Native Performance:** Rust core engine and native GPU-accelerated desktop interface (planned: Iced) with zero Electron, Node.js, or bundled browser runtime.
-- **Data Safety Over Speed:** Durable transfer journals, integrity verification, non-destructive cross-provider moves, and recoverable manifests.
+- **Native Performance:** Rust core engine and Iced desktop interface with zero Electron, Node.js, or bundled browser runtime.
+- **Data Safety Over Speed:** Transfer journaling and integrity checks are implemented, with current safety findings and remaining recovery limits tracked in the [data safety review](docs/audit/DATA_SAFETY_REVIEW.md).
 - **Extensible Architecture:** Capability-based provider interface powered by Apache OpenDAL and thin REST API adapters where needed so storage backends can be added without redesigning the core.
 - **Honest Engineering:** Clear distinction between engineering targets, verified dependencies, planned features, and implemented behavior.
 
-## Workspace Layout (`0.1.0-alpha.2`)
+## Workspace Layout
 
 ```text
 drivequilt/
-├── apps/cli/              # `drivequilt` CLI (auth, local, Google Drive, WebDAV/Alpha Cloud, transfers, doctor)
+├── apps/cli/              # `drivequilt` CLI
+├── apps/desktop/          # `drivequilt-desktop` native UI
 ├── crates/
-│   ├── drivequilt_core/        # Domain types, virtual paths, quota/health metadata, and error taxonomy
-│   ├── drivequilt_auth/        # OAuth2 PKCE (S256) loopback flow, TokenManager, OS keyring vault, secret prompting
-│   ├── drivequilt_storage/     # StorageProvider trait, OpenDAL adapters (local/memory/WebDAV), Drive v3, network policy, TOML v2 config
-│   └── drivequilt_testkit/     # Shared provider contract suites & fault-injecting test doubles
+│   ├── drivequilt_core/        # Domain types
+│   ├── drivequilt_auth/        # OAuth and OS credential store
+│   ├── drivequilt_storage/     # Capability-aware storage providers
+│   ├── drivequilt_metadata/    # SQLite metadata and transfer journal
+│   ├── drivequilt_search/      # FTS5 search
+│   ├── drivequilt_transfer/    # Transfer scheduler
+│   ├── drivequilt_pool/        # Pool engine, not app-integrated
+│   ├── drivequilt_sync/        # Sync engine, not app-integrated
+│   ├── drivequilt_stream/      # Loopback stream, not app-integrated
+│   ├── drivequilt_crypto/      # Vault crypto, not app-integrated
+│   └── drivequilt_testkit/     # Shared provider test fixtures
 ├── docs/                  # Complete product, architecture, security, provider, performance, UX & ADR docs
 ├── scripts/               # Verification tooling
 └── .github/workflows/     # CI, security auditing, and release provenance templates
 ```
 
-See [docs/README.md](docs/README.md) for the complete documentation index, [docs/PHASE_2_REPORT.md](docs/PHASE_2_REPORT.md) for the Phase 2 report and live-verification steps, and [docs/PHASE_3_EXECUTION_PLAN.md](docs/PHASE_3_EXECUTION_PLAN.md) for the next planned milestone.
+See [docs/README.md](docs/README.md) for the documentation index and [the current audit](docs/audit/FINAL_PRODUCT_AUDIT.md) for the implementation map.
 
 ## License
 

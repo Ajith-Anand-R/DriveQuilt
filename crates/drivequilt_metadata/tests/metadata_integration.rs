@@ -284,12 +284,12 @@ async fn corrupt_database_is_quarantined_and_rebuilt() {
 }
 
 #[tokio::test]
-async fn migration_0002_creates_pool_sync_and_replica_tables() {
-    assert_eq!(LATEST_SCHEMA_VERSION, 2);
+async fn migrations_create_pool_sync_and_replica_tables() {
+    assert_eq!(LATEST_SCHEMA_VERSION, 3);
     let tmp = TempDir::new().expect("temp dir");
     let db_path = tmp.path().join("metadata.db");
     let db = MetadataDb::open(&db_path, true).expect("open db");
-    assert_eq!(db.schema_version(), 2);
+    assert_eq!(db.schema_version(), 3);
     db.close().await.expect("close");
 
     let conn = rusqlite::Connection::open(&db_path).expect("raw open");
@@ -311,4 +311,43 @@ async fn migration_0002_creates_pool_sync_and_replica_tables() {
             .expect("query sqlite_master");
         assert_eq!(count, 1, "expected table '{table}' from migration 0002");
     }
+}
+
+#[tokio::test]
+async fn migration_0003_upgrades_existing_sync_pairs_conservatively() {
+    let tmp = TempDir::new().expect("temp dir");
+    let db_path = tmp.path().join("legacy.db");
+    {
+        let conn = rusqlite::Connection::open(&db_path).expect("open legacy db");
+        conn.execute_batch(include_str!("../migrations/0001_initial.sql"))
+            .expect("apply migration 1");
+        conn.execute_batch(include_str!("../migrations/0002_pool_sync.sql"))
+            .expect("apply migration 2");
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL);
+             INSERT INTO schema_migrations VALUES (1, '0001_initial', 0), (2, '0002_pool_sync', 0);
+             INSERT INTO accounts (id, provider_kind, label, display_name, root_locator,
+                capabilities, health_state, created_at)
+             VALUES ('account', 'memory', 'account', 'Account', 'memory://', '{}', 'online', 0);
+             INSERT INTO sync_pairs (id, name, mode, local_root, remote_account_id, remote_root,
+                ignore_patterns_json, delete_guard_pct, soft_delete, enabled, created_at, updated_at)
+             VALUES ('old', 'Old pair', 'bidirectional', '', 'account', '', '[]', 20, 1, 1, 0, 0);",
+        )
+        .expect("seed legacy pair");
+    }
+
+    let db = MetadataDb::open(&db_path, true).expect("upgrade legacy db");
+    assert_eq!(db.schema_version(), 3);
+    db.close().await.expect("close upgraded db");
+    let conn = rusqlite::Connection::open(&db_path).expect("reopen upgraded db");
+    let (min_files, device, archive): (i64, String, String) = conn
+        .query_row(
+            "SELECT delete_guard_min_files, device_label, archive_prefix FROM sync_pairs WHERE id = 'old'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("read migrated settings");
+    assert_eq!(min_files, 0);
+    assert_eq!(device, "local");
+    assert_eq!(archive, ".drivequilt-archive");
 }

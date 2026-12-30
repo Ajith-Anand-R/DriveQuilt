@@ -552,20 +552,6 @@ impl StorageRouter {
             ));
         }
 
-        for req_tag in &request.required_tags {
-            if !member.residency_tags.iter().any(|t| t == req_tag) {
-                return Some(format!("missing required residency tag '{req_tag}'"));
-            }
-        }
-
-        if let (Some(max_size), Some(file_size)) = (member.max_file_size_bytes, request.size_bytes)
-            && file_size > max_size
-        {
-            return Some(format!(
-                "file size {file_size} bytes exceeds account max_file_size {max_size} bytes"
-            ));
-        }
-
         let Some(snap) = snapshots.get(&member.account) else {
             return Some("no live health/quota snapshot available".to_owned());
         };
@@ -575,6 +561,18 @@ impl StorageRouter {
         }
         if !snap.writable {
             return Some("account is read-only".to_owned());
+        }
+        for req_tag in &request.required_tags {
+            if !member.residency_tags.iter().any(|t| t == req_tag) {
+                return Some(format!("missing required residency tag '{req_tag}'"));
+            }
+        }
+        if let (Some(max_size), Some(file_size)) = (member.max_file_size_bytes, request.size_bytes)
+            && file_size > max_size
+        {
+            return Some(format!(
+                "file size {file_size} bytes exceeds account max_file_size {max_size} bytes"
+            ));
         }
         if let (Some(until_ms), Some(now_ms)) = (snap.cooldown_until_ms, request.now_ms)
             && now_ms < until_ms

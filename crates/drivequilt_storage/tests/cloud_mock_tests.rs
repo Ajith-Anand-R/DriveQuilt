@@ -19,8 +19,8 @@ use drivequilt_auth::{
     TokenManager,
 };
 use drivequilt_core::{
-    AccountId, DriveQuiltError, EntryKind, ProviderHealth, ProviderId, ProviderPath, QuotaStatus,
-    TransferOptions, VirtualPath,
+    AccountId, DriveQuiltError, EntryKind, OverwritePolicy, ProviderHealth, ProviderId,
+    ProviderPath, QuotaStatus, TransferOptions, VirtualPath,
 };
 use drivequilt_storage::{
     DriveQuiltConfig, GdriveAccountConfig, GoogleDriveConfig, GoogleDriveProvider, LocalFsProvider,
@@ -497,6 +497,74 @@ fn make_drive_provider(
         cred_id,
         oauth_client,
     )
+}
+
+#[tokio::test]
+async fn gdrive_unsafe_overwrite_and_cross_folder_rename_preserve_files() {
+    let state = MockDriveState::new("tok-safe", "safe@example.com", "perm-safe", None, 0);
+    let source_id = state
+        .insert("source.txt", "text/plain", "root", b"source".to_vec())
+        .await;
+    let destination_id = state
+        .insert(
+            "existing.txt",
+            "text/plain",
+            "root",
+            b"destination".to_vec(),
+        )
+        .await;
+    let base = spawn_mock_drive(state.clone()).await;
+    let (drive, _, _) = make_drive_provider(
+        "safe",
+        &base,
+        Arc::new(InMemoryCredentialStore::new()),
+        "tok-safe",
+        3600,
+        GoogleDriveScope::DriveFile,
+    );
+    let source = ProviderPath::parse("source.txt").expect("source");
+    let destination = ProviderPath::parse("existing.txt").expect("destination");
+    assert!(matches!(
+        drive
+            .copy(&source, &destination, OverwritePolicy::Overwrite)
+            .await,
+        Err(DriveQuiltError::UnsupportedOperation { .. })
+    ));
+    assert!(matches!(
+        drive
+            .open_writer(&destination, OverwritePolicy::Overwrite)
+            .await,
+        Err(DriveQuiltError::UnsupportedOperation { .. })
+    ));
+    assert!(matches!(
+        drive
+            .rename(&source, &destination, OverwritePolicy::Overwrite)
+            .await,
+        Err(DriveQuiltError::UnsupportedOperation { .. })
+    ));
+    assert!(matches!(
+        drive
+            .rename(
+                &source,
+                &ProviderPath::parse("other-folder/source.txt").expect("other folder"),
+                OverwritePolicy::Fail,
+            )
+            .await,
+        Err(DriveQuiltError::UnsupportedOperation { .. })
+    ));
+    let files = state.files.lock().await;
+    assert_eq!(files.len(), 2);
+    assert_eq!(
+        files.get(&source_id).expect("source remains").data,
+        b"source"
+    );
+    assert_eq!(
+        files
+            .get(&destination_id)
+            .expect("destination remains")
+            .data,
+        b"destination"
+    );
 }
 
 #[tokio::test]

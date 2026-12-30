@@ -2,6 +2,9 @@
 //! conflict preservation/resolution, ignore rules, deletion guard, dry-run, and
 //! `SQLite` baseline persistence/idempotency.
 
+// Test fixtures use `expect` so failures identify the setup or assertion step.
+#![allow(clippy::expect_used)]
+
 use std::sync::Arc;
 
 use drivequilt_core::{OverwritePolicy, ProviderCapabilities, ProviderId, ProviderPath};
@@ -111,6 +114,65 @@ fn default_opts(ts: &str) -> SyncExecuteOptions {
         timestamp_label: Some(ts.to_owned()),
         ..SyncExecuteOptions::default()
     }
+}
+
+#[tokio::test]
+async fn deletion_policy_survives_database_reopen_and_legacy_rows_fail_safe() {
+    let env = TestEnv::new("acc-policy").await;
+    let policies = [
+        DeletePolicy::Mirror,
+        DeletePolicy::Preserve,
+        DeletePolicy::TrashOrArchive,
+    ];
+    for mode in [SyncMode::OneWayBackup, SyncMode::Bidirectional] {
+        for policy in policies {
+            let id = format!("{}-{}", mode.as_str(), policy.as_str());
+            let mut pair = SyncPairConfig::new(&id, &id, mode, "", "acc-policy", "");
+            pair.delete_policy = policy;
+            pair.delete_guard_min_files = 2;
+            pair.device_label = "test-device".to_owned();
+            pair.archive_prefix = "archives/sync".to_owned();
+            env.engine
+                .store()
+                .upsert_pair(&pair)
+                .await
+                .expect("save pair");
+        }
+    }
+
+    // Use a fresh store to exercise the persisted representation rather than
+    // the configuration values retained by the current engine.
+    let reopened = SyncStore::new(&env.db_path);
+    for mode in [SyncMode::OneWayBackup, SyncMode::Bidirectional] {
+        for policy in policies {
+            let id = format!("{}-{}", mode.as_str(), policy.as_str());
+            let loaded = reopened
+                .get_pair(&id)
+                .await
+                .expect("load pair")
+                .expect("pair");
+            assert_eq!(loaded.delete_policy, policy, "pair {id}");
+            assert_eq!(loaded.delete_guard_min_files, 2, "pair {id}");
+            assert_eq!(loaded.device_label, "test-device", "pair {id}");
+            assert_eq!(loaded.archive_prefix, "archives/sync", "pair {id}");
+        }
+    }
+
+    // A pre-fix bidirectional row with value 1 is ambiguous. Preserve is the
+    // only safe interpretation: it cannot turn an old setting into deletion.
+    let legacy_id = "bidirectional-trash_or_archive";
+    let conn = rusqlite::Connection::open(&env.db_path).expect("open legacy database");
+    conn.execute(
+        "UPDATE sync_pairs SET soft_delete = 1 WHERE id = ?1",
+        [legacy_id],
+    )
+    .expect("set legacy value");
+    let legacy = reopened
+        .get_pair(legacy_id)
+        .await
+        .expect("load legacy pair")
+        .expect("legacy pair");
+    assert_eq!(legacy.delete_policy, DeletePolicy::Preserve);
 }
 
 #[tokio::test]
@@ -357,12 +419,13 @@ async fn modified_modified_conflict_preserves_both_sides_and_resolves() {
         .expect("resolve keep local");
     assert_eq!(resolved.resolution, Some(ConflictResolution::KeepLocal));
     assert_eq!(env.get_remote("report.txt").await, b"v2 local edit");
-    assert!(
+    assert_eq!(
         env.engine
             .list_conflicts(&cfg.id, true)
             .await
             .expect("list open")
-            .is_empty()
+            .len(),
+        0
     );
 }
 
@@ -666,13 +729,14 @@ async fn dry_run_performs_zero_mutations() {
             .expect("baselines")
             .is_empty()
     );
-    assert!(
+    assert_eq!(
         env.engine
             .store()
             .list_runs(&cfg.id, 10)
             .await
             .expect("runs")
-            .is_empty()
+            .len(),
+        0
     );
 }
 

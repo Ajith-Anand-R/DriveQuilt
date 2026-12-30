@@ -28,6 +28,12 @@ flowchart LR
 5. **Cancellation Safety:** Every job carries a `CancellationToken`. Cancelling aborts streaming cleanly, aborts incomplete multipart sessions where supported, removes local `.part` files, and marks job `cancelled`.
 6. **Configurable Concurrency:** Separate limits for global active transfers, per-provider concurrent requests, and small-file vs large-file lanes to avoid head-of-line blocking.
 
+## Verified implementation limits
+
+- Transfer state notifications and completed counts follow successful SQLite journal updates. A journal update failure now stops queue dispatch, waits for active workers, and returns an error; restart recovery handles jobs left nonterminal.
+- Local download replacement commits the verified staging file with one rename. If the OS rejects replacement, the previous destination remains and the transfer fails. On Windows, replacement of a file held open by another process can fail.
+- Google Drive upload currently buffers the complete file before a multipart request. Large Google Drive uploads therefore do not meet the bounded-memory goal and require a resumable streaming implementation before release.
+
 ## Retry & Backoff Policy
 
 - **Retryable:** HTTP 408, 429, 500, 502, 503, 504; transient TCP resets/timeouts. Always honor `Retry-After` header first (critical for OneDrive & Dropbox!).

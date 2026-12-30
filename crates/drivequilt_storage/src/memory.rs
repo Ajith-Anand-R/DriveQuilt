@@ -1,20 +1,25 @@
 //! Deterministic in-memory storage provider backed by Apache `OpenDAL` (`services-memory`).
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use drivequilt_core::{
     DriveQuiltError, DriveQuiltResult, EntryMetadata, OverwritePolicy, ProviderCapabilities,
     ProviderDescriptor, ProviderHealth, ProviderId, ProviderKind, ProviderPath, QuotaInfo,
+    TransferOptions, TransferSummary, VirtualPath,
 };
 use opendal::{Operator, services};
+use tokio::sync::{Mutex, OwnedMutexGuard};
+use tokio_util::sync::CancellationToken;
 
 use crate::opendal_adapter::{
     OpenDalWriter, map_capabilities, map_error, map_metadata, opendal_read_range,
     opendal_read_stream,
 };
 use crate::provider::{BoxByteStream, StorageProvider, StorageWriter};
+use crate::transfer::{TransferEndpoint, copy_between_providers};
 
 /// Deterministic in-memory provider suitable for automated tests and scratch workspaces.
 #[derive(Debug, Clone)]
@@ -23,6 +28,7 @@ pub struct MemoryProvider {
     display_name: String,
     op: Operator,
     capabilities: ProviderCapabilities,
+    mutation_lock: Arc<Mutex<()>>,
 }
 
 impl MemoryProvider {
@@ -34,13 +40,66 @@ impl MemoryProvider {
         let mut capabilities = map_capabilities(&raw_cap, true);
         capabilities.quota_reporting = false;
         capabilities.server_side_copy = false;
+        // Implemented through verified streaming copy plus source deletion.
+        capabilities.copy = true;
+        capabilities.rename = true;
 
         Ok(Self {
             id,
             display_name: display_name.into(),
             op,
             capabilities,
+            mutation_lock: Arc::new(Mutex::new(())),
         })
+    }
+
+    async fn copy_verified(
+        &self,
+        from: &ProviderPath,
+        to: &ProviderPath,
+        overwrite: OverwritePolicy,
+    ) -> DriveQuiltResult<TransferSummary> {
+        let src_label = VirtualPath::from_parts(&self.id, from);
+        let dst_label = VirtualPath::from_parts(&self.id, to);
+        copy_between_providers(
+            TransferEndpoint {
+                provider: self,
+                path: from,
+                label: &src_label,
+            },
+            TransferEndpoint {
+                provider: self,
+                path: to,
+                label: &dst_label,
+            },
+            &TransferOptions {
+                overwrite,
+                ..TransferOptions::default()
+            },
+            &CancellationToken::new(),
+            None,
+        )
+        .await
+    }
+}
+
+struct MemoryWriter {
+    inner: OpenDalWriter,
+    _mutation_guard: OwnedMutexGuard<()>,
+}
+
+#[async_trait]
+impl StorageWriter for MemoryWriter {
+    async fn write_chunk(&mut self, chunk: Bytes) -> DriveQuiltResult<()> {
+        self.inner.write_chunk(chunk).await
+    }
+
+    async fn finish(self: Box<Self>) -> DriveQuiltResult<EntryMetadata> {
+        Box::new(self.inner).finish().await
+    }
+
+    async fn abort(self: Box<Self>) -> DriveQuiltResult<()> {
+        Box::new(self.inner).abort().await
     }
 }
 
@@ -207,6 +266,7 @@ impl StorageProvider for MemoryProvider {
         if path.is_root() {
             return Ok(());
         }
+        let _guard = self.mutation_lock.lock().await;
         self.op
             .create_dir(&path.as_opendal_dir())
             .await
@@ -236,6 +296,7 @@ impl StorageProvider for MemoryProvider {
         path: &ProviderPath,
         overwrite: OverwritePolicy,
     ) -> DriveQuiltResult<Box<dyn StorageWriter>> {
+        let guard = self.mutation_lock.clone().lock_owned().await;
         if path.is_root() {
             return Err(DriveQuiltError::IsADirectory {
                 path: path.to_string(),
@@ -251,7 +312,7 @@ impl StorageProvider for MemoryProvider {
                 path: path.to_string(),
             });
         }
-        if overwrite == OverwritePolicy::Fail
+        if overwrite != OverwritePolicy::Overwrite
             && self
                 .op
                 .exists(path.as_str())
@@ -267,14 +328,18 @@ impl StorageProvider for MemoryProvider {
             .writer(path.as_str())
             .await
             .map_err(|e| map_error(self.id.as_str(), path.as_str(), &e))?;
-        Ok(Box::new(OpenDalWriter {
-            writer,
-            provider_id: self.id.to_string(),
-            path: path.clone(),
+        Ok(Box::new(MemoryWriter {
+            inner: OpenDalWriter {
+                writer,
+                provider_id: self.id.to_string(),
+                path: path.clone(),
+            },
+            _mutation_guard: guard,
         }))
     }
 
     async fn delete_file(&self, path: &ProviderPath) -> DriveQuiltResult<()> {
+        let _guard = self.mutation_lock.lock().await;
         if path.is_root() {
             return Err(DriveQuiltError::IsADirectory {
                 path: path.to_string(),
@@ -293,6 +358,7 @@ impl StorageProvider for MemoryProvider {
     }
 
     async fn delete_empty_dir(&self, path: &ProviderPath) -> DriveQuiltResult<()> {
+        let _guard = self.mutation_lock.lock().await;
         if path.is_root() {
             return Err(DriveQuiltError::PermissionDenied {
                 path: path.to_string(),
@@ -322,24 +388,17 @@ impl StorageProvider for MemoryProvider {
         to: &ProviderPath,
         overwrite: OverwritePolicy,
     ) -> DriveQuiltResult<EntryMetadata> {
-        let _ = self.stat(from).await?;
-        if self.exists(to).await? {
-            match overwrite {
-                OverwritePolicy::Fail => {
-                    return Err(DriveQuiltError::AlreadyExists {
-                        path: to.to_string(),
-                    });
-                }
-                OverwritePolicy::Skip => return self.stat(to).await,
-                OverwritePolicy::Overwrite => {}
-            }
+        let source = self.stat(from).await?;
+        if from == to {
+            return match overwrite {
+                OverwritePolicy::Fail => Err(DriveQuiltError::AlreadyExists {
+                    path: to.to_string(),
+                }),
+                OverwritePolicy::Skip | OverwritePolicy::Overwrite => Ok(source),
+            };
         }
-        let meta = self
-            .op
-            .copy(from.as_str(), to.as_str())
-            .await
-            .map_err(|e| map_error(self.id.as_str(), to.as_str(), &e))?;
-        Ok(map_metadata(to, &meta))
+        self.copy_verified(from, to, overwrite).await?;
+        self.stat(to).await
     }
 
     async fn rename(
@@ -348,7 +407,17 @@ impl StorageProvider for MemoryProvider {
         to: &ProviderPath,
         overwrite: OverwritePolicy,
     ) -> DriveQuiltResult<()> {
-        let _ = self.stat(from).await?;
+        let _guard = self.mutation_lock.lock().await;
+        if from == to {
+            self.stat(from).await?;
+            return Ok(());
+        }
+        let source = self.stat(from).await?;
+        if source.kind == drivequilt_core::EntryKind::Directory {
+            return Err(DriveQuiltError::IsADirectory {
+                path: from.to_string(),
+            });
+        }
         if self.exists(to).await? {
             match overwrite {
                 OverwritePolicy::Fail => {
@@ -360,9 +429,32 @@ impl StorageProvider for MemoryProvider {
                 OverwritePolicy::Overwrite => {}
             }
         }
-        self.op
-            .rename(from.as_str(), to.as_str())
+        let source_bytes = self
+            .op
+            .read(from.as_str())
             .await
-            .map_err(|e| map_error(self.id.as_str(), to.as_str(), &e))
+            .map_err(|e| map_error(self.id.as_str(), from.as_str(), &e))?
+            .to_bytes();
+        self.op
+            .write(to.as_str(), source_bytes.clone())
+            .await
+            .map_err(|e| map_error(self.id.as_str(), to.as_str(), &e))?;
+        let destination_bytes = self
+            .op
+            .read(to.as_str())
+            .await
+            .map_err(|e| map_error(self.id.as_str(), to.as_str(), &e))?
+            .to_bytes();
+        if destination_bytes != source_bytes {
+            return Err(DriveQuiltError::IntegrityMismatch {
+                path: to.to_string(),
+                expected: blake3::hash(&source_bytes).to_hex().to_string(),
+                actual: blake3::hash(&destination_bytes).to_hex().to_string(),
+            });
+        }
+        self.op
+            .delete(from.as_str())
+            .await
+            .map_err(|e| map_error(self.id.as_str(), from.as_str(), &e))
     }
 }

@@ -1,5 +1,7 @@
 # Component Boundaries
 
+> **Target dependency graph.** `drivequilt_config` and `drivequilt_mount` are not workspace members, and pool, sync, stream, and crypto are not app dependencies. See the [current audit](../audit/FINAL_PRODUCT_AUDIT.md) for the actual runtime graph.
+
 ## Dependency DAG
 
 ```mermaid

@@ -616,7 +616,7 @@ async fn mock_s3_bucket(
             continue;
         }
         let entry_xml = format!(
-            "<Contents><Key>{key}</Key><Size>{}</Size><ETag>\"etag-{}\"</ETag></Contents>",
+            "<Contents><Key>{key}</Key><LastModified>2026-01-01T00:00:00Z</LastModified><Size>{}</Size><ETag>\"etag-{}\"</ETag><StorageClass>STANDARD</StorageClass></Contents>",
             data.len(),
             data.len()
         );
@@ -830,20 +830,24 @@ async fn s3_compat_mock_server_crud_quota_and_conflicts() {
         Err(DriveQuiltError::DirectoryNotEmpty { .. })
     ));
 
-    // Rename moves object cleanly
+    // S3 has no native rename capability; refusal must preserve the source.
     let moved = ProviderPath::parse("folder/moved.txt").expect("moved");
-    provider
-        .rename(&copied, &moved, OverwritePolicy::Fail)
-        .await
-        .expect("rename");
-    assert!(!provider.exists(&copied).await.expect("copied gone"));
+    assert!(matches!(
+        provider
+            .rename(&copied, &moved, OverwritePolicy::Fail)
+            .await,
+        Err(DriveQuiltError::UnsupportedOperation { .. })
+    ));
     assert_eq!(
-        read_all_bytes(&provider, &moved).await.expect("read moved"),
+        read_all_bytes(&provider, &copied)
+            .await
+            .expect("read copied"),
         payload
     );
+    assert!(!provider.exists(&moved).await.expect("moved absent"));
 
     provider.delete_file(&file).await.expect("delete file");
-    provider.delete_file(&moved).await.expect("delete moved");
+    provider.delete_file(&copied).await.expect("delete copied");
     assert!(!provider.exists(&file).await.expect("file gone"));
 
     let missing = ProviderPath::parse("folder/nope.txt").expect("missing");

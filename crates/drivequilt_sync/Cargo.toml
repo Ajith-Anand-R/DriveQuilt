@@ -17,7 +17,6 @@ blake3.workspace = true
 drivequilt_core.workspace = true
 drivequilt_metadata.workspace = true
 drivequilt_storage.workspace = true
-drivequilt_transfer.workspace = true
 globset.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

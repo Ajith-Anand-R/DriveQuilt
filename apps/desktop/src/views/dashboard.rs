@@ -178,12 +178,16 @@ fn build_kpi_strip(
         kpi_tile(
             Icon::Database,
             t.info,
-            "Known Used Space",
+            "Reported Quota Used",
             used_val,
-            snap.db_stats.as_ref().map_or_else(
-                || "Run Index All to measure".to_owned(),
-                |s| format!("{} indexed bytes", format_bytes(s.total_indexed_bytes))
-            ),
+            if snap.providers.iter().any(|p| p.kind == "local_fs") {
+                "Includes whole local volumes".to_owned()
+            } else {
+                snap.db_stats.as_ref().map_or_else(
+                    || "Run Index All to measure".to_owned(),
+                    |s| format!("{} indexed bytes", format_bytes(s.total_indexed_bytes)),
+                )
+            },
             false,
             dark,
         ),
@@ -541,8 +545,13 @@ fn provider_card(p: &ProviderSummary, dark: bool) -> Element<'_, Message> {
             charts::mini_capacity_bar(percent / 100.0, accent, dark),
             row![
                 text(format!(
-                    "{} used of {}",
+                    "{} {} of {}",
                     format_opt_bytes(p.used_bytes),
+                    if p.kind == "local_fs" {
+                        "volume used"
+                    } else {
+                        "used"
+                    },
                     format_opt_bytes(p.total_bytes)
                 ))
                 .size(FS_MICRO)

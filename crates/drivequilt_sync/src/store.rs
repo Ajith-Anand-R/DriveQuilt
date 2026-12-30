@@ -9,7 +9,7 @@ use drivequilt_metadata::MetadataDb;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{SyncError, SyncResult};
-use crate::guard::{DEFAULT_MAX_DELETE_PCT, DEFAULT_MIN_FILES};
+use crate::guard::DEFAULT_MAX_DELETE_PCT;
 use crate::models::{
     BaselineEntry, ConflictResolution, DeletePolicy, SyncConflictKind, SyncConflictRecord,
     SyncMode, SyncPairConfig, SyncRunRecord, SyncRunState,
@@ -56,13 +56,27 @@ impl SyncStore {
         spawn_db(move || {
             let conn = open_writer(&path)?;
             let ignore_json = serde_json::to_string(&pair.ignore_patterns)?;
-            let soft_delete = i64::from(pair.delete_policy != DeletePolicy::Mirror);
+            // Migration 0002 introduced this integer column as a boolean. Keep
+            // legacy 0/1 rows readable, while using 2 to preserve the third
+            // policy exactly for newly saved pairs.
+            let soft_delete = match pair.delete_policy {
+                DeletePolicy::Mirror => 0_i64,
+                DeletePolicy::Preserve => 1,
+                DeletePolicy::TrashOrArchive => 2,
+            };
+            let delete_guard_min_files =
+                i64::try_from(pair.delete_guard_min_files).map_err(|_| {
+                    SyncError::InvalidConfig {
+                        reason: "delete_guard_min_files exceeds SQLite integer range".to_owned(),
+                    }
+                })?;
             conn.execute(
                 "INSERT INTO sync_pairs (
                     id, name, mode, local_root, remote_account_id, remote_root,
                     ignore_patterns_json, delete_guard_pct, soft_delete, enabled,
-                    last_run_at, created_at, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                    last_run_at, created_at, updated_at, delete_guard_min_files,
+                    device_label, archive_prefix
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                  ON CONFLICT(id) DO UPDATE SET
                     name                 = excluded.name,
                     mode                 = excluded.mode,
@@ -72,6 +86,9 @@ impl SyncStore {
                     ignore_patterns_json = excluded.ignore_patterns_json,
                     delete_guard_pct     = excluded.delete_guard_pct,
                     soft_delete          = excluded.soft_delete,
+                    delete_guard_min_files = excluded.delete_guard_min_files,
+                    device_label         = excluded.device_label,
+                    archive_prefix       = excluded.archive_prefix,
                     enabled              = excluded.enabled,
                     last_run_at          = COALESCE(excluded.last_run_at, sync_pairs.last_run_at),
                     updated_at           = excluded.updated_at",
@@ -89,6 +106,9 @@ impl SyncStore {
                     pair.last_run_at,
                     pair.created_at,
                     pair.updated_at,
+                    delete_guard_min_files,
+                    pair.device_label,
+                    pair.archive_prefix,
                 ],
             )
             .map_err(db_err)?;
@@ -99,11 +119,9 @@ impl SyncStore {
 
     /// Loads a single [`SyncPairConfig`] by ID.
     ///
-    /// Note: migration `0002` encodes deletion policy as a boolean `soft_delete`
-    /// flag. When reloading from `SQLite`, `soft_delete = 0` maps to
-    /// [`DeletePolicy::Mirror`], while `soft_delete = 1` maps to
-    /// [`DeletePolicy::Preserve`] for one-way backups and
-    /// [`DeletePolicy::TrashOrArchive`] for bidirectional pairs.
+    /// Migration `0002` stored a boolean in `soft_delete`. Historical value 1
+    /// cannot distinguish `Preserve` from `TrashOrArchive`, so it is loaded as the
+    /// safer Preserve policy. Newly saved pairs encode all three policies.
     pub async fn get_pair(&self, pair_id: &str) -> SyncResult<Option<SyncPairConfig>> {
         let pair_id = pair_id.to_owned();
         let path = self.db_path.clone();
@@ -113,7 +131,8 @@ impl SyncStore {
                 .query_row(
                     "SELECT id, name, mode, local_root, remote_account_id, remote_root,
                             ignore_patterns_json, delete_guard_pct, soft_delete, enabled,
-                            last_run_at, created_at, updated_at
+                            last_run_at, created_at, updated_at, delete_guard_min_files,
+                            device_label, archive_prefix
                      FROM sync_pairs WHERE id = ?1",
                     params![pair_id],
                     map_pair_row,
@@ -134,7 +153,8 @@ impl SyncStore {
                 .prepare(
                     "SELECT id, name, mode, local_root, remote_account_id, remote_root,
                             ignore_patterns_json, delete_guard_pct, soft_delete, enabled,
-                            last_run_at, created_at, updated_at
+                            last_run_at, created_at, updated_at, delete_guard_min_files,
+                            device_label, archive_prefix
                      FROM sync_pairs ORDER BY id ASC",
                 )
                 .map_err(db_err)?;
@@ -605,20 +625,30 @@ fn map_pair_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SyncResult<SyncPair
     let last_run_at: Option<i64> = row.get(10)?;
     let created_at: i64 = row.get(11)?;
     let updated_at: i64 = row.get(12)?;
+    let delete_guard_min_files_raw: i64 = row.get(13)?;
+    let device_label: String = row.get(14)?;
+    let archive_prefix: String = row.get(15)?;
 
     Ok((|| {
         let mode = SyncMode::parse_str(&mode_raw)?;
         let ignore_patterns: Vec<String> = serde_json::from_str(&ignore_json)?;
         let delete_guard_pct =
             u8::try_from(delete_guard_pct_raw.clamp(0, 100)).unwrap_or(DEFAULT_MAX_DELETE_PCT);
-        let delete_policy = if soft_delete == 0 {
-            DeletePolicy::Mirror
-        } else {
-            match mode {
-                SyncMode::OneWayBackup => DeletePolicy::Preserve,
-                SyncMode::Bidirectional => DeletePolicy::TrashOrArchive,
+        let delete_policy = match soft_delete {
+            0 => DeletePolicy::Mirror,
+            1 => DeletePolicy::Preserve,
+            2 => DeletePolicy::TrashOrArchive,
+            other => {
+                return Err(SyncError::Database(format!(
+                    "invalid sync_pairs.soft_delete value {other}"
+                )));
             }
         };
+        let delete_guard_min_files = usize::try_from(delete_guard_min_files_raw).map_err(|_| {
+            SyncError::Database(format!(
+                "invalid sync_pairs.delete_guard_min_files value {delete_guard_min_files_raw}"
+            ))
+        })?;
         Ok(SyncPairConfig {
             id,
             name,
@@ -629,9 +659,9 @@ fn map_pair_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SyncResult<SyncPair
             ignore_patterns,
             delete_policy,
             delete_guard_pct,
-            delete_guard_min_files: DEFAULT_MIN_FILES,
-            device_label: "local".to_owned(),
-            archive_prefix: ".drivequilt-archive".to_owned(),
+            delete_guard_min_files,
+            device_label,
+            archive_prefix,
             enabled: enabled != 0,
             last_run_at,
             created_at,

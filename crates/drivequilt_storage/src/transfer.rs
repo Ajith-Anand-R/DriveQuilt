@@ -254,7 +254,12 @@ pub async fn download_to_local_file(
         });
     }
 
-    if tokio::fs::symlink_metadata(local_dst).await.is_ok() {
+    let destination_exists = match tokio::fs::symlink_metadata(local_dst).await {
+        Ok(_) => true,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => return Err(DriveQuiltError::io("stat download target", &err)),
+    };
+    if destination_exists {
         match options.overwrite {
             OverwritePolicy::Fail => {
                 return Err(DriveQuiltError::AlreadyExists {
@@ -305,7 +310,9 @@ pub async fn download_to_local_file(
     let checksum = if let Some(expected) = expected_hex {
         let actual = hash_local_file(&part_path, chunk_cap).await?;
         if actual != expected {
-            let _ = tokio::fs::remove_file(&part_path).await;
+            tokio::fs::remove_file(&part_path)
+                .await
+                .map_err(|err| DriveQuiltError::io("clean up invalid download stage", &err))?;
             return Err(DriveQuiltError::IntegrityMismatch {
                 path: local_dst.display().to_string(),
                 expected,
@@ -317,16 +324,43 @@ pub async fn download_to_local_file(
         None
     };
 
-    if options.overwrite == OverwritePolicy::Overwrite
-        && tokio::fs::symlink_metadata(local_dst).await.is_ok()
-    {
-        tokio::fs::remove_file(local_dst)
-            .await
-            .map_err(|err| DriveQuiltError::io("replace existing download target", &err))?;
+    // A no-overwrite hard link commits the sibling stage without replacing a
+    // target created after the earlier existence check. Rename is used only
+    // when the caller explicitly requested overwrite.
+    let commit = if options.overwrite == OverwritePolicy::Overwrite {
+        tokio::fs::rename(&part_path, local_dst).await
+    } else {
+        tokio::fs::hard_link(&part_path, local_dst).await
+    };
+    if let Err(err) = commit {
+        if let Err(cleanup_err) = tokio::fs::remove_file(&part_path).await {
+            return Err(DriveQuiltError::Io {
+                context: "commit and clean up staging download file".to_owned(),
+                message: format!("commit failed: {err}; cleanup failed: {cleanup_err}"),
+            });
+        }
+        if err.kind() == std::io::ErrorKind::AlreadyExists {
+            return match options.overwrite {
+                OverwritePolicy::Fail => Err(DriveQuiltError::AlreadyExists {
+                    path: local_dst.display().to_string(),
+                }),
+                OverwritePolicy::Skip => Ok(skipped_summary(
+                    src.label.to_string(),
+                    local_dst.display().to_string(),
+                    None,
+                )),
+                OverwritePolicy::Overwrite => {
+                    Err(DriveQuiltError::io("commit staging download file", &err))
+                }
+            };
+        }
+        return Err(DriveQuiltError::io("commit staging download file", &err));
     }
-    tokio::fs::rename(&part_path, local_dst)
-        .await
-        .map_err(|err| DriveQuiltError::io("commit staging download file", &err))?;
+    if options.overwrite != OverwritePolicy::Overwrite {
+        tokio::fs::remove_file(&part_path)
+            .await
+            .map_err(|err| DriveQuiltError::io("clean up committed download stage", &err))?;
+    }
 
     Ok(TransferSummary {
         source: src.label.to_string(),

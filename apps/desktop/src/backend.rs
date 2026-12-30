@@ -29,7 +29,7 @@ use drivequilt_storage::{
     WebDavProvider, WebdavAccountConfig, default_config_path,
 };
 use drivequilt_transfer::{JobEventCallback, TransferEngine, TransferEngineConfig};
-use iced::futures::SinkExt;
+use iced::futures::{SinkExt, StreamExt};
 use tokio_util::sync::CancellationToken;
 
 use crate::format::file_category;
@@ -1025,48 +1025,61 @@ async fn list_offline_fallback(vp: &VirtualPath) -> Result<ExplorerListing, Stri
 
 /// Safely reads up to 16 KiB of UTF-8 text preview from a local provider file.
 pub(crate) async fn preview_file_content(virtual_path: String) -> Result<FilePreview, String> {
-    use std::io::Read;
-    tokio::task::spawn_blocking(move || {
-        let vp = VirtualPath::parse(&virtual_path).map_err(|e| e.to_string())?;
-        let (pid, rel) = vp
-            .resolve()
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "cannot preview namespace root".to_owned())?;
-        let cfg_path = default_config_path().map_err(|e| e.to_string())?;
-        let cfg = DriveQuiltConfig::load_from(&cfg_path).map_err(|e| e.to_string())?;
-        let Some(local) = cfg.find_local(&pid) else {
-            return Err(
-                "Inline preview is currently available for local storage files.".to_owned(),
-            );
-        };
-        let target = local.root_path.join(rel.as_str().trim_matches('/'));
-        let meta = std::fs::metadata(&target).map_err(|e| e.to_string())?;
-        if !meta.is_file() {
-            return Err("Selected path is not a regular file.".to_owned());
+    let (provider, rel) = tokio::task::spawn_blocking({
+        let virtual_path = virtual_path.clone();
+        move || {
+            let vp = VirtualPath::parse(&virtual_path).map_err(|e| e.to_string())?;
+            let (pid, rel) = vp
+                .resolve()
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "cannot preview namespace root".to_owned())?;
+            let cfg_path = default_config_path().map_err(|e| e.to_string())?;
+            let cfg = DriveQuiltConfig::load_from(&cfg_path).map_err(|e| e.to_string())?;
+            let Some(local) = cfg.find_local(&pid) else {
+                return Err(
+                    "Inline preview is currently available for local storage files.".to_owned(),
+                );
+            };
+            let provider =
+                LocalFsProvider::new(local.id.clone(), local.name.clone(), &local.root_path)
+                    .map_err(|e| e.to_string())?;
+            Ok::<_, String>((provider, rel))
         }
-        let mut file = std::fs::File::open(&target).map_err(|e| e.to_string())?;
-        let mut buf = vec![0u8; MAX_PREVIEW_BYTES + 1];
-        let mut read_total = 0usize;
-        while read_total < buf.len() {
-            let n = file
-                .read(&mut buf[read_total..])
-                .map_err(|e| e.to_string())?;
-            if n == 0 {
-                break;
-            }
-            read_total += n;
-        }
-        let truncated = read_total > MAX_PREVIEW_BYTES;
-        let slice = &buf[..read_total.min(MAX_PREVIEW_BYTES)];
-        let text = String::from_utf8_lossy(slice).into_owned();
-        Ok(FilePreview {
-            virtual_path,
-            text,
-            truncated,
-        })
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    let (text, truncated) = read_local_preview(&provider, &rel).await?;
+    Ok(FilePreview {
+        virtual_path,
+        text,
+        truncated,
+    })
+}
+
+async fn read_local_preview(
+    provider: &LocalFsProvider,
+    rel: &ProviderPath,
+) -> Result<(String, bool), String> {
+    let meta = provider.stat(rel).await.map_err(|e| e.to_string())?;
+    if meta.kind != EntryKind::File {
+        return Err("Selected path is not a regular file.".to_owned());
+    }
+    let mut stream = provider
+        .read_stream(rel, None)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut buf = Vec::with_capacity(MAX_PREVIEW_BYTES + 1);
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| e.to_string())?;
+        let remaining = MAX_PREVIEW_BYTES + 1 - buf.len();
+        buf.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+        if buf.len() > MAX_PREVIEW_BYTES {
+            break;
+        }
+    }
+    let truncated = buf.len() > MAX_PREVIEW_BYTES;
+    let text = String::from_utf8_lossy(&buf[..buf.len().min(MAX_PREVIEW_BYTES)]).into_owned();
+    Ok((text, truncated))
 }
 
 /// Runs a global `SQLite` FTS5 search query off the UI thread.
@@ -1381,13 +1394,15 @@ pub(crate) async fn delete_virtual_entries(targets: Vec<(String, bool)>) -> Resu
             Err(e) => errors.push(format!("{path}: {e}")),
         }
     }
+    delete_result(deleted, &errors)
+}
+
+fn delete_result(deleted: usize, errors: &[String]) -> Result<String, String> {
     if errors.is_empty() {
         Ok(format!("Deleted {deleted} item(s)."))
-    } else if deleted == 0 {
-        Err(errors.join("; "))
     } else {
-        Ok(format!(
-            "Deleted {deleted} item(s); {} failed ({})",
+        Err(format!(
+            "Deleted {deleted} item(s), but {} failed: {}",
             errors.len(),
             errors.join("; ")
         ))
@@ -1589,7 +1604,7 @@ pub(crate) async fn login_google_drive(id: String) -> Result<String, String> {
         .save_tokens(&gd.credential_ref, &token_set)
         .map_err(|e| e.to_string())?;
 
-    // Best-effort remote identity cache (non-secret email / permission id for quota dedup).
+    // Cache remote identity (non-secret email / permission id for quota dedup).
     let gcfg = GoogleDriveConfig::production(
         gd.id.clone(),
         gd.name.clone(),
@@ -1603,7 +1618,9 @@ pub(crate) async fn login_google_drive(id: String) -> Result<String, String> {
     {
         entry.remote_email = identity.email;
         entry.remote_permission_id = identity.permission_id;
-        let _ = cfg.save_to(&cfg_path);
+        cfg.save_to(&cfg_path).map_err(|e| {
+            format!("Google Drive sign-in succeeded, but account identity could not be saved: {e}")
+        })?;
     }
 
     Ok(format!("Signed in to Google Drive '{pid}' securely."))
@@ -1709,7 +1726,9 @@ pub(crate) async fn remove_provider(id: String) -> Result<String, String> {
         cfg.save_to(&cfg_path).map_err(|e| e.to_string())?;
         if let Some(cred_id) = removed_cred {
             let store = OsKeyringStore::default();
-            let _ = store.delete(&cred_id);
+            store.delete(&cred_id).map_err(|e| {
+                format!("Provider '{pid}' was disconnected, but credential cleanup failed: {e}")
+            })?;
         }
         Ok(format!(
             "Removed provider '{pid}' (files on disk and cloud are untouched)."
@@ -1729,4 +1748,59 @@ pub(crate) async fn checkpoint_metadata_db() -> Result<String, String> {
         "Metadata DB checkpointed (size now {}).",
         crate::format::format_bytes(usage.total_bytes())
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{delete_result, read_local_preview};
+    use drivequilt_core::{ProviderId, ProviderPath};
+    use drivequilt_storage::LocalFsProvider;
+    use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn preview_uses_local_provider_path_guard() {
+        let root = TempDir::new().expect("root fixture");
+        let provider = LocalFsProvider::new(
+            ProviderId::new("preview-test").expect("provider id"),
+            "Preview test",
+            root.path(),
+        )
+        .expect("local provider");
+        let staged = ProviderPath::parse(".drivequilt-stage/private.txt").expect("stage path");
+        assert!(read_local_preview(&provider, &staged).await.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn preview_rejects_symlink_outside_root() {
+        let root = TempDir::new().expect("root fixture");
+        let outside = TempDir::new().expect("outside fixture");
+        std::fs::write(outside.path().join("secret.txt"), b"outside").expect("outside file");
+        std::os::unix::fs::symlink(outside.path(), root.path().join("escape"))
+            .expect("symlink fixture");
+        let provider = LocalFsProvider::new(
+            ProviderId::new("preview-test").expect("provider id"),
+            "Preview test",
+            root.path(),
+        )
+        .expect("local provider");
+        let path = ProviderPath::parse("escape/secret.txt").expect("symlink path");
+        assert!(read_local_preview(&provider, &path).await.is_err());
+    }
+
+    #[test]
+    fn partial_delete_is_reported_as_failure() {
+        let result = delete_result(1, &["/docs/protected.txt: permission denied".to_owned()]);
+        let err = result.expect_err("partial deletion must not report success");
+        assert!(err.contains("Deleted 1 item(s), but 1 failed"));
+        assert!(err.contains("/docs/protected.txt"));
+    }
+
+    #[test]
+    fn complete_delete_reports_success() {
+        assert_eq!(
+            delete_result(2, &[]).expect("complete deletion"),
+            "Deleted 2 item(s)."
+        );
+    }
 }

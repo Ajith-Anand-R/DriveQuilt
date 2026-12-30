@@ -209,24 +209,7 @@ impl SyncEngine {
             cancelled: false,
         };
 
-        for action in order_actions(&plan.actions) {
-            if cancel.is_cancelled() {
-                ctx.cancelled = true;
-                break;
-            }
-            if let Err(err) = ctx.execute_action(action).await {
-                if matches!(
-                    err,
-                    SyncError::Cancelled
-                        | SyncError::Storage(DriveQuiltError::TransferCancelled { .. })
-                ) {
-                    ctx.cancelled = true;
-                    break;
-                }
-                tracing::warn!(pair_id = %config.id, error = %err, "sync action failed");
-                ctx.errors.push(err.to_string());
-            }
-        }
+        ctx.run_actions(&plan.actions).await;
 
         let ExecContext {
             summary,
@@ -452,6 +435,27 @@ struct ExecContext<'a> {
 }
 
 impl ExecContext<'_> {
+    async fn run_actions(&mut self, actions: &[SyncAction]) {
+        for action in order_actions(actions) {
+            if self.cancel.is_cancelled() {
+                self.cancelled = true;
+                break;
+            }
+            if let Err(err) = self.execute_action(action).await {
+                if matches!(
+                    err,
+                    SyncError::Cancelled
+                        | SyncError::Storage(DriveQuiltError::TransferCancelled { .. })
+                ) {
+                    self.cancelled = true;
+                    break;
+                }
+                tracing::warn!(pair_id = %self.config.id, error = %err, "sync action failed");
+                self.errors.push(err.to_string());
+            }
+        }
+    }
+
     async fn execute_action(&mut self, action: &SyncAction) -> SyncResult<()> {
         match action {
             SyncAction::Push {

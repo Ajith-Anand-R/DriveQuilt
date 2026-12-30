@@ -1,5 +1,7 @@
 # System Architecture
 
+> **Target architecture, not a current implementation diagram.** The present CLI and desktop use auth, storage, metadata, search, and transfer directly. Pool, sync, stream, and crypto are workspace crates without app wiring. The [current architecture audit](../audit/FINAL_PRODUCT_AUDIT.md) maps actual dependencies and release limits.
+
 ## High-Level Diagram
 
 ```mermaid

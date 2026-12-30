@@ -595,8 +595,8 @@ pub(crate) enum Message {
     DavTestFirstToggled(bool),
     AddWebDavProvider(bool),
 
-    // No-op sink for fire-and-forget preference saves
-    PrefsSaved,
+    // Result of persisting non-secret UI preferences.
+    PrefsSaved(Result<(), String>),
 }
 
 /// Initializes state and fires non-blocking initial backend loads.
@@ -780,7 +780,14 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
                 Task::perform(backend::run_search(q, 0), Message::SearchLoaded)
             }
         }
-        Message::PrefsSaved => Task::none(),
+        Message::PrefsSaved(result) => match result {
+            Ok(()) => Task::none(),
+            Err(err) => push_notice(
+                app,
+                NoticeSeverity::Error,
+                format!("Could not save appearance settings: {err}"),
+            ),
+        },
         Message::NavigateTo(_)
         | Message::NavigateBack
         | Message::NavigateForward
@@ -1712,14 +1719,24 @@ fn push_notice(
 }
 
 fn save_prefs_task(app: &DriveQuiltApp) -> Task<Message> {
-    Task::perform(backend::save_ui_prefs(app.to_prefs()), |_| {
-        Message::PrefsSaved
-    })
+    Task::perform(backend::save_ui_prefs(app.to_prefs()), Message::PrefsSaved)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preference_save_failure_is_visible() {
+        let mut app = DriveQuiltApp::default();
+        let _ = update(
+            &mut app,
+            Message::PrefsSaved(Err("disk is full".to_owned())),
+        );
+        assert_eq!(app.notifications.len(), 1);
+        assert_eq!(app.notifications[0].severity, NoticeSeverity::Error);
+        assert!(app.notifications[0].message.contains("disk is full"));
+    }
 
     #[test]
     fn theme_toggle_and_delete_confirmation_safety() {

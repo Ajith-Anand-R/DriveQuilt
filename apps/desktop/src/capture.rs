@@ -266,7 +266,12 @@ pub(crate) struct CaptureApp {
 
 impl CaptureApp {
     pub(crate) fn boot(plan: CapturePlan) -> (Self, Task<CaptureMsg>) {
-        let (inner, init_task) = state::boot();
+        let (mut inner, init_task) = state::boot();
+        let first_actions = plan.shots.first().map_or(&[][..], |shot| &shot.actions);
+        let mut tasks = vec![init_task.map(CaptureMsg::App)];
+        for action in first_actions {
+            tasks.push(apply_action(&mut inner, action).map(CaptureMsg::App));
+        }
         let app = Self { inner, plan };
         let delay = app.plan.shots.first().map_or(500, |s| s.delay_ms);
         let resize_task =
@@ -282,10 +287,9 @@ impl CaptureApp {
             async move { tokio::time::sleep(Duration::from_millis(delay)).await },
             |()| CaptureMsg::StepReady,
         );
-        (
-            app,
-            Task::batch([init_task.map(CaptureMsg::App), resize_task, timer]),
-        )
+        tasks.push(resize_task);
+        tasks.push(timer);
+        (app, Task::batch(tasks))
     }
 
     pub(crate) fn update(app: &mut Self, msg: CaptureMsg) -> Task<CaptureMsg> {

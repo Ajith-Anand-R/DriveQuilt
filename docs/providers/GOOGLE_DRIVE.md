@@ -16,3 +16,9 @@
    - Users outside the 100 test-user cap see an "Unverified app" warning until verification passes.
 6. **Rate Limits:** Per-user/project quotas; honor HTTP 429/403 rateLimitExceeded with exponential backoff and `Retry-After`.
 7. **Policy Rule:** Never use Gmail attachments as unofficial storage.
+
+## Current implementation limits
+
+- Upload, copy, and rename with `Overwrite` reject an existing destination. The provider does not delete the old file before a replacement has been committed and verified. Choose a new name or remove the old file separately after review.
+- Rename works within a folder. Moving a file between folders is rejected until the Drive parent update is implemented and tested.
+- Uploads use a buffered multipart request and are unsuitable for large files until resumable streaming is implemented.

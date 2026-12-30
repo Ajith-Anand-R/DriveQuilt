@@ -5,14 +5,15 @@
 #![allow(clippy::expect_used)]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
 use drivequilt_core::{
     DriveQuiltError, OverwritePolicy, ProviderId, ProviderPath, TransferOptions, VirtualPath,
 };
 use drivequilt_storage::{
-    DriveQuiltConfig, LocalFsProvider, LocalProviderConfig, MemoryProvider, StorageProvider,
-    StorageRegistry, TransferEndpoint, download_to_local_file, upload_local_file,
+    DriveQuiltConfig, LocalFsProvider, LocalProviderConfig, MemoryProvider, ProgressCallback,
+    StorageProvider, StorageRegistry, TransferEndpoint, download_to_local_file, upload_local_file,
 };
 use drivequilt_testkit::{FaultInjectingProvider, temp_workspace};
 use tokio_util::sync::CancellationToken;
@@ -139,6 +140,243 @@ async fn download_cleans_up_staging_file_on_fault_and_preserves_existing() {
                 .contains(".drivequilt-part-")
         });
     assert!(!leftover, "staging file was not cleaned up");
+}
+
+#[tokio::test]
+async fn failed_download_commit_preserves_target_and_cleans_stage() {
+    let tmp = temp_workspace().expect("tmp");
+    let remote = MemoryProvider::new(ProviderId::new("remote").expect("id"), "Remote")
+        .expect("memory provider");
+    let rel = ProviderPath::parse("new.bin").expect("path");
+    let vp = VirtualPath::from_parts(&remote.descriptor().id, &rel);
+    let mut writer = remote
+        .open_writer(&rel, OverwritePolicy::Fail)
+        .await
+        .expect("writer");
+    writer
+        .write_chunk(Bytes::from_static(b"replacement"))
+        .await
+        .expect("write");
+    writer.finish().await.expect("finish");
+
+    let target = tmp.path().join("existing");
+    std::fs::create_dir(&target).expect("create destination directory");
+    std::fs::write(target.join("keep.txt"), b"keep").expect("write existing content");
+    let result = download_to_local_file(
+        TransferEndpoint {
+            provider: &remote,
+            path: &rel,
+            label: &vp,
+        },
+        &target,
+        &TransferOptions {
+            overwrite: OverwritePolicy::Overwrite,
+            ..TransferOptions::default()
+        },
+        &CancellationToken::new(),
+        None,
+    )
+    .await;
+    assert!(matches!(result, Err(DriveQuiltError::Io { .. })));
+    assert_eq!(
+        std::fs::read(target.join("keep.txt")).expect("read preserved content"),
+        b"keep"
+    );
+    assert!(
+        std::fs::read_dir(tmp.path())
+            .expect("read directory")
+            .filter_map(Result::ok)
+            .all(|entry| !entry
+                .file_name()
+                .to_string_lossy()
+                .contains(".drivequilt-part-")),
+        "staging file must be removed after a failed commit"
+    );
+}
+
+#[tokio::test]
+async fn download_overwrite_replaces_existing_file() {
+    let tmp = temp_workspace().expect("tmp");
+    let remote = MemoryProvider::new(ProviderId::new("remote").expect("id"), "Remote")
+        .expect("memory provider");
+    let rel = ProviderPath::parse("new.bin").expect("path");
+    let vp = VirtualPath::from_parts(&remote.descriptor().id, &rel);
+    let mut writer = remote
+        .open_writer(&rel, OverwritePolicy::Fail)
+        .await
+        .expect("writer");
+    writer
+        .write_chunk(Bytes::from_static(b"replacement"))
+        .await
+        .expect("write");
+    writer.finish().await.expect("finish");
+
+    let target = tmp.path().join("existing.bin");
+    std::fs::write(&target, b"old").expect("old destination");
+    download_to_local_file(
+        TransferEndpoint {
+            provider: &remote,
+            path: &rel,
+            label: &vp,
+        },
+        &target,
+        &TransferOptions {
+            overwrite: OverwritePolicy::Overwrite,
+            ..TransferOptions::default()
+        },
+        &CancellationToken::new(),
+        None,
+    )
+    .await
+    .expect("replace destination");
+    assert_eq!(
+        std::fs::read(target).expect("read destination"),
+        b"replacement"
+    );
+}
+
+#[tokio::test]
+async fn download_fail_and_skip_do_not_replace_target_created_during_transfer() {
+    let tmp = temp_workspace().expect("tmp");
+    let remote = MemoryProvider::new(ProviderId::new("remote").expect("id"), "Remote")
+        .expect("memory provider");
+    let rel = ProviderPath::parse("new.bin").expect("path");
+    let vp = VirtualPath::from_parts(&remote.descriptor().id, &rel);
+    let mut writer = remote
+        .open_writer(&rel, OverwritePolicy::Fail)
+        .await
+        .expect("writer");
+    writer
+        .write_chunk(Bytes::from_static(b"downloaded"))
+        .await
+        .expect("write");
+    writer.finish().await.expect("finish");
+
+    for policy in [OverwritePolicy::Fail, OverwritePolicy::Skip] {
+        let target = tmp.path().join(format!("race-{policy:?}.bin"));
+        let created = Arc::new(AtomicBool::new(false));
+        let callback: ProgressCallback = {
+            let target = target.clone();
+            let created = Arc::clone(&created);
+            Arc::new(move |_| {
+                if !created.swap(true, Ordering::SeqCst) {
+                    std::fs::write(&target, b"other process").expect("create racing target");
+                }
+            })
+        };
+        let result = download_to_local_file(
+            TransferEndpoint {
+                provider: &remote,
+                path: &rel,
+                label: &vp,
+            },
+            &target,
+            &TransferOptions {
+                overwrite: policy,
+                ..TransferOptions::default()
+            },
+            &CancellationToken::new(),
+            Some(&callback),
+        )
+        .await;
+        assert!(created.load(Ordering::SeqCst));
+        match policy {
+            OverwritePolicy::Fail => {
+                assert!(matches!(result, Err(DriveQuiltError::AlreadyExists { .. })));
+            }
+            OverwritePolicy::Skip => assert!(result.expect("skipped result").skipped),
+            OverwritePolicy::Overwrite => unreachable!("not part of this test"),
+        }
+        assert_eq!(
+            std::fs::read(&target).expect("racing target"),
+            b"other process"
+        );
+    }
+}
+
+#[tokio::test]
+async fn memory_rename_fallback_verifies_copy_before_source_delete() {
+    let provider =
+        MemoryProvider::new(ProviderId::new("mem").expect("id"), "Memory").expect("provider");
+    let source = ProviderPath::parse("source.txt").expect("source");
+    let target = ProviderPath::parse("renamed.txt").expect("target");
+    let mut writer = provider
+        .open_writer(&source, OverwritePolicy::Fail)
+        .await
+        .expect("open source");
+    writer
+        .write_chunk(Bytes::from_static(b"precious"))
+        .await
+        .expect("write source");
+    writer.finish().await.expect("finish source");
+
+    provider
+        .rename(&source, &target, OverwritePolicy::Fail)
+        .await
+        .expect("rename");
+    assert!(!provider.exists(&source).await.expect("source existence"));
+    assert_eq!(
+        provider
+            .stat(&target)
+            .await
+            .expect("target metadata")
+            .size_bytes,
+        Some(8)
+    );
+    let mut existing = provider
+        .open_writer(&source, OverwritePolicy::Fail)
+        .await
+        .expect("open existing destination");
+    existing
+        .write_chunk(Bytes::from_static(b"other"))
+        .await
+        .expect("write existing destination");
+    existing
+        .finish()
+        .await
+        .expect("finish existing destination");
+    provider
+        .rename(&target, &source, OverwritePolicy::Skip)
+        .await
+        .expect("skip rename");
+    assert!(provider.exists(&target).await.expect("source retained"));
+    assert_eq!(
+        provider
+            .stat(&source)
+            .await
+            .expect("existing metadata")
+            .size_bytes,
+        Some(5)
+    );
+
+    let racing = ProviderPath::parse("racing.txt").expect("racing path");
+    let mut pending = provider
+        .open_writer(&racing, OverwritePolicy::Fail)
+        .await
+        .expect("open racing destination");
+    pending
+        .write_chunk(Bytes::from_static(b"racing destination"))
+        .await
+        .expect("write racing destination");
+    let rename_provider = provider.clone();
+    let rename_source = target.clone();
+    let rename_target = racing.clone();
+    let rename_task = tokio::spawn(async move {
+        rename_provider
+            .rename(&rename_source, &rename_target, OverwritePolicy::Skip)
+            .await
+    });
+    pending.finish().await.expect("commit racing destination");
+    rename_task.await.expect("rename task").expect("skip race");
+    assert!(provider.exists(&target).await.expect("source retained"));
+    assert_eq!(
+        provider
+            .stat(&racing)
+            .await
+            .expect("racing metadata")
+            .size_bytes,
+        Some(18)
+    );
 }
 
 #[tokio::test]

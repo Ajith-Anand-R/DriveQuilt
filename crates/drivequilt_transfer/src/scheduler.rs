@@ -212,27 +212,41 @@ impl TransferEngine {
 
         let max_conc = self.cfg.max_concurrent.max(1);
         let global_sem = Arc::new(Semaphore::new(max_conc));
-        let mut tasks: JoinSet<JobOutcome> = JoinSet::new();
+        let mut tasks: JoinSet<DriveQuiltResult<JobOutcome>> = JoinSet::new();
+        let mut worker_error = None;
 
-        loop {
+        'queue: loop {
             if cancel.is_cancelled() {
                 break;
             }
 
             // Reclaim any finished worker results first.
             while let Some(res) = tasks.try_join_next() {
-                record_outcome(&mut summary, &res);
+                if let Err(err) = record_outcome(&mut summary, res) {
+                    worker_error = Some(err);
+                    break 'queue;
+                }
             }
 
             if global_sem.available_permits() == 0 {
-                if let Some(res) = tasks.join_next().await {
-                    record_outcome(&mut summary, &res);
+                if let Some(res) = tasks.join_next().await
+                    && let Err(err) = record_outcome(&mut summary, res)
+                {
+                    worker_error = Some(err);
+                    break;
                 }
                 continue;
             }
 
             let now = now_epoch_ms();
-            if let Some(job) = self.db.claim_next_transfer_job(now).await? {
+            let next_job = match self.db.claim_next_transfer_job(now).await {
+                Ok(job) => job,
+                Err(err) => {
+                    worker_error = Some(err.into());
+                    break;
+                }
+            };
+            if let Some(job) = next_job {
                 let permit = Arc::clone(&global_sem)
                     .acquire_owned()
                     .await
@@ -249,8 +263,11 @@ impl TransferEngine {
 
             // Nothing ready right now. Wait for active jobs, or sleep briefly if delayed retries exist.
             if !tasks.is_empty() {
-                if let Some(res) = tasks.join_next().await {
-                    record_outcome(&mut summary, &res);
+                if let Some(res) = tasks.join_next().await
+                    && let Err(err) = record_outcome(&mut summary, res)
+                {
+                    worker_error = Some(err);
+                    break;
                 }
                 continue;
             }
@@ -268,7 +285,13 @@ impl TransferEngine {
         }
 
         while let Some(res) = tasks.join_next().await {
-            record_outcome(&mut summary, &res);
+            if let Err(err) = record_outcome(&mut summary, res) {
+                worker_error.get_or_insert(err);
+            }
+        }
+
+        if let Some(err) = worker_error {
+            return Err(err);
         }
 
         Ok(summary)
@@ -321,7 +344,7 @@ impl TransferEngine {
         job: TransferJobRecord,
         cancel: CancellationToken,
         on_event: Option<JobEventCallback>,
-    ) -> JobOutcome {
+    ) -> DriveQuiltResult<JobOutcome> {
         let _permits = match self.acquire_provider_permits(&job).await {
             Ok(p) => p,
             Err(err) => return self.handle_job_failure(&job, &err, on_event.as_ref()).await,
@@ -339,8 +362,7 @@ impl TransferEngine {
         let res = self.run_job_body(&job, &cancel, on_event.as_ref()).await;
         match res {
             Ok((bytes_done, digest)) => {
-                let _ = self
-                    .db
+                self.db
                     .update_transfer_job(
                         job.id.clone(),
                         TransferJobState::Completed,
@@ -351,7 +373,7 @@ impl TransferEngine {
                         job.retry_count,
                         None,
                     )
-                    .await;
+                    .await?;
                 if let Some(cb) = &on_event {
                     cb(
                         &job.id,
@@ -360,11 +382,10 @@ impl TransferEngine {
                         Some(bytes_done),
                     );
                 }
-                JobOutcome::Completed
+                Ok(JobOutcome::Completed)
             }
             Err(DriveQuiltError::TransferCancelled { .. }) => {
-                let _ = self
-                    .db
+                self.db
                     .update_transfer_job(
                         job.id.clone(),
                         TransferJobState::Cancelled,
@@ -375,7 +396,7 @@ impl TransferEngine {
                         job.retry_count,
                         None,
                     )
-                    .await;
+                    .await?;
                 if let Some(cb) = &on_event {
                     cb(
                         &job.id,
@@ -384,7 +405,7 @@ impl TransferEngine {
                         job.total_bytes,
                     );
                 }
-                JobOutcome::Cancelled
+                Ok(JobOutcome::Cancelled)
             }
             Err(err) => self.handle_job_failure(&job, &err, on_event.as_ref()).await,
         }
@@ -521,7 +542,7 @@ impl TransferEngine {
         job: &TransferJobRecord,
         err: &DriveQuiltError,
         on_event: Option<&JobEventCallback>,
-    ) -> JobOutcome {
+    ) -> DriveQuiltResult<JobOutcome> {
         let retryable = is_retryable_error(err) && job.retry_count < self.cfg.max_retries;
         let msg = err.to_string();
         if retryable {
@@ -539,8 +560,7 @@ impl TransferEngine {
                 error = %msg,
                 "transfer job failed transiently; scheduled retry"
             );
-            let _ = self
-                .db
+            self.db
                 .update_transfer_job(
                     job.id.clone(),
                     TransferJobState::Queued,
@@ -551,7 +571,7 @@ impl TransferEngine {
                     next_attempt,
                     Some(retry_at),
                 )
-                .await;
+                .await?;
             if let Some(cb) = on_event {
                 cb(
                     &job.id,
@@ -560,11 +580,10 @@ impl TransferEngine {
                     job.total_bytes,
                 );
             }
-            JobOutcome::Retried
+            Ok(JobOutcome::Retried)
         } else {
             tracing::error!(job_id = %job.id, error = %msg, "transfer job failed permanently");
-            let _ = self
-                .db
+            self.db
                 .update_transfer_job(
                     job.id.clone(),
                     TransferJobState::Failed,
@@ -575,7 +594,7 @@ impl TransferEngine {
                     job.retry_count,
                     None,
                 )
-                .await;
+                .await?;
             if let Some(cb) = on_event {
                 cb(
                     &job.id,
@@ -584,7 +603,7 @@ impl TransferEngine {
                     job.total_bytes,
                 );
             }
-            JobOutcome::Failed
+            Ok(JobOutcome::Failed)
         }
     }
 }
@@ -598,14 +617,17 @@ enum JobOutcome {
 
 fn record_outcome(
     summary: &mut TransferEngineSummary,
-    res: &Result<JobOutcome, tokio::task::JoinError>,
-) {
-    match res {
-        Ok(JobOutcome::Completed) => summary.completed = summary.completed.saturating_add(1),
-        Ok(JobOutcome::Retried) => summary.retried = summary.retried.saturating_add(1),
-        Ok(JobOutcome::Failed) | Err(_) => summary.failed = summary.failed.saturating_add(1),
-        Ok(JobOutcome::Cancelled) => summary.cancelled = summary.cancelled.saturating_add(1),
+    res: Result<DriveQuiltResult<JobOutcome>, tokio::task::JoinError>,
+) -> DriveQuiltResult<()> {
+    let outcome =
+        res.map_err(|err| DriveQuiltError::Internal(format!("transfer worker failed: {err}")))??;
+    match outcome {
+        JobOutcome::Completed => summary.completed = summary.completed.saturating_add(1),
+        JobOutcome::Retried => summary.retried = summary.retried.saturating_add(1),
+        JobOutcome::Failed => summary.failed = summary.failed.saturating_add(1),
+        JobOutcome::Cancelled => summary.cancelled = summary.cancelled.saturating_add(1),
     }
+    Ok(())
 }
 
 /// Computes a jittered exponential retry delay using `backon::ExponentialBuilder`.
@@ -662,4 +684,26 @@ fn now_epoch_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
     i64::try_from(secs.as_millis()).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{JobOutcome, TransferEngineSummary, record_outcome};
+    use drivequilt_core::DriveQuiltError;
+
+    #[test]
+    fn failed_journal_update_is_not_counted_as_completed() {
+        let mut summary = TransferEngineSummary::default();
+        let result = record_outcome(
+            &mut summary,
+            Ok(Err(DriveQuiltError::Internal(
+                "journal unavailable".to_owned(),
+            ))),
+        );
+        assert!(matches!(result, Err(DriveQuiltError::Internal(_))));
+        assert_eq!(summary.completed, 0);
+        assert_eq!(summary.failed, 0);
+        assert!(record_outcome(&mut summary, Ok(Ok(JobOutcome::Completed))).is_ok());
+        assert_eq!(summary.completed, 1);
+    }
 }

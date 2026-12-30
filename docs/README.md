@@ -4,6 +4,8 @@
 
 > **Status Legend:** Every document distinguishes **Implemented** (verified in codebase), **Verified** (executed directly in Phase 0–2 checks), **Planned** (future phase specification), and **Target** (provisional engineering goal, not yet measured).
 
+> **Current audit:** Historical phase reports and design specifications below contain claims that do not match the present app wiring. Use [the final product audit](audit/FINAL_PRODUCT_AUDIT.md), [feature matrix](audit/FEATURE_COMPLETENESS_MATRIX.md), and [production readiness decision](audit/PRODUCTION_READINESS.md) for the current evidence and limitations.
+
 ## Phase Reports & Plans
 
 - [PHASE_0_REPORT.md](PHASE_0_REPORT.md) — Complete Phase 0 audit, compatibility results, quality gates, and approval items.
