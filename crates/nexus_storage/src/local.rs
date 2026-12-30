@@ -245,6 +245,8 @@ impl StorageProvider for LocalFsProvider {
             used_bytes: None,
             available_bytes: None,
             is_shared: false,
+            status: nexus_core::QuotaStatus::Unknown,
+            retrieved_at: None,
         })
     }
 

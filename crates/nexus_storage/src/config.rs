@@ -1,23 +1,33 @@
-//! Minimal secret-free TOML configuration store for Phase 1 providers.
+//! Secret-free TOML configuration store (`schema_version = 2`, reads `v1` seamlessly).
+//!
+//! Stores **only** non-secret provider metadata and opaque credential vault references.
+//! Passwords, OAuth client secrets, access tokens, and refresh tokens NEVER appear here.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use nexus_core::{NexusError, NexusResult, ProviderId};
+use nexus_auth::{CredentialId, GoogleDriveScope};
+use nexus_core::{AccountId, NexusError, NexusResult, ProviderId};
 use serde::{Deserialize, Serialize};
 
 /// Current configuration schema version.
-pub const CONFIG_SCHEMA_VERSION: u32 = 1;
+pub const CONFIG_SCHEMA_VERSION: u32 = 2;
 
 /// Root configuration document stored as TOML (contains **zero** credentials).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct NexusConfig {
-    /// Configuration schema version.
+    /// Configuration schema version (`1` or `2` supported on load).
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
     /// Registered local filesystem providers.
     #[serde(default)]
     pub local_providers: Vec<LocalProviderConfig>,
+    /// Registered Google Drive provider accounts (tokens stored in OS keyring).
+    #[serde(default)]
+    pub gdrive_providers: Vec<GdriveAccountConfig>,
+    /// Registered `WebDAV` / Alpha Cloud provider accounts (passwords stored in OS keyring).
+    #[serde(default)]
+    pub webdav_providers: Vec<WebdavAccountConfig>,
 }
 
 const fn default_schema_version() -> u32 {
@@ -29,6 +39,8 @@ impl Default for NexusConfig {
         Self {
             schema_version: CONFIG_SCHEMA_VERSION,
             local_providers: Vec::new(),
+            gdrive_providers: Vec::new(),
+            webdav_providers: Vec::new(),
         }
     }
 }
@@ -44,24 +56,84 @@ pub struct LocalProviderConfig {
     pub root_path: PathBuf,
 }
 
+/// Non-secret configuration entry for a Google Drive account.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GdriveAccountConfig {
+    /// Stable provider slug (e.g., `personal`, `college`).
+    pub id: ProviderId,
+    /// Human-readable display name.
+    pub name: String,
+    /// Unique internal account identifier (`UUIDv7`).
+    pub account_id: AccountId,
+    /// Credential vault key referencing the OAuth token bundle.
+    pub credential_ref: CredentialId,
+    /// Vault key referencing the BYO Google Desktop OAuth client configuration.
+    pub oauth_client_ref: CredentialId,
+    /// Selected Google Drive permission scope.
+    #[serde(default)]
+    pub scope: GoogleDriveScope,
+    /// Optional Shared Drive ID.
+    #[serde(default)]
+    pub drive_id: Option<String>,
+    /// Cached non-secret remote Google email address (for duplicate account awareness).
+    #[serde(default)]
+    pub remote_email: Option<String>,
+    /// Cached non-secret remote Drive permission ID.
+    #[serde(default)]
+    pub remote_permission_id: Option<String>,
+}
+
+/// Non-secret configuration entry for a `WebDAV` or Alpha Cloud account.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WebdavAccountConfig {
+    /// Stable provider slug (e.g., `alpha-cloud`, `nas`).
+    pub id: ProviderId,
+    /// Human-readable display name.
+    pub name: String,
+    /// Unique internal account identifier (`UUIDv7`).
+    pub account_id: AccountId,
+    /// Server endpoint URL.
+    pub endpoint: String,
+    /// Optional remote root directory prefix.
+    #[serde(default = "default_dav_root")]
+    pub root: String,
+    /// Non-secret username for HTTP Basic authentication.
+    pub username: String,
+    /// Credential vault key referencing the password / App Password.
+    pub credential_ref: CredentialId,
+    /// Explicitly permit plaintext `http://` endpoints.
+    #[serde(default)]
+    pub allow_insecure_http: bool,
+    /// Disable `Depth: infinity` `PROPFIND` requests.
+    #[serde(default = "default_true")]
+    pub disable_depth_infinity: bool,
+    /// Indicates an Alpha Cloud server (`/dav/`).
+    #[serde(default)]
+    pub is_alpha_cloud: bool,
+}
+
+fn default_dav_root() -> String {
+    "/".to_owned()
+}
+
+const fn default_true() -> bool {
+    true
+}
+
 impl NexusConfig {
-    /// Validates schema version, duplicate IDs, and non-empty fields.
+    /// Validates schema version, global uniqueness of provider IDs, and required fields.
     pub fn validate(&self) -> NexusResult<()> {
-        if self.schema_version != CONFIG_SCHEMA_VERSION {
+        if self.schema_version != 1 && self.schema_version != CONFIG_SCHEMA_VERSION {
             return Err(NexusError::InvalidConfig {
                 reason: format!(
-                    "unsupported config schema_version {} (expected {CONFIG_SCHEMA_VERSION})",
+                    "unsupported config schema_version {} (supported: 1, {CONFIG_SCHEMA_VERSION})",
                     self.schema_version
                 ),
             });
         }
         let mut seen = BTreeSet::new();
         for p in &self.local_providers {
-            if !seen.insert(p.id.clone()) {
-                return Err(NexusError::DuplicateProvider {
-                    provider: p.id.to_string(),
-                });
-            }
+            ensure_unique_id(&mut seen, &p.id)?;
             if p.name.trim().is_empty() {
                 return Err(NexusError::InvalidConfig {
                     reason: format!("provider '{}' display name cannot be empty", p.id),
@@ -73,18 +145,63 @@ impl NexusConfig {
                 });
             }
         }
+        for p in &self.gdrive_providers {
+            ensure_unique_id(&mut seen, &p.id)?;
+            if p.name.trim().is_empty() {
+                return Err(NexusError::InvalidConfig {
+                    reason: format!("gdrive provider '{}' display name cannot be empty", p.id),
+                });
+            }
+        }
+        for p in &self.webdav_providers {
+            ensure_unique_id(&mut seen, &p.id)?;
+            if p.endpoint.trim().is_empty() || p.username.trim().is_empty() {
+                return Err(NexusError::InvalidConfig {
+                    reason: format!(
+                        "webdav provider '{}' endpoint and username cannot be empty",
+                        p.id
+                    ),
+                });
+            }
+        }
         Ok(())
     }
 
-    /// Adds a local provider entry after checking for duplicate IDs.
+    /// Adds a local provider entry after checking global uniqueness of provider IDs.
     pub fn add_local(&mut self, entry: LocalProviderConfig) -> NexusResult<()> {
-        if self.local_providers.iter().any(|p| p.id == entry.id) {
-            return Err(NexusError::DuplicateProvider {
-                provider: entry.id.to_string(),
-            });
-        }
+        self.ensure_id_unused(&entry.id)?;
+        self.schema_version = CONFIG_SCHEMA_VERSION;
         self.local_providers.push(entry);
         self.validate()
+    }
+
+    /// Adds a Google Drive provider entry after checking global uniqueness of provider IDs.
+    pub fn add_gdrive(&mut self, entry: GdriveAccountConfig) -> NexusResult<()> {
+        self.ensure_id_unused(&entry.id)?;
+        self.schema_version = CONFIG_SCHEMA_VERSION;
+        self.gdrive_providers.push(entry);
+        self.validate()
+    }
+
+    /// Adds a `WebDAV` / Alpha Cloud provider entry after checking global uniqueness of provider IDs.
+    pub fn add_webdav(&mut self, entry: WebdavAccountConfig) -> NexusResult<()> {
+        self.ensure_id_unused(&entry.id)?;
+        self.schema_version = CONFIG_SCHEMA_VERSION;
+        self.webdav_providers.push(entry);
+        self.validate()
+    }
+
+    fn ensure_id_unused(&self, id: &ProviderId) -> NexusResult<()> {
+        let exists = self.local_providers.iter().any(|p| &p.id == id)
+            || self.gdrive_providers.iter().any(|p| &p.id == id)
+            || self.webdav_providers.iter().any(|p| &p.id == id);
+        if exists {
+            Err(NexusError::DuplicateProvider {
+                provider: id.to_string(),
+            })
+        } else {
+            Ok(())
+        }
     }
 
     /// Removes a local provider entry by identifier.
@@ -97,10 +214,65 @@ impl NexusConfig {
         Ok(self.local_providers.remove(pos))
     }
 
+    /// Removes a Google Drive provider entry by identifier.
+    pub fn remove_gdrive(&mut self, id: &ProviderId) -> NexusResult<GdriveAccountConfig> {
+        let Some(pos) = self.gdrive_providers.iter().position(|p| &p.id == id) else {
+            return Err(NexusError::UnknownProvider {
+                provider: id.to_string(),
+            });
+        };
+        Ok(self.gdrive_providers.remove(pos))
+    }
+
+    /// Removes a `WebDAV` provider entry by identifier.
+    pub fn remove_webdav(&mut self, id: &ProviderId) -> NexusResult<WebdavAccountConfig> {
+        let Some(pos) = self.webdav_providers.iter().position(|p| &p.id == id) else {
+            return Err(NexusError::UnknownProvider {
+                provider: id.to_string(),
+            });
+        };
+        Ok(self.webdav_providers.remove(pos))
+    }
+
+    /// Removes any configured provider by identifier (returns removed credential ref if any).
+    pub fn remove_any(&mut self, id: &ProviderId) -> NexusResult<Option<CredentialId>> {
+        if let Ok(local) = self.remove_local(id) {
+            let _ = local;
+            return Ok(None);
+        }
+        if let Ok(gd) = self.remove_gdrive(id) {
+            return Ok(Some(gd.credential_ref));
+        }
+        if let Ok(wd) = self.remove_webdav(id) {
+            return Ok(Some(wd.credential_ref));
+        }
+        Err(NexusError::UnknownProvider {
+            provider: id.to_string(),
+        })
+    }
+
     /// Finds a local provider entry by identifier.
     #[must_use]
     pub fn find_local(&self, id: &ProviderId) -> Option<&LocalProviderConfig> {
         self.local_providers.iter().find(|p| &p.id == id)
+    }
+
+    /// Finds a Google Drive provider entry by identifier.
+    #[must_use]
+    pub fn find_gdrive(&self, id: &ProviderId) -> Option<&GdriveAccountConfig> {
+        self.gdrive_providers.iter().find(|p| &p.id == id)
+    }
+
+    /// Finds a Google Drive provider entry mutably by identifier.
+    #[must_use]
+    pub fn find_gdrive_mut(&mut self, id: &ProviderId) -> Option<&mut GdriveAccountConfig> {
+        self.gdrive_providers.iter_mut().find(|p| &p.id == id)
+    }
+
+    /// Finds a `WebDAV` provider entry by identifier.
+    #[must_use]
+    pub fn find_webdav(&self, id: &ProviderId) -> Option<&WebdavAccountConfig> {
+        self.webdav_providers.iter().find(|p| &p.id == id)
     }
 
     /// Loads configuration from `path`, returning default empty config if the file does not exist.
@@ -149,13 +321,17 @@ impl NexusConfig {
     }
 }
 
+fn ensure_unique_id(seen: &mut BTreeSet<ProviderId>, id: &ProviderId) -> NexusResult<()> {
+    if seen.insert(id.clone()) {
+        Ok(())
+    } else {
+        Err(NexusError::DuplicateProvider {
+            provider: id.to_string(),
+        })
+    }
+}
+
 /// Resolves the default OS-appropriate configuration file path for Alpha Nexus.
-///
-/// Respects:
-/// - `ALPHA_NEXUS_CONFIG` override if set
-/// - Windows: `%APPDATA%\alpha-nexus\config.toml`
-/// - Linux/BSD: `$XDG_CONFIG_HOME/alpha-nexus/config.toml` or `~/.config/alpha-nexus/config.toml`
-/// - macOS: `~/Library/Application Support/alpha-nexus/config.toml`
 pub fn default_config_path() -> NexusResult<PathBuf> {
     if let Ok(explicit) = std::env::var("ALPHA_NEXUS_CONFIG")
         && !explicit.trim().is_empty()
