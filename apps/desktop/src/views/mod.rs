@@ -579,6 +579,25 @@ fn build_statusbar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
 
     let provider_count = app.dashboard.as_ref().map_or(0, |d| d.providers.len());
 
+    let stream_pill: Element<'_, Message> = if let Some(ref s) = app.active_stream {
+        button(
+            row![
+                icons::icon(Icon::Play, 11.0, t.accent),
+                text(format!("Streaming · Stop ({})", s.bind_addr))
+                    .size(FS_MICRO)
+                    .color(t.accent),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .padding([2, 8])
+        .style(theme::btn_ghost(dark, true))
+        .on_press(Message::StopMediaStream)
+        .into()
+    } else {
+        space().width(0).into()
+    };
+
     container(
         row![
             status_dot(dot_color, 7.0),
@@ -592,6 +611,7 @@ fn build_statusbar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
                     t.text_muted
                 })
                 .width(Length::Fill),
+            stream_pill,
             text(format!(
                 "{provider_count} provider(s) · v{}",
                 env!("CARGO_PKG_VERSION")

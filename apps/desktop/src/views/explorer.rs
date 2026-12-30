@@ -914,6 +914,14 @@ pub(crate) fn context_menu_overlay(
             Message::RequestPreview(entry.clone()),
             false,
         ));
+        if crate::backend::is_streamable_media(&entry.name) {
+            items = items.push(menu_btn(
+                Icon::Play,
+                "Stream / Play",
+                Message::StartMediaStream(entry.virtual_path.clone()),
+                false,
+            ));
+        }
         items = items.push(menu_btn(
             Icon::Download,
             "Download to Computer…",

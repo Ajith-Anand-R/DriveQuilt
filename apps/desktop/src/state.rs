@@ -1491,6 +1491,8 @@ fn handle_key(app: &mut DriveQuiltApp, key: &Key) -> Task<Message> {
         app.notifications_open = false;
         app.confirm_dialog = None;
         app.connect_modal = None;
+        app.create_pool_modal = false;
+        app.create_sync_modal = false;
         app.new_folder_open = false;
         return Task::none();
     }
@@ -1519,7 +1521,10 @@ fn handle_key(app: &mut DriveQuiltApp, key: &Key) -> Task<Message> {
                 "4" => return update(app, Message::SwitchTab(NavTab::Search)),
                 "5" => return update(app, Message::SwitchTab(NavTab::Transfers)),
                 "6" => return update(app, Message::SwitchTab(NavTab::Storage)),
-                "7" => return update(app, Message::SwitchTab(NavTab::Analytics)),
+                "7" => return update(app, Message::SwitchTab(NavTab::Pools)),
+                "8" => return update(app, Message::SwitchTab(NavTab::Sync)),
+                "9" => return update(app, Message::SwitchTab(NavTab::Vault)),
+                "0" => return update(app, Message::SwitchTab(NavTab::Analytics)),
                 "," => return update(app, Message::SwitchTab(NavTab::Settings)),
                 _ => {}
             }

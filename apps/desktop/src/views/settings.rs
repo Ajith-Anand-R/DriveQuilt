@@ -20,7 +20,7 @@ const SHORTCUTS: [(&str, &str); 9] = [
     ("Ctrl + A", "Select all entries in Explorer"),
     ("Delete", "Confirm delete selected items"),
     ("Escape", "Close menus, dialogs, or modals"),
-    ("Ctrl + 1 .. 7", "Jump between primary views"),
+    ("Ctrl + 1 .. 9, 0", "Jump between primary views"),
     ("Ctrl + ,", "Open Settings"),
     ("Right-click / ⋮", "Open file context menu"),
 ];
