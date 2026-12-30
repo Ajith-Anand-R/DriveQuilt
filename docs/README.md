@@ -11,7 +11,9 @@
 - [PHASE_1_REPORT.md](PHASE_1_REPORT.md) — Phase 1 implementation report, tests, benchmarks, and live CLI demo.
 - [PHASE_2_EXECUTION_PLAN.md](PHASE_2_EXECUTION_PLAN.md) — Phase 2 execution plan (completed).
 - [PHASE_2_REPORT.md](PHASE_2_REPORT.md) — Phase 2 implementation report, auth/cloud verification, benchmarks, and Alpha Cloud status.
-- [PHASE_3_EXECUTION_PLAN.md](PHASE_3_EXECUTION_PLAN.md) — Phase 3 execution plan (SQLite + Rusqlite + FTS5; awaiting owner approval).
+- [PHASE_3_EXECUTION_PLAN.md](PHASE_3_EXECUTION_PLAN.md) — Phase 3 execution plan (completed).
+- [PHASE_3_REPORT.md](PHASE_3_REPORT.md) — Phase 3 implementation report, 10k/100k/1M benchmarks, and Git SHA-256 backup/investigation.
+- [PHASE_4_EXECUTION_PLAN.md](PHASE_4_EXECUTION_PLAN.md) — Phase 4 execution plan (persistent transfer engine; awaiting owner approval).
 
 ## Product (`docs/product/`)
 
@@ -99,6 +101,7 @@
 - [PERFORMANCE_TARGETS.md](performance/PERFORMANCE_TARGETS.md)
 - [PHASE_1_BENCHMARKS.md](performance/PHASE_1_BENCHMARKS.md)
 - [PHASE_2_BENCHMARKS.md](performance/PHASE_2_BENCHMARKS.md)
+- [PHASE_3_BENCHMARKS.md](performance/PHASE_3_BENCHMARKS.md)
 - [BENCHMARK_PLAN.md](performance/BENCHMARK_PLAN.md)
 - [MEMORY_BUDGET.md](performance/MEMORY_BUDGET.md)
 - [CPU_BUDGET.md](performance/CPU_BUDGET.md)

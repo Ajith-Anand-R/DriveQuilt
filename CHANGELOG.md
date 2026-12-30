@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Phase 3 — Unified Namespace, SQLite WAL & FTS5 Metadata Search (2026-12-30)
+
+- Added `nexus_metadata` crate: `rusqlite 0.44.0` (`bundled-full` + `cache`, `default-features = false`), dedicated single-writer WAL actor + concurrent read-only readers, versioned forward-only migrations (`0001_initial.sql`), strict partial unique indexes for nullable Google Drive `native_id`, atomic FTS5 trigger sync, `PRAGMA quick_check(1)` corruption quarantine/recovery, and Spacedrive-inspired tiered indexer (`Shallow`, `Content` fast partial/full `blake3` fingerprint, `Deep` reserved) with `index_runs` checkpointing.
+- Added `nexus_search` crate: structured query parser (`ext:`, `account:`, `kind:`, `size:`, `offline:`, `trashed:`, quoted phrases, safe FTS5 escaping) and paginated flat-memory search engine with bounded BM25 ranking (`RANK_CANDIDATE_WINDOW = 2_000`).
+- Extended `alpha-nexus` CLI with `--db`, `index`, `search`, and `stats`.
+- Benchmarked at **10,000 / 100,000 / 1,000,000** records in isolated release processes: 1M ingested at `21,882 rows/s` (`394.83 MiB` DB, `12.56 ms` fast open, `76.97 MiB` query Peak RSS); bounded BM25 tuning cut broad 100k-hit p95 latency **12×–24×** (`225–285 ms` → **`10.7–23.1 ms`**, selective **`0.31 ms`**).
+- Verified `38/38` tests (`cargo nextest`), `clippy -D warnings`, `doc -D warnings`, `cargo deny check`, `cargo audit` (`0` vulnerabilities / 388 crates).
+- Investigated Git object-format mismatch (`origin` = `sha256` empty repo vs local `sha1`), created verified backup bundle, and verified lossless dry-run `fast-export`/`fast-import` (15/15 commits, `fsck --strict` exit `0`) without modifying the active repo.
+- Added `docs/PHASE_3_REPORT.md`, `docs/performance/PHASE_3_BENCHMARKS.md`, and `docs/PHASE_4_EXECUTION_PLAN.md`.
+
 ### Phase 2 — Real Cloud Storage Integration (2026-12-30)
 
 - Added `nexus_auth` crate: typed `CredentialId`, `GoogleDriveScope` (`drive.file` default / `drive` opt-in), `OAuthClientConfig`, redacted `AuthTokenSet`, `AuthState`, `CredentialStore` (`OsKeyringStore` via `keyring 4.2.0` + `InMemoryCredentialStore`), PKCE `S256` + CSPRNG `state` + loopback listener (`127.0.0.1:0`), single-flight `TokenManager`, and `rpassword` secret prompting.

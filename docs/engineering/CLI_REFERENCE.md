@@ -1,9 +1,10 @@
 # Alpha Nexus CLI Reference (`alpha-nexus`)
 
-Version: `0.1.0-alpha.2` (Phase 2 — Cloud Storage Integration).
+Version: `0.1.0-alpha.3` (Phase 3 — Unified Namespace, SQLite WAL & FTS5 Search).
 
 ## Global Options
 - `--config <PATH>`: Override configuration file path (defaults to `ALPHA_NEXUS_CONFIG`, `%APPDATA%\alpha-nexus\config.toml` on Windows, `$XDG_CONFIG_HOME/alpha-nexus/config.toml` on Linux, `~/Library/Application Support/alpha-nexus/config.toml` on macOS).
+- `--db <PATH>`: Override metadata SQLite database path (defaults to `ALPHA_NEXUS_DB`, `%LOCALAPPDATA%\alpha-nexus\metadata.db` on Windows, `$XDG_DATA_HOME/alpha-nexus/metadata.db` on Linux, `~/Library/Application Support/alpha-nexus/metadata.db` on macOS).
 - `--json`: Emit machine-readable JSON output to `stdout` (secrets are never included).
 - `-h, --help`: Display command help and usage examples.
 - `-V, --version`: Display CLI version.
@@ -38,6 +39,9 @@ Logs and transfer progress are written strictly to `stderr`. Command results and
 | `alpha-nexus provider remove <id>` | Unregister a provider from config and remove its local vault credential (never deletes remote/local files) |
 | `alpha-nexus provider info <id>` | Display capabilities, location, health, and quota info |
 | `alpha-nexus storage summary` | Display combined quota estimate, honestly marking incomplete/unknown quotas and deduplicating shared Google identities |
+| `alpha-nexus index [virtual_path] [--mode shallow\|content] [--batch-size N] [--no-prune]` | Index metadata (or fast partial/full BLAKE3 content identity) into the local SQLite WAL + FTS5 database |
+| `alpha-nexus search <query> [--limit N] [--offset N]` | Global SQLite FTS5 search (`ext:`, `account:`, `kind:`, `size:`, `offline:`, `trashed:`; works offline, `limit <= 100`) |
+| `alpha-nexus stats` | Display metadata DB schema version, online/offline accounts, entry counts, duplicate-size candidates, and disk footprint |
 | `alpha-nexus ls [virtual_path]` | List namespace root `/` or direct entries of a virtual directory |
 | `alpha-nexus stat <virtual_path>` | Show normalized metadata (kind, size, stable file ID if supported, modification timestamp) |
 | `alpha-nexus mkdir <virtual_path>` | Create a directory inside a registered provider |
