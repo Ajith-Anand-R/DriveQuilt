@@ -13,7 +13,7 @@ pub use error::{NexusError, NexusResult, Redacted};
 pub use ids::{AccountId, DirId, FileId, ProviderId, ProviderKind};
 pub use metadata::{
     Checksum, ChecksumAlgorithm, EntryKind, EntryMetadata, ProviderCapabilities,
-    ProviderDescriptor, ProviderHealth, QuotaInfo,
+    ProviderDescriptor, ProviderHealth, QuotaInfo, QuotaStatus,
 };
 pub use path::{ProviderPath, VirtualPath, is_windows_unsafe_segment};
 pub use transfer::{

@@ -127,10 +127,23 @@ pub struct ProviderCapabilities {
     pub stable_file_ids: bool,
 }
 
+/// Availability status of a provider's reported storage quota.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuotaStatus {
+    /// Fixed capacity quota was reported by the provider.
+    Available,
+    /// Provider does not enforce or expose a fixed capacity limit (e.g., pay-as-you-go / unlimited).
+    Unlimited,
+    /// Quota could not be determined or is not supported by this provider.
+    #[default]
+    Unknown,
+}
+
 /// Storage capacity quota information reported by a provider.
 ///
-/// Fields are optional because some providers (e.g., S3 pay-as-you-go, memory backends)
-/// do not expose fixed capacity limits.
+/// Fields are optional because some providers (e.g., S3 pay-as-you-go, memory backends,
+/// or accounts without quota APIs) do not expose fixed capacity limits.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuotaInfo {
     /// Total nominal capacity in bytes, if fixed and known.
@@ -141,6 +154,12 @@ pub struct QuotaInfo {
     pub available_bytes: Option<u64>,
     /// `true` if quota is shared with non-file services (e.g., Google Gmail + Photos + Drive).
     pub is_shared: bool,
+    /// Quota availability classification.
+    #[serde(default)]
+    pub status: QuotaStatus,
+    /// UTC timestamp when this quota snapshot was retrieved.
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub retrieved_at: Option<OffsetDateTime>,
 }
 
 /// Live health status of a registered storage provider.
