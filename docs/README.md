@@ -15,7 +15,9 @@
 - [PHASE_3_REPORT.md](PHASE_3_REPORT.md) — Phase 3 implementation report, 10k/100k/1M benchmarks, and Git SHA-256 backup/investigation.
 - [PHASE_4_EXECUTION_PLAN.md](PHASE_4_EXECUTION_PLAN.md) — Phase 4 execution plan (completed).
 - [PHASE_4_REPORT.md](PHASE_4_REPORT.md) — Phase 4 implementation report (durable transfer engine, `backon`, `indicatif`, safe `move`).
-- [PHASE_5_EXECUTION_PLAN.md](PHASE_5_EXECUTION_PLAN.md) — Phase 5 execution plan (`Iced` native desktop UI; awaiting owner approval).
+- [PHASE_5_EXECUTION_PLAN.md](PHASE_5_EXECUTION_PLAN.md) — Phase 5 execution plan (completed).
+- [PHASE_5_REPORT.md](PHASE_5_REPORT.md) — Phase 5 implementation report (`Iced 0.14.0` desktop app, `rfd`, 16.52 MiB binary).
+- [PHASE_6_EXECUTION_PLAN.md](PHASE_6_EXECUTION_PLAN.md) — Phase 6 execution plan (smart storage pooling & dedup; awaiting owner approval).
 
 ## Product (`docs/product/`)
 

@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Phase 5 — Native Desktop UI (`Iced`) (2026-12-30)
+
+- Added `apps/desktop` (`drivequilt-desktop`) using `iced 0.14.0` (`MIT`, `tokio` feature) and `rfd 0.18.0` (`MIT`) — zero Electron, Node.js, or bundled WebView (`16.52 MiB` stripped release binary).
+- Implemented non-blocking Tokio async backend bridge (`src/backend.rs`), Elm-architecture state machine (`src/state.rs`), Light/Dark Slate+Indigo theme (`src/theme.rs`), formatting helpers (`src/format.rs`), and 5 views: **Storage Dashboard**, **Unified File Explorer** (with offline SQLite fallback & two-step delete confirmation), **Global Search** (FTS5 paginated), **Transfer Manager**, and **Accounts & Settings**.
+- Verified `46/46` tests (`cargo nextest`), `clippy -D warnings`, `doc -D warnings`, `cargo deny check`, `cargo audit` (`0` vulnerabilities / 631 crates; 6 allowed non-CVE transitive warnings documented).
+- Added `docs/PHASE_5_REPORT.md` and `docs/PHASE_6_EXECUTION_PLAN.md`.
+
 ### Phase 4 — Persistent Transfer Engine & Durable Job Scheduler (2026-12-30)
 
 - Added `drivequilt_transfer` crate reusing `drivequilt_metadata`'s `transfer_jobs` SQLite table, `drivequilt_storage` streaming/BLAKE3 primitives, `backon 1.7.1` (`Apache-2.0`, jittered exponential backoff), and `indicatif 0.18.6` (`MIT`, CLI progress bars).

@@ -4,9 +4,9 @@
 
 DriveQuilt is an open-source universal storage manager built in Rust by Alpha Innovations. It connects, organizes, searches, backs up, and transfers files across cloud storage accounts, personal servers (including Alpha Cloud), object storage, network protocols, and physical drives through a single native application.
 
-> **Project Status: Phase 4 Complete (`0.1.0-alpha.4` — SQLite FTS5 Search & Persistent Transfer Manager; Awaiting Owner Approval for Phase 5)**
+> **Project Status: Phase 5 Complete (`0.1.0-alpha.5` — Native `Iced` Desktop UI; Awaiting Owner Approval for Phase 6)**
 >
-> DriveQuilt now provides a working local, in-memory, Google Drive v3 (BYO Desktop OAuth2 PKCE + OS keyring), WebDAV, and Alpha Cloud v7.0 (`/dav/`) storage engine, SQLite WAL + FTS5 metadata indexing/search (benchmarked up to **1,000,000 records** at **`10.7–23.1 ms` p95** broad / **`0.3 ms` p95** selective), a persistent SQLite-backed transfer queue with `backon` jittered exponential retries, crash recovery, and verified non-destructive cross-provider `move`, plus the `drivequilt` CLI (`indicatif` progress bars). The native Iced desktop UI is planned for Phase 5.
+> DriveQuilt now ships both the **`drivequilt` CLI (`10.26 MiB`)** and the native GPU-accelerated **`drivequilt-desktop` GUI (`16.52 MiB`, `iced 0.14.0` + `rfd 0.18.0`, zero Electron/Node/WebView)** — complete with local, Google Drive v3 (BYO OAuth2 PKCE + OS keyring), WebDAV, and Alpha Cloud v7.0 (`/dav/`) storage, SQLite WAL + FTS5 search (**`10.7–23.1 ms` p95** broad / **`0.3 ms` p95** selective at **1,000,000 records**), and a persistent transfer manager with `backon` retries, crash recovery, and safe cross-provider `move`.
 
 ## Core Principles
 
