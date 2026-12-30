@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/nexus_core",
+    "crates/nexus_auth",
     "crates/nexus_storage",
     "crates/nexus_testkit",
     "apps/cli",
@@ -11,7 +12,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition = "2024"
 rust-version = "1.95"
 authors = ["Alpha Innovations"]
@@ -24,30 +25,44 @@ publish = false
 [workspace.dependencies]
 # Internal workspace crates
 nexus_core = { path = "crates/nexus_core" }
+nexus_auth = { path = "crates/nexus_auth" }
 nexus_storage = { path = "crates/nexus_storage" }
+nexus_testkit = { path = "crates/nexus_testkit" }
 
 # Core runtime, errors, serialization, observability (verified 2026-12-30 on crates.io)
 async-trait = "0.1.95"
+base64 = "0.23.1"
 blake3 = "1.8.9"
 bytes = "1.12.2"
 clap = { version = "4.6.10", features = ["derive"] }
 futures = "0.3.34"
+keyring = "4.2.0"
+open = "5.4.5"
+rand = "0.10.5"
+reqwest = { version = "0.13.6", default-features = false, features = ["rustls", "json", "stream", "multipart", "form"] }
+rpassword = "8.0.0"
+secrecy = "0.10.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11.3"
+subtle = "2.6.1"
 thiserror = "2.0.27"
 time = { version = "0.3.55", features = ["serde", "formatting", "parsing"] }
-tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time", "signal", "process"] }
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time", "signal", "process", "net"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
 toml = "1.2.3"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt"] }
+url = "2.5.9"
 uuid = { version = "1.30.0", features = ["v4", "v7", "serde"] }
+zeroize = { version = "1.9.2", features = ["derive"] }
 
 # Storage abstraction (verified 2026-12-30; MSRV 1.95)
-opendal = { version = "0.60.0", default-features = false, features = ["services-memory", "services-fs", "executors-tokio"] }
+opendal = { version = "0.60.0", default-features = false, features = ["services-memory", "services-fs", "services-webdav", "executors-tokio", "http-transport-reqwest-rustls"] }
 
 # Testing & benchmarking (dev-dependencies)
 assert_cmd = "2.2.2"
+axum = "0.8.9"
 criterion = "0.8.2"
 predicates = "3.1.4"
 proptest = "1.12.0"
@@ -70,7 +85,6 @@ unimplemented = "warn"
 dbg_macro = "warn"
 print_stdout = "warn"
 print_stderr = "warn"
-# Pragmatic allows for readability across domain & async code
 module_name_repetitions = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
