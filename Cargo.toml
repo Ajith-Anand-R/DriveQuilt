@@ -4,6 +4,8 @@ members = [
     "crates/nexus_core",
     "crates/nexus_auth",
     "crates/nexus_storage",
+    "crates/nexus_metadata",
+    "crates/nexus_search",
     "crates/nexus_testkit",
     "apps/cli",
 ]
@@ -12,7 +14,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 edition = "2024"
 rust-version = "1.95"
 authors = ["Alpha Innovations"]
@@ -27,6 +29,8 @@ publish = false
 nexus_core = { path = "crates/nexus_core" }
 nexus_auth = { path = "crates/nexus_auth" }
 nexus_storage = { path = "crates/nexus_storage" }
+nexus_metadata = { path = "crates/nexus_metadata" }
+nexus_search = { path = "crates/nexus_search" }
 nexus_testkit = { path = "crates/nexus_testkit" }
 
 # Core runtime, errors, serialization, observability (verified 2026-12-30 on crates.io)
@@ -41,6 +45,7 @@ open = "5.4.5"
 rand = "0.10.5"
 reqwest = { version = "0.13.6", default-features = false, features = ["rustls", "json", "stream", "multipart", "form"] }
 rpassword = "8.0.0"
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled-full", "cache"] }
 secrecy = "0.10.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
