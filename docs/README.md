@@ -7,7 +7,9 @@
 ## Phase Reports & Plans
 
 - [PHASE_0_REPORT.md](PHASE_0_REPORT.md) — Complete Phase 0 audit, compatibility results, quality gates, and approval items.
-- [PHASE_1_EXECUTION_PLAN.md](PHASE_1_EXECUTION_PLAN.md) — Exact execution plan for Phase 1 (awaiting owner approval).
+- [PHASE_1_EXECUTION_PLAN.md](PHASE_1_EXECUTION_PLAN.md) — Phase 1 implementation plan (completed).
+- [PHASE_1_REPORT.md](PHASE_1_REPORT.md) — Phase 1 implementation report, tests, benchmarks, and live CLI demo.
+- [PHASE_2_EXECUTION_PLAN.md](PHASE_2_EXECUTION_PLAN.md) — Phase 2 execution plan (awaiting owner approval).
 
 ## Product (`docs/product/`)
 
@@ -53,6 +55,7 @@
 - [API_CONVENTIONS.md](engineering/API_CONVENTIONS.md)
 - [GIT_WORKFLOW.md](engineering/GIT_WORKFLOW.md)
 - [CI_CD.md](engineering/CI_CD.md)
+- [CLI_REFERENCE.md](engineering/CLI_REFERENCE.md)
 - [DEVELOPMENT_WORKFLOW.md](engineering/DEVELOPMENT_WORKFLOW.md)
 - [TECHNICAL_DEBT.md](engineering/TECHNICAL_DEBT.md)
 - [RISK_REGISTER.md](engineering/RISK_REGISTER.md)
@@ -88,6 +91,7 @@
 ## Performance (`docs/performance/`)
 
 - [PERFORMANCE_TARGETS.md](performance/PERFORMANCE_TARGETS.md)
+- [PHASE_1_BENCHMARKS.md](performance/PHASE_1_BENCHMARKS.md)
 - [BENCHMARK_PLAN.md](performance/BENCHMARK_PLAN.md)
 - [MEMORY_BUDGET.md](performance/MEMORY_BUDGET.md)
 - [CPU_BUDGET.md](performance/CPU_BUDGET.md)

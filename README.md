@@ -4,9 +4,9 @@
 
 Alpha Nexus is an open-source universal storage manager built in Rust by Alpha Innovations. It connects, organizes, searches, backs up, and transfers files across cloud storage accounts, personal servers (including Alpha Cloud), object storage, network protocols, and physical drives through a single native application.
 
-> **Project Status: Phase 0 (Foundation & Architecture Complete — Awaiting Owner Approval)**
+> **Project Status: Phase 1 Complete (`0.1.0-alpha.1` — Core Storage Engine & CLI; Awaiting Owner Approval for Phase 2)**
 >
-> Product features, GUI screens, provider authentication, and cloud integrations have **not** been implemented yet. The Cargo workspace currently contains minimal architectural scaffolding only.
+> Alpha Nexus now provides a working local/in-memory storage engine, unified virtual path router, streaming BLAKE3-verified transfers, reusable provider contract tests, and the `alpha-nexus` CLI. Cloud providers (Google Drive, Alpha Cloud), SQLite indexing, and the native Iced desktop UI are planned for Phases 2–5.
 
 ## Core Principles
 

@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Phase 1 — Core Storage Engine & CLI (2026-12-30)
+
+- Finalized approved dual **`MIT OR Apache-2.0`** license (`LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`).
+- Implemented `nexus_core`: strongly typed IDs (`ProviderId`, `AccountId`, `FileId`, `DirId`), validated `VirtualPath` and `ProviderPath` with Windows reserved-name and traversal protection, metadata/capability/quota/health types, structured `NexusError` taxonomy, and transfer options.
+- Implemented `nexus_storage`: capability-based `StorageProvider` / `StorageWriter` traits, Apache `OpenDAL 0.60.0` adapters (`LocalFsProvider` with atomic staging + symlink-escape guard, `MemoryProvider` with prefix-based virtual dirs), thread-safe `StorageRegistry`, bounded-memory streaming transfer engine with BLAKE3 verification and cancellation, and secret-free TOML config store.
+- Implemented `nexus_testkit`: reusable single-provider and cross-provider contract suites plus `FaultInjectingProvider`.
+- Implemented `alpha-nexus` CLI (`version`, `provider add-local/list/remove/info`, `ls`, `stat`, `mkdir`, `upload`, `download`, `copy`, `rename`, `delete --yes`, `doctor`) with `--json`, `--config`, exit codes, and `stderr` progress reporting.
+- Added compiled-binary CLI integration tests, property tests (`proptest`), and Criterion benchmark suite (`storage_bench`).
+- Added `docs/PHASE_1_REPORT.md`, `docs/PHASE_2_EXECUTION_PLAN.md`, `docs/engineering/CLI_REFERENCE.md`, and `docs/performance/PHASE_1_BENCHMARKS.md`.
+
 ### Phase 0 — Foundation & Architecture (2026-12-30)
 
 - Initialized Git repository on `main` (local only; no remote configured or pushed).
