@@ -18,11 +18,13 @@ workspace = true
 
 [dependencies]
 clap.workspace = true
+indicatif.workspace = true
 drivequilt_auth.workspace = true
 drivequilt_core.workspace = true
 drivequilt_metadata.workspace = true
 drivequilt_search.workspace = true
 drivequilt_storage.workspace = true
+drivequilt_transfer.workspace = true
 reqwest.workspace = true
 secrecy.workspace = true
 serde.workspace = true

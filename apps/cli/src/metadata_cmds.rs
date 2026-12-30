@@ -20,7 +20,10 @@ fn resolve_db_path(override_path: Option<&Path>) -> DriveQuiltResult<PathBuf> {
     default_db_path().map_err(DriveQuiltError::from)
 }
 
-fn open_db(override_path: Option<&Path>, verify_integrity: bool) -> DriveQuiltResult<MetadataDb> {
+pub(crate) fn open_db(
+    override_path: Option<&Path>,
+    verify_integrity: bool,
+) -> DriveQuiltResult<MetadataDb> {
     let db_path = resolve_db_path(override_path)?;
     if verify_integrity {
         let report = MetadataDb::open_with_recovery(&db_path).map_err(DriveQuiltError::from)?;

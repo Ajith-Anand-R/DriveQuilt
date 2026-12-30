@@ -5,6 +5,7 @@
 
 mod cloud_cmds;
 mod metadata_cmds;
+mod transfer_cmds;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -36,7 +37,7 @@ use tokio_util::sync::CancellationToken;
 #[command(
     name = "drivequilt",
     version,
-    about = "One App. All Your Storage. (Phase 2 cloud & local storage CLI)",
+    about = "One App. All Your Storage. (Phase 4 cloud, search & durable transfer CLI)",
     after_help = "Examples:\n  drivequilt auth configure\n  drivequilt provider add-gdrive personal\n  drivequilt provider login personal\n  drivequilt provider add-webdav alpha-cloud https://cloud.example/dav --username you --alpha-cloud\n  drivequilt storage summary\n  drivequilt copy /personal/report.pdf /alpha-cloud/report.pdf"
 )]
 struct Cli {
@@ -145,6 +146,24 @@ enum Commands {
         transfer: TransferFlags,
     },
 
+    /// Safely move a file across or within providers via durable journal (verify BLAKE3 before delete).
+    Move {
+        src: String,
+        dst: String,
+        #[arg(long)]
+        overwrite: bool,
+        #[arg(long, conflicts_with = "overwrite")]
+        skip: bool,
+        #[arg(long, default_value_t = DEFAULT_BUFFER_SIZE)]
+        buffer_size: usize,
+    },
+
+    /// Manage the persistent `SQLite`-backed transfer queue.
+    Transfer {
+        #[command(subcommand)]
+        command: TransferCommands,
+    },
+
     /// Rename or move a file within the same provider.
     Rename {
         src: String,
@@ -183,6 +202,81 @@ enum AuthCommands {
 enum StorageCommands {
     /// Display combined storage quota summary (marks incomplete/shared estimates honestly).
     Summary,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum TransferOpArg {
+    Copy,
+    Move,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum TransferStateArg {
+    Queued,
+    Running,
+    Verifying,
+    Completed,
+    Paused,
+    Failed,
+    Cancelled,
+}
+
+impl TransferStateArg {
+    const fn to_db(self) -> drivequilt_metadata::TransferJobState {
+        use drivequilt_metadata::TransferJobState as S;
+        match self {
+            Self::Queued => S::Queued,
+            Self::Running => S::Running,
+            Self::Verifying => S::Verifying,
+            Self::Completed => S::Completed,
+            Self::Paused => S::Paused,
+            Self::Failed => S::Failed,
+            Self::Cancelled => S::Cancelled,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+enum TransferCommands {
+    /// List jobs in the durable transfer journal.
+    List {
+        #[arg(long, value_enum)]
+        state: Option<TransferStateArg>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Enqueue a durable `copy` or `move` job without executing it yet.
+    Enqueue {
+        #[arg(value_enum)]
+        op: TransferOpArg,
+        src: String,
+        dst: String,
+        #[arg(long)]
+        overwrite: bool,
+        #[arg(long, conflicts_with = "overwrite")]
+        skip: bool,
+    },
+    /// Execute all ready queued jobs using bounded concurrency and `backon` retries.
+    Run {
+        #[arg(long, default_value_t = 4)]
+        concurrency: usize,
+        #[arg(long, default_value_t = 2)]
+        per_provider: usize,
+        #[arg(long, default_value_t = 3)]
+        max_retries: u32,
+        #[arg(long, default_value_t = DEFAULT_BUFFER_SIZE)]
+        buffer_size: usize,
+    },
+    /// Pause a queued or running job.
+    Pause { id: String },
+    /// Resume a paused job.
+    Resume { id: String },
+    /// Cancel a pending/running/paused job.
+    Cancel { id: String },
+    /// Requeue a failed or cancelled job for retry.
+    Retry { id: String },
+    /// Delete finished (`completed`, `failed`, `cancelled`) jobs from the journal.
+    Clear,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -444,6 +538,30 @@ async fn run_command(cli: Cli) -> DriveQuiltResult<()> {
         Commands::Copy { src, dst, transfer } => {
             cmd_copy(&config_path, &src, &dst, &transfer, json, &cancel).await
         }
+        Commands::Move {
+            src,
+            dst,
+            overwrite,
+            skip,
+            buffer_size,
+        } => {
+            transfer_cmds::cmd_move(
+                &transfer_cmds::MoveParams {
+                    config_path: &config_path,
+                    db_override: cli.db.as_deref(),
+                    src: &src,
+                    dst: &dst,
+                    overwrite: overwrite_from_flags(overwrite, skip),
+                    buffer_size,
+                    json,
+                },
+                &cancel,
+            )
+            .await
+        }
+        Commands::Transfer { command } => {
+            cmd_transfer(&config_path, cli.db.as_deref(), command, json, &cancel).await
+        }
         Commands::Rename {
             src,
             dst,
@@ -457,12 +575,116 @@ async fn run_command(cli: Cli) -> DriveQuiltResult<()> {
     }
 }
 
+async fn cmd_transfer(
+    config_path: &std::path::Path,
+    db_override: Option<&std::path::Path>,
+    command: TransferCommands,
+    json: bool,
+    cancel: &CancellationToken,
+) -> DriveQuiltResult<()> {
+    use drivequilt_metadata::{TransferJobState, TransferOpKind};
+    match command {
+        TransferCommands::List { state, limit } => {
+            transfer_cmds::cmd_transfer_list(
+                db_override,
+                state.map(TransferStateArg::to_db),
+                limit,
+                json,
+            )
+            .await
+        }
+        TransferCommands::Enqueue {
+            op,
+            src,
+            dst,
+            overwrite,
+            skip,
+        } => {
+            let kind = match op {
+                TransferOpArg::Copy => TransferOpKind::Copy,
+                TransferOpArg::Move => TransferOpKind::Move,
+            };
+            transfer_cmds::cmd_transfer_enqueue(
+                config_path,
+                db_override,
+                kind,
+                &src,
+                &dst,
+                overwrite_from_flags(overwrite, skip),
+                json,
+            )
+            .await
+        }
+        TransferCommands::Run {
+            concurrency,
+            per_provider,
+            max_retries,
+            buffer_size,
+        } => {
+            transfer_cmds::cmd_transfer_run(
+                &transfer_cmds::TransferRunParams {
+                    config_path,
+                    db_override,
+                    concurrency,
+                    per_provider,
+                    max_retries,
+                    buffer_size,
+                    json,
+                },
+                cancel,
+            )
+            .await
+        }
+        TransferCommands::Pause { id } => {
+            transfer_cmds::cmd_transfer_control(
+                db_override,
+                &id,
+                TransferJobState::Paused,
+                "pause",
+                json,
+            )
+            .await
+        }
+        TransferCommands::Resume { id } => {
+            transfer_cmds::cmd_transfer_control(
+                db_override,
+                &id,
+                TransferJobState::Queued,
+                "resume",
+                json,
+            )
+            .await
+        }
+        TransferCommands::Cancel { id } => {
+            transfer_cmds::cmd_transfer_control(
+                db_override,
+                &id,
+                TransferJobState::Cancelled,
+                "cancel",
+                json,
+            )
+            .await
+        }
+        TransferCommands::Retry { id } => {
+            transfer_cmds::cmd_transfer_control(
+                db_override,
+                &id,
+                TransferJobState::Queued,
+                "retry",
+                json,
+            )
+            .await
+        }
+        TransferCommands::Clear => transfer_cmds::cmd_transfer_clear(db_override, json).await,
+    }
+}
+
 fn cmd_version(json: bool) -> DriveQuiltResult<()> {
     let info = VersionOutput {
         name: "drivequilt",
         version: env!("CARGO_PKG_VERSION"),
         edition: "2024",
-        target: "phase-2-cloud-storage",
+        target: "phase-4-persistent-transfers",
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,
     };
