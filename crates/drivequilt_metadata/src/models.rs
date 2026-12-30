@@ -220,3 +220,140 @@ pub struct DbStats {
     /// On-disk DB/WAL/SHM footprint.
     pub disk_usage: DiskUsageSnapshot,
 }
+
+/// Durable transfer operation category persisted in `transfer_jobs.op_kind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TransferOpKind {
+    /// Copy file between providers or within one provider.
+    Copy,
+    /// Non-destructive move: copy -> verify BLAKE3 -> persist digest -> delete source.
+    Move,
+    /// Upload local OS file into a registered provider.
+    Upload,
+    /// Download provider file to a local OS path.
+    Download,
+    /// Replicate an entry across providers (reserved for Phase 6 Protection Mode).
+    Replicate,
+}
+
+impl TransferOpKind {
+    /// Canonical lowercase database label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Copy => "copy",
+            Self::Move => "move",
+            Self::Upload => "upload",
+            Self::Download => "download",
+            Self::Replicate => "replicate",
+        }
+    }
+
+    /// Parses a canonical database label back into [`TransferOpKind`].
+    #[must_use]
+    pub fn from_db(raw: &str) -> Self {
+        match raw {
+            "move" => Self::Move,
+            "upload" => Self::Upload,
+            "download" => Self::Download,
+            "replicate" => Self::Replicate,
+            _ => Self::Copy,
+        }
+    }
+}
+
+/// Lifecycle state persisted in `transfer_jobs.state`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TransferJobState {
+    /// Waiting to be claimed by a worker (respects `next_retry_at`).
+    Queued,
+    /// Actively streaming bytes.
+    Running,
+    /// Bytes written; verifying BLAKE3 integrity digest before finalizing/deleting source.
+    Verifying,
+    /// Completed and verified.
+    Completed,
+    /// Explicitly paused by user; will not be claimed until resumed.
+    Paused,
+    /// Permanently failed after exhausting retries or hitting a non-retryable error.
+    Failed,
+    /// Explicitly cancelled by user.
+    Cancelled,
+}
+
+impl TransferJobState {
+    /// Canonical lowercase database label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Verifying => "verifying",
+            Self::Completed => "completed",
+            Self::Paused => "paused",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    /// Parses a canonical database label back into [`TransferJobState`].
+    #[must_use]
+    pub fn from_db(raw: &str) -> Self {
+        match raw {
+            "running" => Self::Running,
+            "verifying" => Self::Verifying,
+            "completed" => Self::Completed,
+            "paused" => Self::Paused,
+            "failed" => Self::Failed,
+            "cancelled" => Self::Cancelled,
+            _ => Self::Queued,
+        }
+    }
+
+    /// Returns `true` if the job has reached a terminal state.
+    #[must_use]
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+    }
+}
+
+/// Persisted row inside the `transfer_jobs` durable journal table.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransferJobRecord {
+    /// Unique job identifier (`UUIDv7`).
+    pub id: String,
+    /// Transfer operation kind.
+    pub op_kind: TransferOpKind,
+    /// Current lifecycle state.
+    pub state: TransferJobState,
+    /// Source provider slug (or `None` for local OS uploads).
+    pub src_account_id: Option<String>,
+    /// Source virtual path or local OS path.
+    pub src_locator: String,
+    /// Destination provider slug (or `None` for local OS downloads).
+    pub dst_account_id: Option<String>,
+    /// Destination virtual path or local OS path.
+    pub dst_locator: String,
+    /// Total source size in bytes when known.
+    pub total_bytes: Option<u64>,
+    /// Bytes transferred so far.
+    pub transferred_bytes: u64,
+    /// Optional non-secret resumable session identifier / opaque token.
+    pub resume_token: Option<String>,
+    /// Verified BLAKE3 digest persisted before deleting move source.
+    pub expected_hash: Option<String>,
+    /// Last sanitized failure description.
+    pub error_message: Option<String>,
+    /// Number of retry attempts consumed.
+    pub retry_count: u32,
+    /// Earliest Unix epoch ms when a queued retry may be claimed.
+    pub next_retry_at: Option<i64>,
+    /// Optional non-secret metadata/policy tag (e.g., `overwrite=fail`).
+    pub routing_reason: Option<String>,
+    /// Unix epoch ms when enqueued.
+    pub created_at: i64,
+    /// Unix epoch ms when last updated.
+    pub updated_at: i64,
+}

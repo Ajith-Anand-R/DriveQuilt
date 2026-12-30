@@ -10,7 +10,13 @@ use tokio::sync::oneshot;
 
 use crate::error::{MetadataError, MetadataResult};
 use crate::migrations::{apply_migrations, unix_epoch_ms};
-use crate::models::{AccountRecord, DbStats, DiskUsageSnapshot, EntryRecord};
+use crate::models::{
+    AccountRecord, DbStats, DiskUsageSnapshot, EntryRecord, TransferJobRecord, TransferJobState,
+};
+use crate::transfers::{
+    exec_claim_next_job, exec_clear_finished, exec_control_job, exec_enqueue_job,
+    exec_recover_interrupted, exec_update_job, map_transfer_row,
+};
 
 const WRITER_QUEUE_BOUND: usize = 64;
 
@@ -51,6 +57,38 @@ enum WriteCmd {
         error_message: Option<String>,
         finished_at: Option<i64>,
         reply: oneshot::Sender<MetadataResult<()>>,
+    },
+    EnqueueTransferJob {
+        job: Box<TransferJobRecord>,
+        reply: oneshot::Sender<MetadataResult<()>>,
+    },
+    ClaimNextTransferJob {
+        now_ms: i64,
+        reply: oneshot::Sender<MetadataResult<Option<TransferJobRecord>>>,
+    },
+    UpdateTransferJob {
+        job_id: String,
+        state: TransferJobState,
+        total_bytes: Option<u64>,
+        transferred_bytes: u64,
+        expected_hash: Option<String>,
+        error_message: Option<String>,
+        retry_count: u32,
+        next_retry_at: Option<i64>,
+        reply: oneshot::Sender<MetadataResult<()>>,
+    },
+    RecoverInterruptedJobs {
+        max_retries: u32,
+        now_ms: i64,
+        reply: oneshot::Sender<MetadataResult<u64>>,
+    },
+    ControlTransferJob {
+        job_id: String,
+        target_state: TransferJobState,
+        reply: oneshot::Sender<MetadataResult<bool>>,
+    },
+    ClearFinishedTransferJobs {
+        reply: oneshot::Sender<MetadataResult<u64>>,
     },
     CheckpointTruncate {
         reply: oneshot::Sender<MetadataResult<()>>,
@@ -457,6 +495,159 @@ impl MetadataDb {
         disk_usage_for(&self.path)
     }
 
+    /// Durably enqueues a transfer job into `transfer_jobs`.
+    pub async fn enqueue_transfer_job(&self, job: TransferJobRecord) -> MetadataResult<()> {
+        let (reply, rx) = oneshot::channel();
+        self.send_cmd(WriteCmd::EnqueueTransferJob {
+            job: Box::new(job),
+            reply,
+        })?;
+        rx.await.map_err(|_| MetadataError::WriterClosed)?
+    }
+
+    /// Atomically claims the oldest ready `queued` transfer job and marks it `running`.
+    pub async fn claim_next_transfer_job(
+        &self,
+        now_ms: i64,
+    ) -> MetadataResult<Option<TransferJobRecord>> {
+        let (reply, rx) = oneshot::channel();
+        self.send_cmd(WriteCmd::ClaimNextTransferJob { now_ms, reply })?;
+        rx.await.map_err(|_| MetadataError::WriterClosed)?
+    }
+
+    /// Updates state, byte counters, verified hash, retry count, and error for a transfer job.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_transfer_job(
+        &self,
+        job_id: String,
+        state: TransferJobState,
+        total_bytes: Option<u64>,
+        transferred_bytes: u64,
+        expected_hash: Option<String>,
+        error_message: Option<String>,
+        retry_count: u32,
+        next_retry_at: Option<i64>,
+    ) -> MetadataResult<()> {
+        let (reply, rx) = oneshot::channel();
+        self.send_cmd(WriteCmd::UpdateTransferJob {
+            job_id,
+            state,
+            total_bytes,
+            transferred_bytes,
+            expected_hash,
+            error_message,
+            retry_count,
+            next_retry_at,
+            reply,
+        })?;
+        rx.await.map_err(|_| MetadataError::WriterClosed)?
+    }
+
+    /// Recovers interrupted `running`/`verifying` jobs safely on startup.
+    pub async fn recover_interrupted_jobs(
+        &self,
+        max_retries: u32,
+        now_ms: i64,
+    ) -> MetadataResult<u64> {
+        let (reply, rx) = oneshot::channel();
+        self.send_cmd(WriteCmd::RecoverInterruptedJobs {
+            max_retries,
+            now_ms,
+            reply,
+        })?;
+        rx.await.map_err(|_| MetadataError::WriterClosed)?
+    }
+
+    /// Applies a pause/resume/cancel/retry transition to a job.
+    pub async fn control_transfer_job(
+        &self,
+        job_id: String,
+        target_state: TransferJobState,
+    ) -> MetadataResult<bool> {
+        let (reply, rx) = oneshot::channel();
+        self.send_cmd(WriteCmd::ControlTransferJob {
+            job_id,
+            target_state,
+            reply,
+        })?;
+        rx.await.map_err(|_| MetadataError::WriterClosed)?
+    }
+
+    /// Deletes terminal (`completed`, `failed`, `cancelled`) jobs from `transfer_jobs`.
+    pub async fn clear_finished_transfer_jobs(&self) -> MetadataResult<u64> {
+        let (reply, rx) = oneshot::channel();
+        self.send_cmd(WriteCmd::ClearFinishedTransferJobs { reply })?;
+        rx.await.map_err(|_| MetadataError::WriterClosed)?
+    }
+
+    /// Retrieves a single transfer job by ID (read-only).
+    pub async fn get_transfer_job(
+        &self,
+        job_id: String,
+    ) -> MetadataResult<Option<TransferJobRecord>> {
+        use rusqlite::OptionalExtension;
+        let db = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = db.open_reader()?;
+            let job = conn
+                .query_row(
+                    "SELECT id, op_kind, state, src_account_id, src_locator, dst_account_id,
+                            dst_locator, total_bytes, transferred_bytes, resume_token,
+                            expected_hash, error_message, retry_count, next_retry_at,
+                            routing_reason, created_at, updated_at
+                     FROM transfer_jobs WHERE id = ?1",
+                    params![job_id],
+                    map_transfer_row,
+                )
+                .optional()?;
+            Ok(job)
+        })
+        .await
+        .map_err(|e| MetadataError::NotFound(format!("reader task failed: {e}")))?
+    }
+
+    /// Lists transfer jobs optionally filtered by lifecycle state.
+    pub async fn list_transfer_jobs(
+        &self,
+        state_filter: Option<TransferJobState>,
+        limit: usize,
+    ) -> MetadataResult<Vec<TransferJobRecord>> {
+        let db = self.clone();
+        let capped = i64::try_from(limit.clamp(1, 1000)).unwrap_or(100);
+        tokio::task::spawn_blocking(move || {
+            let conn = db.open_reader()?;
+            let mut out = Vec::new();
+            if let Some(st) = state_filter {
+                let mut stmt = conn.prepare(
+                    "SELECT id, op_kind, state, src_account_id, src_locator, dst_account_id,
+                            dst_locator, total_bytes, transferred_bytes, resume_token,
+                            expected_hash, error_message, retry_count, next_retry_at,
+                            routing_reason, created_at, updated_at
+                     FROM transfer_jobs WHERE state = ?1
+                     ORDER BY created_at DESC, id DESC LIMIT ?2",
+                )?;
+                for row in stmt.query_map(params![st.as_str(), capped], map_transfer_row)? {
+                    out.push(row?);
+                }
+            } else {
+                let mut stmt = conn.prepare(
+                    "SELECT id, op_kind, state, src_account_id, src_locator, dst_account_id,
+                            dst_locator, total_bytes, transferred_bytes, resume_token,
+                            expected_hash, error_message, retry_count, next_retry_at,
+                            routing_reason, created_at, updated_at
+                     FROM transfer_jobs
+                     ORDER BY created_at DESC, id DESC LIMIT ?1",
+                )?;
+                for row in stmt.query_map(params![capped], map_transfer_row)? {
+                    out.push(row?);
+                }
+            }
+            Ok(out)
+        })
+        .await
+        .map_err(|e| MetadataError::NotFound(format!("reader task failed: {e}")))?
+    }
+
     fn send_cmd(&self, cmd: WriteCmd) -> MetadataResult<()> {
         self.writer_tx
             .send(cmd)
@@ -543,117 +734,204 @@ fn disk_usage_for(path: &Path) -> DiskUsageSnapshot {
 
 fn run_writer_loop(mut conn: Connection, rx: &mpsc::Receiver<WriteCmd>) {
     while let Ok(cmd) = rx.recv() {
-        match cmd {
-            WriteCmd::UpsertAccount { account, reply } => {
-                let _ = reply.send(exec_upsert_account(&conn, &account));
-            }
-            WriteCmd::UpdateAccountHealth {
-                account_id,
-                health_state,
-                last_sync_at,
-                reply,
-            } => {
-                let res = conn
-                    .execute(
-                        "UPDATE accounts
-                         SET health_state = ?2, last_sync_at = COALESCE(?3, last_sync_at)
-                         WHERE id = ?1",
-                        params![account_id, health_state, last_sync_at],
-                    )
-                    .map(|_| ())
-                    .map_err(MetadataError::from);
-                let _ = reply.send(res);
-            }
-            WriteCmd::UpsertEntriesBatch { entries, reply } => {
-                let _ = reply.send(exec_upsert_entries_batch(&mut conn, &entries));
-            }
-            WriteCmd::PruneStaleEntries {
-                account_id,
-                older_than_ms,
-                reply,
-            } => {
-                let res = conn
-                    .execute(
-                        "DELETE FROM entries WHERE account_id = ?1 AND indexed_at < ?2",
-                        params![account_id, older_than_ms],
-                    )
-                    .map(|n| n as u64)
-                    .map_err(MetadataError::from);
-                let _ = reply.send(res);
-            }
-            WriteCmd::BeginIndexRun {
-                run_id,
-                account_id,
-                mode,
-                started_at,
-                reply,
-            } => {
-                let res = conn
-                    .execute(
-                        "INSERT INTO index_runs
-                            (id, account_id, mode, state, started_at, updated_at)
-                         VALUES (?1, ?2, ?3, 'running', ?4, ?4)",
-                        params![run_id, account_id, mode, started_at],
-                    )
-                    .map(|_| ())
-                    .map_err(MetadataError::from);
-                let _ = reply.send(res);
-            }
-            WriteCmd::UpdateIndexRun {
-                run_id,
-                state,
+        if !dispatch_writer_cmd(&mut conn, cmd) {
+            break;
+        }
+    }
+}
+
+fn dispatch_writer_cmd(conn: &mut Connection, cmd: WriteCmd) -> bool {
+    match cmd {
+        WriteCmd::UpsertAccount { account, reply } => {
+            let _ = reply.send(exec_upsert_account(conn, &account));
+        }
+        WriteCmd::UpdateAccountHealth {
+            account_id,
+            health_state,
+            last_sync_at,
+            reply,
+        } => {
+            let res = conn
+                .execute(
+                    "UPDATE accounts
+                     SET health_state = ?2, last_sync_at = COALESCE(?3, last_sync_at)
+                     WHERE id = ?1",
+                    params![account_id, health_state, last_sync_at],
+                )
+                .map(|_| ())
+                .map_err(MetadataError::from);
+            let _ = reply.send(res);
+        }
+        WriteCmd::UpsertEntriesBatch { entries, reply } => {
+            let _ = reply.send(exec_upsert_entries_batch(conn, &entries));
+        }
+        WriteCmd::PruneStaleEntries {
+            account_id,
+            older_than_ms,
+            reply,
+        } => {
+            let res = conn
+                .execute(
+                    "DELETE FROM entries WHERE account_id = ?1 AND indexed_at < ?2",
+                    params![account_id, older_than_ms],
+                )
+                .map(|n| n as u64)
+                .map_err(MetadataError::from);
+            let _ = reply.send(res);
+        }
+        WriteCmd::BeginIndexRun {
+            run_id,
+            account_id,
+            mode,
+            started_at,
+            reply,
+        } => {
+            let res = conn
+                .execute(
+                    "INSERT INTO index_runs
+                        (id, account_id, mode, state, started_at, updated_at)
+                     VALUES (?1, ?2, ?3, 'running', ?4, ?4)",
+                    params![run_id, account_id, mode, started_at],
+                )
+                .map(|_| ())
+                .map_err(MetadataError::from);
+            let _ = reply.send(res);
+        }
+        WriteCmd::UpdateIndexRun {
+            run_id,
+            state,
+            entries_seen,
+            entries_written,
+            bytes_scanned,
+            cursor_json,
+            error_message,
+            finished_at,
+            reply,
+        } => {
+            let _ = reply.send(exec_update_index_run(
+                conn,
+                &run_id,
+                &state,
                 entries_seen,
                 entries_written,
                 bytes_scanned,
-                cursor_json,
-                error_message,
+                cursor_json.as_deref(),
+                error_message.as_deref(),
                 finished_at,
-                reply,
-            } => {
-                let now = unix_epoch_ms();
-                let res = conn
-                    .execute(
-                        "UPDATE index_runs
-                         SET state = ?2,
-                             entries_seen = ?3,
-                             entries_written = ?4,
-                             bytes_scanned = ?5,
-                             cursor_json = ?6,
-                             error_message = ?7,
-                             updated_at = ?8,
-                             finished_at = ?9
-                         WHERE id = ?1",
-                        params![
-                            run_id,
-                            state,
-                            i64::try_from(entries_seen).unwrap_or(i64::MAX),
-                            i64::try_from(entries_written).unwrap_or(i64::MAX),
-                            i64::try_from(bytes_scanned).unwrap_or(i64::MAX),
-                            cursor_json,
-                            error_message,
-                            now,
-                            finished_at
-                        ],
-                    )
-                    .map(|_| ())
-                    .map_err(MetadataError::from);
-                let _ = reply.send(res);
-            }
-            WriteCmd::CheckpointTruncate { reply } => {
-                let res = conn
-                    .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
-                    .map_err(MetadataError::from);
-                let _ = reply.send(res);
-            }
-            WriteCmd::Shutdown { reply } => {
-                let res = conn
-                    .execute_batch("PRAGMA wal_checkpoint(PASSIVE);")
-                    .map_err(MetadataError::from);
-                let _ = reply.send(res);
-                break;
-            }
+            ));
+        }
+        WriteCmd::EnqueueTransferJob { .. }
+        | WriteCmd::ClaimNextTransferJob { .. }
+        | WriteCmd::UpdateTransferJob { .. }
+        | WriteCmd::RecoverInterruptedJobs { .. }
+        | WriteCmd::ControlTransferJob { .. }
+        | WriteCmd::ClearFinishedTransferJobs { .. } => dispatch_transfer_cmd(conn, cmd),
+        WriteCmd::CheckpointTruncate { reply } => {
+            let res = conn
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+                .map_err(MetadataError::from);
+            let _ = reply.send(res);
+        }
+        WriteCmd::Shutdown { reply } => {
+            let res = conn
+                .execute_batch("PRAGMA wal_checkpoint(PASSIVE);")
+                .map_err(MetadataError::from);
+            let _ = reply.send(res);
+            return false;
         }
     }
+    true
+}
+
+fn dispatch_transfer_cmd(conn: &mut Connection, cmd: WriteCmd) {
+    match cmd {
+        WriteCmd::EnqueueTransferJob { job, reply } => {
+            let _ = reply.send(exec_enqueue_job(conn, &job));
+        }
+        WriteCmd::ClaimNextTransferJob { now_ms, reply } => {
+            let _ = reply.send(exec_claim_next_job(conn, now_ms));
+        }
+        WriteCmd::UpdateTransferJob {
+            job_id,
+            state,
+            total_bytes,
+            transferred_bytes,
+            expected_hash,
+            error_message,
+            retry_count,
+            next_retry_at,
+            reply,
+        } => {
+            let _ = reply.send(exec_update_job(
+                conn,
+                &job_id,
+                state,
+                total_bytes,
+                transferred_bytes,
+                expected_hash.as_deref(),
+                error_message.as_deref(),
+                retry_count,
+                next_retry_at,
+            ));
+        }
+        WriteCmd::RecoverInterruptedJobs {
+            max_retries,
+            now_ms,
+            reply,
+        } => {
+            let _ = reply.send(exec_recover_interrupted(conn, max_retries, now_ms));
+        }
+        WriteCmd::ControlTransferJob {
+            job_id,
+            target_state,
+            reply,
+        } => {
+            let _ = reply.send(exec_control_job(conn, &job_id, target_state));
+        }
+        WriteCmd::ClearFinishedTransferJobs { reply } => {
+            let _ = reply.send(exec_clear_finished(conn));
+        }
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_update_index_run(
+    conn: &Connection,
+    run_id: &str,
+    state: &str,
+    entries_seen: u64,
+    entries_written: u64,
+    bytes_scanned: u64,
+    cursor_json: Option<&str>,
+    error_message: Option<&str>,
+    finished_at: Option<i64>,
+) -> MetadataResult<()> {
+    let now = unix_epoch_ms();
+    conn.execute(
+        "UPDATE index_runs
+         SET state = ?2,
+             entries_seen = ?3,
+             entries_written = ?4,
+             bytes_scanned = ?5,
+             cursor_json = ?6,
+             error_message = ?7,
+             updated_at = ?8,
+             finished_at = ?9
+         WHERE id = ?1",
+        params![
+            run_id,
+            state,
+            i64::try_from(entries_seen).unwrap_or(i64::MAX),
+            i64::try_from(entries_written).unwrap_or(i64::MAX),
+            i64::try_from(bytes_scanned).unwrap_or(i64::MAX),
+            cursor_json,
+            error_message,
+            now,
+            finished_at
+        ],
+    )?;
+    Ok(())
 }
 
 fn exec_upsert_account(conn: &Connection, a: &AccountRecord) -> MetadataResult<()> {
