@@ -3,6 +3,9 @@
 //! Zero Electron, zero Node.js, zero bundled browser runtime.
 //! All disk, network, keyring, and `SQLite` work executes off the UI thread.
 
+// Suppress the blank Windows console window in release GUI builds.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod backend;
 mod format;
 mod state;
