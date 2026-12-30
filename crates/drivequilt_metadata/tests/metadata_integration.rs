@@ -282,3 +282,33 @@ async fn corrupt_database_is_quarantined_and_rebuilt() {
     assert_eq!(report.db.schema_version(), LATEST_SCHEMA_VERSION);
     assert_eq!(report.db.stats().await.expect("stats").total_entries, 0);
 }
+
+#[tokio::test]
+async fn migration_0002_creates_pool_sync_and_replica_tables() {
+    assert_eq!(LATEST_SCHEMA_VERSION, 2);
+    let tmp = TempDir::new().expect("temp dir");
+    let db_path = tmp.path().join("metadata.db");
+    let db = MetadataDb::open(&db_path, true).expect("open db");
+    assert_eq!(db.schema_version(), 2);
+    db.close().await.expect("close");
+
+    let conn = rusqlite::Connection::open(&db_path).expect("raw open");
+    for table in [
+        "pools",
+        "pool_members",
+        "sync_pairs",
+        "sync_baselines",
+        "sync_runs",
+        "sync_conflicts",
+        "replica_health",
+    ] {
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .expect("query sqlite_master");
+        assert_eq!(count, 1, "expected table '{table}' from migration 0002");
+    }
+}

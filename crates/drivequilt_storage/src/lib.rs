@@ -13,8 +13,10 @@ pub mod transfer;
 pub mod webdav;
 
 pub use config::{
-    CONFIG_SCHEMA_VERSION, DriveQuiltConfig, GdriveAccountConfig, LocalProviderConfig,
-    WebdavAccountConfig, default_config_path,
+    CONFIG_SCHEMA_VERSION, DEFAULT_DELETE_GUARD_PCT, DriveQuiltConfig, DropboxProviderConfig,
+    FtpProviderConfig, GdriveAccountConfig, HttpProviderConfig, LocalProviderConfig,
+    OneDriveProviderConfig, PoolConfig, PoolMemberConfig, S3CompatFlavor, S3ProviderConfig,
+    SftpProviderConfig, SyncPairConfig, SyncPairMode, WebdavAccountConfig, default_config_path,
 };
 pub use gdrive::{
     GOOGLE_DRIVE_API_BASE, GOOGLE_DRIVE_UPLOAD_BASE, GoogleAccountIdentity, GoogleDriveConfig,

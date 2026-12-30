@@ -89,8 +89,8 @@ impl LocalFsProvider {
 
         let raw_cap = op.info().capability();
         let mut capabilities = map_capabilities(&raw_cap, true);
-        // Honest Phase 1 reporting: OS free-space quota query is not yet wired without unsafe FFI.
-        capabilities.quota_reporting = false;
+        // Real OS volume capacity reported via `fs4` (zero unsafe code in DriveQuilt).
+        capabilities.quota_reporting = true;
         capabilities.server_side_copy = false;
 
         Ok(Self {
@@ -240,14 +240,27 @@ impl StorageProvider for LocalFsProvider {
     }
 
     async fn quota(&self) -> DriveQuiltResult<QuotaInfo> {
-        // Honest response: OS quota inspection requires platform-specific APIs planned later.
+        let root = self.canonical_root.clone();
+        let provider = self.id.to_string();
+        let stats = tokio::task::spawn_blocking(move || fs4::statvfs(&root))
+            .await
+            .map_err(|err| DriveQuiltError::ProviderUnavailable {
+                provider: provider.clone(),
+                reason: format!("quota check task failed: {err}"),
+            })?
+            .map_err(|err| DriveQuiltError::io(format!("{provider}:quota"), &err))?;
+
+        let total = stats.total_space();
+        let available = stats.available_space();
+        let used = total.saturating_sub(available);
+
         Ok(QuotaInfo {
-            total_bytes: None,
-            used_bytes: None,
-            available_bytes: None,
+            total_bytes: Some(total),
+            used_bytes: Some(used),
+            available_bytes: Some(available),
             is_shared: false,
-            status: drivequilt_core::QuotaStatus::Unknown,
-            retrieved_at: None,
+            status: drivequilt_core::QuotaStatus::Available,
+            retrieved_at: Some(time::OffsetDateTime::now_utc()),
         })
     }
 

@@ -1,0 +1,30 @@
+[package]
+name = "drivequilt_stream"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Loopback-only token-authenticated HTTP byte-range media streaming server for DriveQuilt."
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+bytes.workspace = true
+drivequilt_core.workspace = true
+drivequilt_storage.workspace = true
+futures.workspace = true
+rand.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true
+tempfile.workspace = true

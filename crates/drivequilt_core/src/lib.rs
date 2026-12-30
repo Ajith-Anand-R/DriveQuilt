@@ -12,13 +12,14 @@ pub mod transfer;
 pub use error::{DriveQuiltError, DriveQuiltResult, Redacted};
 pub use ids::{AccountId, DirId, FileId, ProviderId, ProviderKind};
 pub use metadata::{
-    Checksum, ChecksumAlgorithm, EntryKind, EntryMetadata, ProviderCapabilities,
+    Checksum, ChecksumAlgorithm, EntryKind, EntryMetadata, FailureDomain, ProviderCapabilities,
     ProviderDescriptor, ProviderHealth, QuotaInfo, QuotaStatus,
 };
 pub use path::{ProviderPath, VirtualPath, is_windows_unsafe_segment};
 pub use transfer::{
-    DEFAULT_BUFFER_SIZE, MAX_BUFFER_SIZE, MIN_BUFFER_SIZE, OverwritePolicy, StorageMode,
-    TransferOptions, TransferProgress, TransferSummary,
+    DEFAULT_BUFFER_SIZE, MAX_BUFFER_SIZE, MIN_BUFFER_SIZE, OverwritePolicy, PoolMode,
+    RoutingDecision, RoutingRejection, StorageMode, TransferOptions, TransferProgress,
+    TransferSummary,
 };
 
 #[cfg(test)]
@@ -32,6 +33,30 @@ mod tests {
         assert_ne!(StorageMode::Namespace, StorageMode::IntelligentPool);
         assert_ne!(StorageMode::IntelligentPool, StorageMode::Protection);
         assert_ne!(StorageMode::Namespace, StorageMode::Protection);
+        assert_eq!(PoolMode::IntelligentPool, StorageMode::IntelligentPool);
+    }
+
+    #[test]
+    fn failure_domain_and_routing_decision_round_trip() {
+        let fd = FailureDomain::new("  local_disk  ").expect("valid domain");
+        assert_eq!(fd.as_str(), "local_disk");
+        assert!(FailureDomain::new("   ").is_err());
+        assert!(FailureDomain::new("bad\0domain").is_err());
+
+        let decision = RoutingDecision {
+            chosen_account: ProviderId::new("nas").expect("id"),
+            policy: "mfs".to_owned(),
+            reason: "most free space after safety reserve".to_owned(),
+            effective_free_bytes: Some(42_000_000),
+            failure_domain: Some(fd),
+            rejected_candidates: vec![RoutingRejection {
+                account: ProviderId::new("gdrive-a").expect("id"),
+                reason: "below safety reserve".to_owned(),
+            }],
+        };
+        let json = serde_json::to_string(&decision).expect("serialize");
+        let back: RoutingDecision = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, decision);
     }
 
     #[test]

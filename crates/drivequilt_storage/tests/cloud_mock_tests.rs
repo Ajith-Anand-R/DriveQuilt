@@ -985,9 +985,9 @@ fn config_v1_backward_compat_and_zero_secrets_in_toml() {
         remote_permission_id: Some("perm1".to_owned()),
     })
     .expect("add gdrive");
-    cfg.save_to(&p).expect("save v2");
+    cfg.save_to(&p).expect("save v3");
     let raw = std::fs::read_to_string(&p).expect("read");
-    assert!(raw.contains("schema_version = 2"));
+    assert!(raw.contains("schema_version = 3"));
     assert!(!raw.contains("access_token"));
     assert!(!raw.contains("refresh_token"));
     assert!(!raw.contains("client_secret"));

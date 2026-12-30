@@ -1,9 +1,12 @@
 //! Entry metadata, provider capabilities, quotas, checksums, and health status.
 
+use std::fmt;
+use std::str::FromStr;
+
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-use crate::{DirId, FileId, ProviderId, ProviderKind, ProviderPath};
+use crate::{DirId, DriveQuiltError, FileId, ProviderId, ProviderKind, ProviderPath};
 
 /// Normalized entry kind across storage backends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -200,4 +203,64 @@ pub struct ProviderDescriptor {
     pub capabilities: ProviderCapabilities,
     /// Human-readable location description (never contains credentials).
     pub location: String,
+}
+
+/// Independent failure-domain label used to ensure replicas land on distinct
+/// physical or administrative failure boundaries (e.g., `local_disk`, `google_drive`, `b2`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct FailureDomain(String);
+
+impl FailureDomain {
+    /// Creates a validated non-empty failure-domain label (trimmed of outer whitespace).
+    pub fn new(raw: impl AsRef<str>) -> Result<Self, DriveQuiltError> {
+        let trimmed = raw.as_ref().trim();
+        if trimmed.is_empty() {
+            return Err(DriveQuiltError::InvalidIdentifier {
+                kind: "failure_domain",
+                reason: "failure domain cannot be empty".to_owned(),
+            });
+        }
+        if trimmed.chars().any(char::is_control) {
+            return Err(DriveQuiltError::InvalidIdentifier {
+                kind: "failure_domain",
+                reason: "failure domain cannot contain control characters".to_owned(),
+            });
+        }
+        Ok(Self(trimmed.to_owned()))
+    }
+
+    /// Returns the failure-domain label as a string slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for FailureDomain {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl FromStr for FailureDomain {
+    type Err = DriveQuiltError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::new(s)
+    }
+}
+
+impl TryFrom<String> for FailureDomain {
+    type Error = DriveQuiltError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+impl From<FailureDomain> for String {
+    fn from(domain: FailureDomain) -> Self {
+        domain.0
+    }
 }

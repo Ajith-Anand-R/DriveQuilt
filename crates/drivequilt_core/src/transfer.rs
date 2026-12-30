@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Checksum, VirtualPath};
+use crate::{Checksum, FailureDomain, ProviderId, VirtualPath};
 
 /// Default bounded transfer buffer size (1 MiB).
 pub const DEFAULT_BUFFER_SIZE: usize = 1024 * 1024;
@@ -21,6 +21,38 @@ pub enum StorageMode {
     IntelligentPool,
     /// Redundant copies are maintained across independent storage providers.
     Protection,
+}
+
+/// Alias for [`StorageMode`] used by storage pooling APIs, config, and UI layers.
+pub type PoolMode = StorageMode;
+
+/// Explanation of why a candidate account was rejected during pool routing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutingRejection {
+    /// Identifier of the rejected candidate provider/account.
+    pub account: ProviderId,
+    /// Human-readable reason explaining why this candidate was not selected.
+    pub reason: String,
+}
+
+/// Explainable placement decision produced by the intelligent storage router.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutingDecision {
+    /// Selected destination provider/account.
+    pub chosen_account: ProviderId,
+    /// Placement policy name used to select the destination (e.g., `mfs`, `epmfs`, `ff`).
+    pub policy: String,
+    /// Human-readable explanation describing why this account was selected.
+    pub reason: String,
+    /// Estimated free bytes remaining on `chosen_account` after safety reserve, if known.
+    #[serde(default)]
+    pub effective_free_bytes: Option<u64>,
+    /// Failure domain assigned to the chosen account, if configured.
+    #[serde(default)]
+    pub failure_domain: Option<FailureDomain>,
+    /// Every evaluated candidate account that was rejected, with its rejection reason.
+    #[serde(default)]
+    pub rejected_candidates: Vec<RoutingRejection>,
 }
 
 /// Explicit conflict handling policy when a transfer destination already exists.

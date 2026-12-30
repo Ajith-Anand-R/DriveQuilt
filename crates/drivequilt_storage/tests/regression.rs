@@ -219,3 +219,20 @@ async fn local_fs_directory_listing_is_sorted_and_rejects_file_as_dir() {
         Err(DriveQuiltError::NotADirectory { .. })
     ));
 }
+
+#[tokio::test]
+async fn local_fs_reports_real_os_disk_quota_via_fs4() {
+    let tmp = temp_workspace().expect("tmp");
+    let local =
+        LocalFsProvider::new(ProviderId::new("docs").expect("id"), "Docs", tmp.path()).expect("ok");
+    assert!(local.capabilities().quota_reporting);
+    let quota = local.quota().await.expect("quota");
+    assert_eq!(quota.status, drivequilt_core::QuotaStatus::Available);
+    assert!(!quota.is_shared);
+    assert!(quota.retrieved_at.is_some());
+    let total = quota.total_bytes.expect("total");
+    let used = quota.used_bytes.expect("used");
+    let avail = quota.available_bytes.expect("available");
+    assert!(total > 0);
+    assert_eq!(used.saturating_add(avail), total);
+}
