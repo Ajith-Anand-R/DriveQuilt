@@ -8,6 +8,7 @@ mod metadata_cmds;
 mod pool_cmds;
 mod sync_cmds;
 mod transfer_cmds;
+mod vault_cmds;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -92,6 +93,12 @@ enum Commands {
     Sync {
         #[command(subcommand)]
         command: SyncCommands,
+    },
+
+    /// Manage client-side encrypted vaults (`XChaCha20-Poly1305` + `Argon2id`).
+    Vault {
+        #[command(subcommand)]
+        command: VaultCommands,
     },
 
     /// Index metadata from one virtual path or all online providers into `SQLite` + FTS5.
@@ -395,6 +402,55 @@ enum SyncCommands {
     },
     /// Delete a sync pair configuration (never deletes files).
     Delete { pair_id: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum VaultCommands {
+    /// Initialize a new encrypted vault directory with an offline recovery key.
+    Init {
+        vault_dir: PathBuf,
+        /// Environment variable containing the new passphrase (prompts interactively if omitted).
+        #[arg(long)]
+        passphrase_env: Option<String>,
+    },
+    /// Show non-secret vault metadata and encrypted file statistics.
+    Status { vault_dir: PathBuf },
+    /// List encrypted files inside the vault.
+    List { vault_dir: PathBuf },
+    /// Encrypt and verify a local file into the vault (preserves the original file).
+    Encrypt {
+        vault_dir: PathBuf,
+        input_file: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        passphrase_env: Option<String>,
+    },
+    /// Authenticate and decrypt an encrypted vault file to a new output path.
+    Decrypt {
+        vault_dir: PathBuf,
+        encrypted: String,
+        output_file: PathBuf,
+        #[arg(long)]
+        passphrase_env: Option<String>,
+        #[arg(long)]
+        recovery_key_env: Option<String>,
+    },
+    /// Verify AEAD integrity of an encrypted vault file without emitting plaintext.
+    Verify {
+        vault_dir: PathBuf,
+        encrypted: String,
+        #[arg(long)]
+        passphrase_env: Option<String>,
+    },
+    /// Recover an encrypted file using the offline recovery key.
+    Recover {
+        vault_dir: PathBuf,
+        encrypted: String,
+        output_file: PathBuf,
+        #[arg(long)]
+        recovery_key_env: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -929,6 +985,63 @@ async fn run_command(cli: Cli) -> DriveQuiltResult<()> {
             SyncCommands::Delete { pair_id } => {
                 sync_cmds::cmd_sync_delete(&config_path, cli.db.as_deref(), &pair_id, json).await
             }
+        },
+        Commands::Vault { command } => match command {
+            VaultCommands::Init {
+                vault_dir,
+                passphrase_env,
+            } => vault_cmds::cmd_vault_init(&vault_dir, passphrase_env.as_deref(), json),
+            VaultCommands::Status { vault_dir } => vault_cmds::cmd_vault_status(&vault_dir, json),
+            VaultCommands::List { vault_dir } => vault_cmds::cmd_vault_list(&vault_dir, json),
+            VaultCommands::Encrypt {
+                vault_dir,
+                input_file,
+                name,
+                passphrase_env,
+            } => vault_cmds::cmd_vault_encrypt(
+                &vault_dir,
+                &input_file,
+                name.as_deref(),
+                passphrase_env.as_deref(),
+                json,
+            ),
+            VaultCommands::Decrypt {
+                vault_dir,
+                encrypted,
+                output_file,
+                passphrase_env,
+                recovery_key_env,
+            } => vault_cmds::cmd_vault_decrypt(
+                &vault_dir,
+                &encrypted,
+                &output_file,
+                passphrase_env.as_deref(),
+                recovery_key_env.as_deref(),
+                json,
+            ),
+            VaultCommands::Verify {
+                vault_dir,
+                encrypted,
+                passphrase_env,
+            } => vault_cmds::cmd_vault_verify(
+                &vault_dir,
+                &encrypted,
+                passphrase_env.as_deref(),
+                json,
+            ),
+            VaultCommands::Recover {
+                vault_dir,
+                encrypted,
+                output_file,
+                recovery_key_env,
+            } => vault_cmds::cmd_vault_decrypt(
+                &vault_dir,
+                &encrypted,
+                &output_file,
+                None,
+                Some(&recovery_key_env),
+                json,
+            ),
         },
         Commands::Index {
             path,

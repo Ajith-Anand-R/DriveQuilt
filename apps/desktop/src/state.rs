@@ -38,6 +38,8 @@ pub(crate) enum NavTab {
     Pools,
     /// Backup and bidirectional synchronization jobs.
     Sync,
+    /// Client-side encrypted vault management.
+    Vault,
     /// Storage analytics, provider/category distribution, and index history.
     Analytics,
     /// Appearance, defaults, database maintenance, shortcuts, and about.
@@ -371,6 +373,20 @@ pub(crate) struct DriveQuiltApp {
     pub(crate) new_sync_ignore: String,
     /// Bidirectional toggle (default false = one-way backup).
     pub(crate) new_sync_bidirectional: bool,
+
+    // Encryption Vault state
+    /// Vault directory path input.
+    pub(crate) vault_dir_input: String,
+    /// Passphrase or recovery key input (cleared immediately on submit).
+    pub(crate) vault_secret_input: String,
+    /// Unlock using offline recovery key toggle.
+    pub(crate) vault_use_recovery: bool,
+    /// In-memory unlocked vault handle (zeroized when dropped/locked).
+    pub(crate) vault_handle: Option<std::sync::Arc<drivequilt_crypto::CryptoVault>>,
+    /// Non-secret status & file list of the unlocked vault.
+    pub(crate) vault_status: Option<crate::vault_backend::VaultStatusView>,
+    /// One-time offline recovery key displayed immediately after vault creation.
+    pub(crate) vault_recovery_once: Option<String>,
 }
 
 impl DriveQuiltApp {
@@ -537,6 +553,12 @@ impl Default for DriveQuiltApp {
             new_sync_remote_root: String::new(),
             new_sync_ignore: String::new(),
             new_sync_bidirectional: false,
+            vault_dir_input: String::new(),
+            vault_secret_input: String::new(),
+            vault_use_recovery: false,
+            vault_handle: None,
+            vault_status: None,
+            vault_recovery_once: None,
         }
     }
 }
@@ -705,6 +727,23 @@ pub(crate) enum Message {
     ResolveSyncConflict(String, String, bool),
     DeleteSyncPair(String),
     SyncActionDone(Result<String, String>),
+
+    // Encryption Vault messages
+    VaultDirInput(String),
+    VaultBrowseDir,
+    VaultDirPicked(Option<PathBuf>),
+    VaultSecretInput(String),
+    VaultUseRecoveryToggled(bool),
+    VaultCreateSubmit,
+    VaultUnlockSubmit,
+    VaultUnlocked(Result<crate::vault_backend::VaultUnlockResult, String>),
+    VaultLock,
+    VaultDismissRecovery,
+    VaultEncryptPick,
+    VaultEncryptDone(Result<(String, crate::vault_backend::VaultStatusView), String>),
+    VaultVerifyFile(PathBuf),
+    VaultDecryptPick(PathBuf, String),
+    VaultFileOpDone(Result<String, String>),
 }
 
 /// Initializes state and fires non-blocking initial backend loads.
@@ -1053,7 +1092,10 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
             };
             Task::batch([t1, t2, t3])
         }
-        Message::PoolActionDone(Err(err)) | Message::SyncActionDone(Err(err)) => {
+        Message::PoolActionDone(Err(err))
+        | Message::SyncActionDone(Err(err))
+        | Message::VaultUnlocked(Err(err))
+        | Message::VaultFileOpDone(Err(err)) => {
             set_status(app, err.clone(), true, false);
             push_notice(app, NoticeSeverity::Error, err)
         }
@@ -1103,7 +1145,7 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
             app.new_sync_local_root = path.display().to_string();
             Task::none()
         }
-        Message::SyncLocalRootPicked(None) => Task::none(),
+        Message::SyncLocalRootPicked(None) | Message::VaultDirPicked(None) => Task::none(),
         Message::SyncRemoteAccountInput(s) => {
             app.new_sync_remote_account = s;
             Task::none()
@@ -1170,6 +1212,161 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
                 push_notice(app, NoticeSeverity::Success, msg),
                 Task::perform(crate::sync_backend::load_sync_pairs(), Message::SyncLoaded),
             ])
+        }
+        Message::VaultDirInput(s) => {
+            app.vault_dir_input = s;
+            Task::none()
+        }
+        Message::VaultBrowseDir => Task::perform(
+            async {
+                rfd::AsyncFileDialog::new()
+                    .set_title("Choose Vault Folder")
+                    .pick_folder()
+                    .await
+                    .map(|h| h.path().to_path_buf())
+            },
+            Message::VaultDirPicked,
+        ),
+        Message::VaultDirPicked(Some(p)) => {
+            app.vault_dir_input = p.display().to_string();
+            Task::none()
+        }
+        Message::VaultSecretInput(s) => {
+            app.vault_secret_input = s;
+            Task::none()
+        }
+        Message::VaultUseRecoveryToggled(on) => {
+            app.vault_use_recovery = on;
+            Task::none()
+        }
+        Message::VaultCreateSubmit => {
+            let dir = PathBuf::from(app.vault_dir_input.trim());
+            let secret = std::mem::take(&mut app.vault_secret_input);
+            Task::perform(
+                crate::vault_backend::create_vault(dir, secret),
+                Message::VaultUnlocked,
+            )
+        }
+        Message::VaultUnlockSubmit => {
+            let dir = PathBuf::from(app.vault_dir_input.trim());
+            let secret = std::mem::take(&mut app.vault_secret_input);
+            let use_rk = app.vault_use_recovery;
+            Task::perform(
+                crate::vault_backend::unlock_vault(dir, secret, use_rk),
+                Message::VaultUnlocked,
+            )
+        }
+        Message::VaultUnlocked(Ok(res)) => {
+            app.vault_handle = Some(res.vault);
+            app.vault_status = Some(res.status);
+            app.vault_recovery_once = res.recovery_key_once;
+            set_status(app, "Encryption vault unlocked.".to_owned(), false, false);
+            push_notice(
+                app,
+                NoticeSeverity::Success,
+                "Encryption vault unlocked.".to_owned(),
+            )
+        }
+        Message::VaultLock => {
+            app.vault_handle = None;
+            app.vault_status = None;
+            app.vault_recovery_once = None;
+            app.vault_secret_input.clear();
+            set_status(
+                app,
+                "Vault locked and keys zeroized.".to_owned(),
+                false,
+                false,
+            );
+            push_notice(
+                app,
+                NoticeSeverity::Info,
+                "Vault locked and keys cleared from memory.".to_owned(),
+            )
+        }
+        Message::VaultDismissRecovery => {
+            app.vault_recovery_once = None;
+            Task::none()
+        }
+        Message::VaultEncryptPick => {
+            let Some(vault) = app.vault_handle.clone() else {
+                return push_notice(
+                    app,
+                    NoticeSeverity::Warning,
+                    "Unlock the vault before encrypting files.".to_owned(),
+                );
+            };
+            let Some(vault_dir) = app.vault_status.as_ref().map(|s| s.vault_dir.clone()) else {
+                return Task::none();
+            };
+            Task::perform(
+                async move {
+                    let picked = rfd::AsyncFileDialog::new()
+                        .set_title("Choose File to Encrypt into Vault")
+                        .pick_file()
+                        .await;
+                    let Some(handle) = picked else {
+                        return Err("Encryption cancelled.".to_owned());
+                    };
+                    crate::vault_backend::encrypt_file_into_vault(
+                        vault,
+                        vault_dir,
+                        handle.path().to_path_buf(),
+                    )
+                    .await
+                },
+                Message::VaultEncryptDone,
+            )
+        }
+        Message::VaultEncryptDone(Ok((msg, status))) => {
+            app.vault_status = Some(status);
+            set_status(app, msg.clone(), false, false);
+            push_notice(app, NoticeSeverity::Success, msg)
+        }
+        Message::VaultEncryptDone(Err(err)) => {
+            if err == "Encryption cancelled." {
+                return Task::none();
+            }
+            set_status(app, err.clone(), true, false);
+            push_notice(app, NoticeSeverity::Error, err)
+        }
+        Message::VaultVerifyFile(path) => {
+            let Some(vault) = app.vault_handle.clone() else {
+                return Task::none();
+            };
+            Task::perform(
+                crate::vault_backend::verify_vault_file(vault, path),
+                Message::VaultFileOpDone,
+            )
+        }
+        Message::VaultDecryptPick(enc_path, name) => {
+            let Some(vault) = app.vault_handle.clone() else {
+                return Task::none();
+            };
+            let suggested = name.strip_suffix(".dqenc").unwrap_or(&name).to_owned();
+            Task::perform(
+                async move {
+                    let picked = rfd::AsyncFileDialog::new()
+                        .set_title("Save Decrypted File As")
+                        .set_file_name(&suggested)
+                        .save_file()
+                        .await;
+                    let Some(handle) = picked else {
+                        return Ok("Decryption cancelled.".to_owned());
+                    };
+                    crate::vault_backend::decrypt_vault_file(
+                        vault,
+                        enc_path,
+                        handle.path().to_path_buf(),
+                    )
+                    .await
+                },
+                Message::VaultFileOpDone,
+            )
+        }
+        Message::VaultFileOpDone(Ok(msg)) => {
+            set_status(app, msg.clone(), false, false);
+            push_notice(app, NoticeSeverity::Success, msg)
         }
         Message::NavigateTo(_)
         | Message::NavigateBack
@@ -1360,7 +1557,7 @@ fn handle_switch_tab(app: &mut DriveQuiltApp, tab: NavTab) -> Task<Message> {
             app.analytics_loading = true;
             Task::perform(backend::load_analytics(), Message::AnalyticsLoaded)
         }
-        NavTab::Search | NavTab::Settings => Task::none(),
+        NavTab::Search | NavTab::Vault | NavTab::Settings => Task::none(),
     }
 }
 

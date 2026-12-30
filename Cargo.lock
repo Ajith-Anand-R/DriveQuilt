@@ -1623,6 +1623,7 @@ dependencies = [
  "clap",
  "drivequilt_auth",
  "drivequilt_core",
+ "drivequilt_crypto",
  "drivequilt_metadata",
  "drivequilt_pool",
  "drivequilt_search",
@@ -1640,6 +1641,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -1680,6 +1682,7 @@ version = "0.1.0-alpha.5"
 dependencies = [
  "drivequilt_auth",
  "drivequilt_core",
+ "drivequilt_crypto",
  "drivequilt_metadata",
  "drivequilt_pool",
  "drivequilt_search",

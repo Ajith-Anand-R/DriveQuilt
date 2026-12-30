@@ -12,6 +12,7 @@ mod settings;
 mod storage;
 mod sync;
 mod transfers;
+mod vault;
 
 use iced::widget::{
     button, column, container, mouse_area, row, space, stack, text, text_input, tooltip,
@@ -55,6 +56,7 @@ pub(crate) fn view(app: &DriveQuiltApp) -> Element<'_, Message> {
         NavTab::Storage => storage::view(app, dark),
         NavTab::Pools => pools::view(app, dark),
         NavTab::Sync => sync::view(app, dark),
+        NavTab::Vault => vault::view(app, dark),
         NavTab::Analytics => analytics::view(app, dark),
         NavTab::Settings => settings::view(app, dark),
     };
@@ -171,7 +173,7 @@ fn build_sidebar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
     };
 
     let active_xfer = app.active_transfer_count();
-    let nav_items: [(NavTab, Icon, &'static str, Option<usize>); 10] = [
+    let nav_items: [(NavTab, Icon, &'static str, Option<usize>); 11] = [
         (NavTab::Home, Icon::Home, "Home", None),
         (NavTab::Files, Icon::Folder, "All Files", None),
         (NavTab::Recent, Icon::Clock, "Recent Files", None),
@@ -185,6 +187,7 @@ fn build_sidebar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
         (NavTab::Storage, Icon::HardDrive, "Connected Storage", None),
         (NavTab::Pools, Icon::Layers, "Storage Pools", None),
         (NavTab::Sync, Icon::Refresh, "Sync & Backup", None),
+        (NavTab::Vault, Icon::Lock, "Encryption Vault", None),
         (NavTab::Analytics, Icon::BarChart, "Storage Analytics", None),
         (NavTab::Settings, Icon::Settings, "Settings", None),
     ];
@@ -456,6 +459,7 @@ fn build_topbar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
             NavTab::Storage => "Connected Storage",
             NavTab::Pools => "Storage Pools",
             NavTab::Sync => "Sync & Backup",
+            NavTab::Vault => "Encryption Vault",
             NavTab::Analytics => "Storage Analytics",
             NavTab::Settings => "Settings",
         };

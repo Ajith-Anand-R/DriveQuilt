@@ -17,6 +17,7 @@ mod pool_backend;
 mod state;
 mod sync_backend;
 mod theme;
+mod vault_backend;
 mod views;
 
 use iced::{Size, Theme, window};
@@ -38,6 +39,7 @@ fn title(app: &DriveQuiltApp) -> String {
         state::NavTab::Storage => "Connected Storage",
         state::NavTab::Pools => "Storage Pools",
         state::NavTab::Sync => "Sync & Backup",
+        state::NavTab::Vault => "Encryption Vault",
         state::NavTab::Analytics => "Storage Analytics",
         state::NavTab::Settings => "Settings",
     };
