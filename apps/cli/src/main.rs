@@ -15,8 +15,8 @@ use nexus_core::{
 };
 use nexus_storage::{
     LocalFsProvider, LocalProviderConfig, NexusConfig, ProgressCallback, StorageProvider,
-    StorageRegistry, copy_between_providers, default_config_path, download_to_local_file,
-    upload_local_file,
+    StorageRegistry, TransferEndpoint, copy_between_providers, default_config_path,
+    download_to_local_file, upload_local_file,
 };
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
@@ -30,7 +30,7 @@ use tokio_util::sync::CancellationToken;
     after_help = "Examples:\n  alpha-nexus provider add-local documents \"D:/Documents\"\n  alpha-nexus provider list\n  alpha-nexus ls /documents/\n  alpha-nexus copy /documents/report.pdf /backup/report.pdf\n  alpha-nexus doctor"
 )]
 struct Cli {
-    /// Override configuration file path (defaults to OS config directory or ALPHA_NEXUS_CONFIG).
+    /// Override configuration file path (defaults to OS config directory or `ALPHA_NEXUS_CONFIG`).
     #[arg(long, global = true)]
     config: Option<PathBuf>,
 
@@ -311,415 +311,117 @@ async fn run_command(cli: Cli) -> NexusResult<()> {
         None => default_config_path()?,
     };
     let cancel = CancellationToken::new();
+    let json = cli.json;
 
     match cli.command {
-        Commands::Version => {
-            let info = VersionOutput {
-                name: "alpha-nexus",
-                version: env!("CARGO_PKG_VERSION"),
-                edition: "2024",
-                target: "phase-1-core-storage",
-                os: std::env::consts::OS,
-                arch: std::env::consts::ARCH,
-            };
-            if cli.json {
-                write_json(&info)?;
-            } else {
-                write_stdout(&format!(
-                    "{} {} (Rust {}, {}/{})",
-                    info.name, info.version, info.edition, info.os, info.arch
-                ));
-            }
-        }
-
-        Commands::Provider { command } => match command {
-            ProviderCommands::AddLocal { id, path, name } => {
-                let pid = ProviderId::new(&id)?;
-                let display_name = name.unwrap_or_else(|| pid.to_string());
-                // Validate directory is accessible before saving configuration.
-                let provider = LocalFsProvider::new(pid.clone(), &display_name, &path)?;
-                let canonical = provider.canonical_root().to_path_buf();
-
-                let mut cfg = NexusConfig::load_from(&config_path)?;
-                cfg.add_local(LocalProviderConfig {
-                    id: pid.clone(),
-                    name: display_name.clone(),
-                    root_path: canonical.clone(),
-                })?;
-                cfg.save_to(&config_path)?;
-
-                if cli.json {
-                    write_json(&provider.descriptor())?;
-                } else {
-                    write_stdout(&format!(
-                        "Registered provider '{}' ({}) -> {}",
-                        pid,
-                        display_name,
-                        canonical.display()
-                    ));
-                }
-            }
-
-            ProviderCommands::List => {
-                let cfg = NexusConfig::load_from(&config_path)?;
-                let (registry, mut unavailable) = load_registry(&cfg);
-                let mut items = Vec::new();
-                for desc in registry.descriptors()? {
-                    let provider = registry.get(&desc.id)?;
-                    let health = provider.health().await;
-                    items.push(ProviderListItem {
-                        id: desc.id.to_string(),
-                        display_name: desc.display_name,
-                        kind: desc.kind.to_string(),
-                        location: desc.location,
-                        health,
-                    });
-                }
-                items.append(&mut unavailable);
-                items.sort_by(|a, b| a.id.cmp(&b.id));
-
-                if cli.json {
-                    write_json(&items)?;
-                } else if items.is_empty() {
-                    write_stdout(
-                        "No providers configured. Add one with: alpha-nexus provider add-local <id> <path>",
-                    );
-                } else {
-                    for item in items {
-                        write_stdout(&format!(
-                            "{:<16} {:<10} {:<12?} {}",
-                            item.id, item.kind, item.health, item.location
-                        ));
-                    }
-                }
-            }
-
-            ProviderCommands::Remove { id } => {
-                let pid = ProviderId::new(&id)?;
-                let mut cfg = NexusConfig::load_from(&config_path)?;
-                let removed = cfg.remove_local(&pid)?;
-                cfg.save_to(&config_path)?;
-
-                if cli.json {
-                    write_json(&removed)?;
-                } else {
-                    write_stdout(&format!(
-                        "Removed provider '{}' from configuration (files on disk were untouched).",
-                        removed.id
-                    ));
-                }
-            }
-
-            ProviderCommands::Info { id } => {
-                let pid = ProviderId::new(&id)?;
-                let cfg = NexusConfig::load_from(&config_path)?;
-                let (registry, _) = load_registry(&cfg);
-                let provider = registry.get(&pid)?;
-                let desc = provider.descriptor();
-                let health = provider.health().await;
-                let quota = provider.quota().await?;
-
-                if cli.json {
-                    #[derive(Serialize)]
-                    struct InfoOut {
-                        descriptor: nexus_core::ProviderDescriptor,
-                        health: nexus_core::ProviderHealth,
-                        quota: nexus_core::QuotaInfo,
-                    }
-                    write_json(&InfoOut {
-                        descriptor: desc,
-                        health,
-                        quota,
-                    })?;
-                } else {
-                    write_stdout(&format!("ID:           {}", desc.id));
-                    write_stdout(&format!("Name:         {}", desc.display_name));
-                    write_stdout(&format!("Kind:         {}", desc.kind));
-                    write_stdout(&format!("Location:     {}", desc.location));
-                    write_stdout(&format!("Health:       {health:?}"));
-                    write_stdout(&format!(
-                        "Capabilities: read={} write={} list={} stat={} mkdir={} delete={} copy={} rename={} range={} quota={}",
-                        desc.capabilities.read,
-                        desc.capabilities.write,
-                        desc.capabilities.list,
-                        desc.capabilities.stat,
-                        desc.capabilities.create_dir,
-                        desc.capabilities.delete,
-                        desc.capabilities.copy,
-                        desc.capabilities.rename,
-                        desc.capabilities.range_read,
-                        desc.capabilities.quota_reporting
-                    ));
-                }
-            }
-        },
-
-        Commands::Ls { path } => {
-            let vp = VirtualPath::parse(&path)?;
-            let cfg = NexusConfig::load_from(&config_path)?;
-            let (registry, _) = load_registry(&cfg);
-
-            if vp.is_root() {
-                let descriptors = registry.descriptors()?;
-                if cli.json {
-                    write_json(&descriptors)?;
-                } else if descriptors.is_empty() {
-                    write_stdout("Namespace root '/' is empty (no providers configured).");
-                } else {
-                    for d in descriptors {
-                        write_stdout(&format!("dir   /{}/  ({})", d.id, d.display_name));
-                    }
-                }
-            } else {
-                let (provider, rel_path) = registry.resolve(&vp)?;
-                let entries = provider.list(&rel_path).await?;
-                if cli.json {
-                    write_json(&entries)?;
-                } else {
-                    for e in entries {
-                        let kind = match e.kind {
-                            EntryKind::Directory => "dir",
-                            EntryKind::File => "file",
-                            EntryKind::VirtualDocument => "vdoc",
-                            EntryKind::Symlink => "link",
-                        };
-                        let size = e
-                            .size_bytes
-                            .map_or_else(|| "-".to_owned(), |s| s.to_string());
-                        write_stdout(&format!("{kind:<5} {size:>12}  {}", e.name));
-                    }
-                }
-            }
-        }
-
-        Commands::Stat { path } => {
-            let vp = VirtualPath::parse(&path)?;
-            let cfg = NexusConfig::load_from(&config_path)?;
-            let (registry, _) = load_registry(&cfg);
-            let (provider, rel_path) = registry.resolve(&vp)?;
-            let meta = provider.stat(&rel_path).await?;
-
-            if cli.json {
-                write_json(&meta)?;
-            } else {
-                write_stdout(&format!("Path:     {vp}"));
-                write_stdout(&format!("Name:     {}", meta.name));
-                write_stdout(&format!("Kind:     {:?}", meta.kind));
-                write_stdout(&format!(
-                    "Size:     {}",
-                    meta.size_bytes
-                        .map_or_else(|| "-".to_owned(), |s| format!("{s} bytes"))
-                ));
-                if let Some(ts) = meta.modified_at {
-                    write_stdout(&format!("Modified: {ts}"));
-                }
-            }
-        }
-
-        Commands::Mkdir { path } => {
-            let vp = VirtualPath::parse(&path)?;
-            let cfg = NexusConfig::load_from(&config_path)?;
-            let (registry, _) = load_registry(&cfg);
-            let (provider, rel_path) = registry.resolve(&vp)?;
-            provider.create_dir(&rel_path).await?;
-            if cli.json {
-                write_json(&serde_json::json!({ "created": vp.as_str() }))?;
-            } else {
-                write_stdout(&format!("Created directory {vp}"));
-            }
-        }
-
+        Commands::Version => cmd_version(json),
+        Commands::Provider { command } => cmd_provider(&config_path, command, json).await,
+        Commands::Ls { path } => cmd_ls(&config_path, &path, json).await,
+        Commands::Stat { path } => cmd_stat(&config_path, &path, json).await,
+        Commands::Mkdir { path } => cmd_mkdir(&config_path, &path, json).await,
         Commands::Upload {
             local_src,
             virtual_dst,
             transfer,
         } => {
-            let dst_vp = VirtualPath::parse(&virtual_dst)?;
-            let cfg = NexusConfig::load_from(&config_path)?;
-            let (registry, _) = load_registry(&cfg);
-            let (dst_provider, dst_rel) = registry.resolve(&dst_vp)?;
-            let opts = transfer.to_options();
-            let cb = make_progress_cb(!cli.json);
-            let summary = upload_local_file(
+            cmd_upload(
+                &config_path,
                 &local_src,
-                dst_provider.as_ref(),
-                &dst_rel,
-                &dst_vp,
-                &opts,
+                &virtual_dst,
+                &transfer,
+                json,
                 &cancel,
-                cb.as_ref(),
             )
-            .await?;
-            if !cli.json && cb.is_some() {
-                let _ = writeln!(std::io::stderr());
-            }
-            if cli.json {
-                write_json(&summary)?;
-            } else if summary.skipped {
-                write_stdout(&format!("Skipped existing destination {dst_vp}"));
-            } else {
-                write_stdout(&format!(
-                    "Uploaded {} bytes -> {dst_vp}",
-                    summary.bytes_transferred
-                ));
-            }
+            .await
         }
-
         Commands::Download {
             virtual_src,
             local_dst,
             transfer,
         } => {
-            let src_vp = VirtualPath::parse(&virtual_src)?;
-            let cfg = NexusConfig::load_from(&config_path)?;
-            let (registry, _) = load_registry(&cfg);
-            let (src_provider, src_rel) = registry.resolve(&src_vp)?;
-            let opts = transfer.to_options();
-            let cb = make_progress_cb(!cli.json);
-            let summary = download_to_local_file(
-                src_provider.as_ref(),
-                &src_rel,
-                &src_vp,
+            cmd_download(
+                &config_path,
+                &virtual_src,
                 &local_dst,
-                &opts,
+                &transfer,
+                json,
                 &cancel,
-                cb.as_ref(),
             )
-            .await?;
-            if !cli.json && cb.is_some() {
-                let _ = writeln!(std::io::stderr());
-            }
-            if cli.json {
-                write_json(&summary)?;
-            } else if summary.skipped {
-                write_stdout(&format!(
-                    "Skipped existing destination {}",
-                    local_dst.display()
-                ));
-            } else {
-                write_stdout(&format!(
-                    "Downloaded {} bytes -> {}",
-                    summary.bytes_transferred,
-                    local_dst.display()
-                ));
-            }
+            .await
         }
-
         Commands::Copy { src, dst, transfer } => {
-            let src_vp = VirtualPath::parse(&src)?;
-            let dst_vp = VirtualPath::parse(&dst)?;
-            let cfg = NexusConfig::load_from(&config_path)?;
-            let (registry, _) = load_registry(&cfg);
-            let (src_provider, src_rel) = registry.resolve(&src_vp)?;
-            let (dst_provider, dst_rel) = registry.resolve(&dst_vp)?;
-            let opts = transfer.to_options();
-            let cb = make_progress_cb(!cli.json);
-            let summary = copy_between_providers(
-                src_provider.as_ref(),
-                &src_rel,
-                &src_vp,
-                dst_provider.as_ref(),
-                &dst_rel,
-                &dst_vp,
-                &opts,
-                &cancel,
-                cb.as_ref(),
-            )
-            .await?;
-            if !cli.json && cb.is_some() {
-                let _ = writeln!(std::io::stderr());
-            }
-            if cli.json {
-                write_json(&summary)?;
-            } else if summary.skipped {
-                write_stdout(&format!("Skipped existing destination {dst_vp}"));
-            } else {
-                write_stdout(&format!(
-                    "Copied {} bytes: {src_vp} -> {dst_vp}",
-                    summary.bytes_transferred
-                ));
-            }
+            cmd_copy(&config_path, &src, &dst, &transfer, json, &cancel).await
         }
-
         Commands::Rename {
             src,
             dst,
             overwrite,
             skip,
-        } => {
-            let src_vp = VirtualPath::parse(&src)?;
-            let dst_vp = VirtualPath::parse(&dst)?;
-            let (src_id, src_rel): (ProviderId, ProviderPath) =
-                src_vp
-                    .resolve()?
-                    .ok_or_else(|| NexusError::InvalidVirtualPath {
-                        path: src_vp.to_string(),
-                        reason: "cannot rename namespace root".to_owned(),
-                    })?;
-            let (dst_id, dst_rel): (ProviderId, ProviderPath) =
-                dst_vp
-                    .resolve()?
-                    .ok_or_else(|| NexusError::InvalidVirtualPath {
-                        path: dst_vp.to_string(),
-                        reason: "cannot rename to namespace root".to_owned(),
-                    })?;
-            if src_id != dst_id {
-                return Err(NexusError::UnsupportedOperation {
-                    provider: src_id.to_string(),
-                    operation: "cross-provider rename/move is deferred until Phase 4 durable journal; use 'copy' then verified 'delete'".to_owned(),
-                });
-            }
-            let cfg = NexusConfig::load_from(&config_path)?;
-            let (registry, _) = load_registry(&cfg);
-            let provider = registry.get(&src_id)?;
-            provider
-                .rename(&src_rel, &dst_rel, overwrite_from_flags(overwrite, skip))
-                .await?;
-            if cli.json {
-                write_json(&serde_json::json!({ "from": src_vp.as_str(), "to": dst_vp.as_str() }))?;
-            } else {
-                write_stdout(&format!("Renamed {src_vp} -> {dst_vp}"));
-            }
-        }
-
+        } => cmd_rename(&config_path, &src, &dst, overwrite, skip, json).await,
         Commands::Delete { path, dir, yes } => {
-            let vp = VirtualPath::parse(&path)?;
-            if !yes {
-                return Err(NexusError::ConfirmationRequired {
-                    action: format!(
-                        "re-run with --yes to permanently delete {}{}",
-                        if dir { "empty directory " } else { "file " },
-                        vp
-                    ),
-                });
-            }
-            let cfg = NexusConfig::load_from(&config_path)?;
-            let (registry, _) = load_registry(&cfg);
-            let (provider, rel_path) = registry.resolve(&vp)?;
-            if dir {
-                provider.delete_empty_dir(&rel_path).await?;
+            cmd_delete(&config_path, &path, dir, yes, json).await
+        }
+        Commands::Doctor => cmd_doctor(&config_path, json).await,
+    }
+}
+
+fn cmd_version(json: bool) -> NexusResult<()> {
+    let info = VersionOutput {
+        name: "alpha-nexus",
+        version: env!("CARGO_PKG_VERSION"),
+        edition: "2024",
+        target: "phase-1-core-storage",
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+    };
+    if json {
+        write_json(&info)
+    } else {
+        write_stdout(&format!(
+            "{} {} (Rust {}, {}/{})",
+            info.name, info.version, info.edition, info.os, info.arch
+        ));
+        Ok(())
+    }
+}
+
+async fn cmd_provider(
+    config_path: &std::path::Path,
+    command: ProviderCommands,
+    json: bool,
+) -> NexusResult<()> {
+    match command {
+        ProviderCommands::AddLocal { id, path, name } => {
+            let pid = ProviderId::new(&id)?;
+            let display_name = name.unwrap_or_else(|| pid.to_string());
+            let provider = LocalFsProvider::new(pid.clone(), &display_name, &path)?;
+            let canonical = provider.canonical_root().to_path_buf();
+
+            let mut cfg = NexusConfig::load_from(config_path)?;
+            cfg.add_local(LocalProviderConfig {
+                id: pid.clone(),
+                name: display_name.clone(),
+                root_path: canonical.clone(),
+            })?;
+            cfg.save_to(config_path)?;
+
+            if json {
+                write_json(&provider.descriptor())?;
             } else {
-                provider.delete_file(&rel_path).await?;
-            }
-            if cli.json {
-                write_json(&serde_json::json!({ "deleted": vp.as_str(), "dir": dir }))?;
-            } else {
-                write_stdout(&format!("Deleted {vp}"));
+                write_stdout(&format!(
+                    "Registered provider '{}' ({}) -> {}",
+                    pid,
+                    display_name,
+                    canonical.display()
+                ));
             }
         }
-
-        Commands::Doctor => {
-            let config_exists = config_path.exists();
-            let cfg = NexusConfig::load_from(&config_path)?;
+        ProviderCommands::List => {
+            let cfg = NexusConfig::load_from(config_path)?;
             let (registry, mut unavailable) = load_registry(&cfg);
             let mut items = Vec::new();
-            let mut healthy_count = 0usize;
             for desc in registry.descriptors()? {
-                let provider = registry.get(&desc.id)?;
-                let health = provider.health().await;
-                if health == nexus_core::ProviderHealth::Online {
-                    healthy_count += 1;
-                }
+                let health = registry.get(&desc.id)?.health().await;
                 items.push(ProviderListItem {
                     id: desc.id.to_string(),
                     display_name: desc.display_name,
@@ -728,51 +430,435 @@ async fn run_command(cli: Cli) -> NexusResult<()> {
                     health,
                 });
             }
-            let unhealthy_count = unavailable.len()
-                + items
-                    .iter()
-                    .filter(|i| i.health != nexus_core::ProviderHealth::Online)
-                    .count();
             items.append(&mut unavailable);
             items.sort_by(|a, b| a.id.cmp(&b.id));
 
-            let report = DoctorReport {
-                config_path: config_path.display().to_string(),
-                config_exists,
-                schema_version: cfg.schema_version,
-                provider_count: items.len(),
-                healthy_count,
-                unhealthy_count,
-                os: std::env::consts::OS,
-                arch: std::env::consts::ARCH,
-                providers: items,
-            };
-
-            if cli.json {
-                write_json(&report)?;
+            if json {
+                write_json(&items)?;
+            } else if items.is_empty() {
+                write_stdout(
+                    "No providers configured. Add one with: alpha-nexus provider add-local <id> <path>",
+                );
             } else {
-                write_stdout("Alpha Nexus Doctor");
-                write_stdout(&format!(
-                    "  Config:    {} ({})",
-                    report.config_path,
-                    if report.config_exists {
-                        "present"
-                    } else {
-                        "not yet created"
-                    }
-                ));
-                write_stdout(&format!("  Platform:  {}/{}", report.os, report.arch));
-                write_stdout(&format!(
-                    "  Providers: {} total ({} healthy, {} unhealthy)",
-                    report.provider_count, report.healthy_count, report.unhealthy_count
-                ));
-                for p in &report.providers {
-                    write_stdout(&format!("    - {} ({}): {:?}", p.id, p.kind, p.health));
+                for item in items {
+                    write_stdout(&format!(
+                        "{:<16} {:<10} {:<12?} {}",
+                        item.id, item.kind, item.health, item.location
+                    ));
                 }
             }
         }
+        ProviderCommands::Remove { id } => {
+            let pid = ProviderId::new(&id)?;
+            let mut cfg = NexusConfig::load_from(config_path)?;
+            let removed = cfg.remove_local(&pid)?;
+            cfg.save_to(config_path)?;
+            if json {
+                write_json(&removed)?;
+            } else {
+                write_stdout(&format!(
+                    "Removed provider '{}' from configuration (files on disk were untouched).",
+                    removed.id
+                ));
+            }
+        }
+        ProviderCommands::Info { id } => {
+            let pid = ProviderId::new(&id)?;
+            let cfg = NexusConfig::load_from(config_path)?;
+            let (registry, _) = load_registry(&cfg);
+            let provider = registry.get(&pid)?;
+            let desc = provider.descriptor();
+            let health = provider.health().await;
+            let quota = provider.quota().await?;
+            if json {
+                #[derive(Serialize)]
+                struct InfoOut {
+                    descriptor: nexus_core::ProviderDescriptor,
+                    health: nexus_core::ProviderHealth,
+                    quota: nexus_core::QuotaInfo,
+                }
+                write_json(&InfoOut {
+                    descriptor: desc,
+                    health,
+                    quota,
+                })?;
+            } else {
+                write_stdout(&format!("ID:           {}", desc.id));
+                write_stdout(&format!("Name:         {}", desc.display_name));
+                write_stdout(&format!("Kind:         {}", desc.kind));
+                write_stdout(&format!("Location:     {}", desc.location));
+                write_stdout(&format!("Health:       {health:?}"));
+                write_stdout(&format!(
+                    "Capabilities: read={} write={} list={} stat={} mkdir={} delete={} copy={} rename={} range={} quota={}",
+                    desc.capabilities.read,
+                    desc.capabilities.write,
+                    desc.capabilities.list,
+                    desc.capabilities.stat,
+                    desc.capabilities.create_dir,
+                    desc.capabilities.delete,
+                    desc.capabilities.copy,
+                    desc.capabilities.rename,
+                    desc.capabilities.range_read,
+                    desc.capabilities.quota_reporting
+                ));
+            }
+        }
     }
+    Ok(())
+}
 
+async fn cmd_ls(config_path: &std::path::Path, path: &str, json: bool) -> NexusResult<()> {
+    let vp = VirtualPath::parse(path)?;
+    let cfg = NexusConfig::load_from(config_path)?;
+    let (registry, _) = load_registry(&cfg);
+
+    if vp.is_root() {
+        let descriptors = registry.descriptors()?;
+        if json {
+            write_json(&descriptors)?;
+        } else if descriptors.is_empty() {
+            write_stdout("Namespace root '/' is empty (no providers configured).");
+        } else {
+            for d in descriptors {
+                write_stdout(&format!("dir   /{}/  ({})", d.id, d.display_name));
+            }
+        }
+    } else {
+        let (provider, rel_path) = registry.resolve(&vp)?;
+        let entries = provider.list(&rel_path).await?;
+        if json {
+            write_json(&entries)?;
+        } else {
+            for e in entries {
+                let kind = match e.kind {
+                    EntryKind::Directory => "dir",
+                    EntryKind::File => "file",
+                    EntryKind::VirtualDocument => "vdoc",
+                    EntryKind::Symlink => "link",
+                };
+                let size = e
+                    .size_bytes
+                    .map_or_else(|| "-".to_owned(), |s| s.to_string());
+                write_stdout(&format!("{kind:<5} {size:>12}  {}", e.name));
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn cmd_stat(config_path: &std::path::Path, path: &str, json: bool) -> NexusResult<()> {
+    let vp = VirtualPath::parse(path)?;
+    let cfg = NexusConfig::load_from(config_path)?;
+    let (registry, _) = load_registry(&cfg);
+    let (provider, rel_path) = registry.resolve(&vp)?;
+    let meta = provider.stat(&rel_path).await?;
+
+    if json {
+        write_json(&meta)?;
+    } else {
+        write_stdout(&format!("Path:     {vp}"));
+        write_stdout(&format!("Name:     {}", meta.name));
+        write_stdout(&format!("Kind:     {:?}", meta.kind));
+        write_stdout(&format!(
+            "Size:     {}",
+            meta.size_bytes
+                .map_or_else(|| "-".to_owned(), |s| format!("{s} bytes"))
+        ));
+        if let Some(ts) = meta.modified_at {
+            write_stdout(&format!("Modified: {ts}"));
+        }
+    }
+    Ok(())
+}
+
+async fn cmd_mkdir(config_path: &std::path::Path, path: &str, json: bool) -> NexusResult<()> {
+    let vp = VirtualPath::parse(path)?;
+    let cfg = NexusConfig::load_from(config_path)?;
+    let (registry, _) = load_registry(&cfg);
+    let (provider, rel_path) = registry.resolve(&vp)?;
+    provider.create_dir(&rel_path).await?;
+    if json {
+        write_json(&serde_json::json!({ "created": vp.as_str() }))?;
+    } else {
+        write_stdout(&format!("Created directory {vp}"));
+    }
+    Ok(())
+}
+
+async fn cmd_upload(
+    config_path: &std::path::Path,
+    local_src: &std::path::Path,
+    virtual_dst: &str,
+    transfer: &TransferFlags,
+    json: bool,
+    cancel: &CancellationToken,
+) -> NexusResult<()> {
+    let dst_vp = VirtualPath::parse(virtual_dst)?;
+    let cfg = NexusConfig::load_from(config_path)?;
+    let (registry, _) = load_registry(&cfg);
+    let (dst_provider, dst_rel) = registry.resolve(&dst_vp)?;
+    let opts = transfer.to_options();
+    let cb = make_progress_cb(!json);
+    let summary = upload_local_file(
+        local_src,
+        TransferEndpoint {
+            provider: dst_provider.as_ref(),
+            path: &dst_rel,
+            label: &dst_vp,
+        },
+        &opts,
+        cancel,
+        cb.as_ref(),
+    )
+    .await?;
+    if !json && cb.is_some() {
+        let _ = writeln!(std::io::stderr());
+    }
+    if json {
+        write_json(&summary)?;
+    } else if summary.skipped {
+        write_stdout(&format!("Skipped existing destination {dst_vp}"));
+    } else {
+        write_stdout(&format!(
+            "Uploaded {} bytes -> {dst_vp}",
+            summary.bytes_transferred
+        ));
+    }
+    Ok(())
+}
+
+async fn cmd_download(
+    config_path: &std::path::Path,
+    virtual_src: &str,
+    local_dst: &std::path::Path,
+    transfer: &TransferFlags,
+    json: bool,
+    cancel: &CancellationToken,
+) -> NexusResult<()> {
+    let src_vp = VirtualPath::parse(virtual_src)?;
+    let cfg = NexusConfig::load_from(config_path)?;
+    let (registry, _) = load_registry(&cfg);
+    let (src_provider, src_rel) = registry.resolve(&src_vp)?;
+    let opts = transfer.to_options();
+    let cb = make_progress_cb(!json);
+    let summary = download_to_local_file(
+        TransferEndpoint {
+            provider: src_provider.as_ref(),
+            path: &src_rel,
+            label: &src_vp,
+        },
+        local_dst,
+        &opts,
+        cancel,
+        cb.as_ref(),
+    )
+    .await?;
+    if !json && cb.is_some() {
+        let _ = writeln!(std::io::stderr());
+    }
+    if json {
+        write_json(&summary)?;
+    } else if summary.skipped {
+        write_stdout(&format!(
+            "Skipped existing destination {}",
+            local_dst.display()
+        ));
+    } else {
+        write_stdout(&format!(
+            "Downloaded {} bytes -> {}",
+            summary.bytes_transferred,
+            local_dst.display()
+        ));
+    }
+    Ok(())
+}
+
+async fn cmd_copy(
+    config_path: &std::path::Path,
+    src: &str,
+    dst: &str,
+    transfer: &TransferFlags,
+    json: bool,
+    cancel: &CancellationToken,
+) -> NexusResult<()> {
+    let src_vp = VirtualPath::parse(src)?;
+    let dst_vp = VirtualPath::parse(dst)?;
+    let cfg = NexusConfig::load_from(config_path)?;
+    let (registry, _) = load_registry(&cfg);
+    let (src_provider, src_rel) = registry.resolve(&src_vp)?;
+    let (dst_provider, dst_rel) = registry.resolve(&dst_vp)?;
+    let opts = transfer.to_options();
+    let cb = make_progress_cb(!json);
+    let summary = copy_between_providers(
+        TransferEndpoint {
+            provider: src_provider.as_ref(),
+            path: &src_rel,
+            label: &src_vp,
+        },
+        TransferEndpoint {
+            provider: dst_provider.as_ref(),
+            path: &dst_rel,
+            label: &dst_vp,
+        },
+        &opts,
+        cancel,
+        cb.as_ref(),
+    )
+    .await?;
+    if !json && cb.is_some() {
+        let _ = writeln!(std::io::stderr());
+    }
+    if json {
+        write_json(&summary)?;
+    } else if summary.skipped {
+        write_stdout(&format!("Skipped existing destination {dst_vp}"));
+    } else {
+        write_stdout(&format!(
+            "Copied {} bytes: {src_vp} -> {dst_vp}",
+            summary.bytes_transferred
+        ));
+    }
+    Ok(())
+}
+
+async fn cmd_rename(
+    config_path: &std::path::Path,
+    src: &str,
+    dst: &str,
+    overwrite: bool,
+    skip: bool,
+    json: bool,
+) -> NexusResult<()> {
+    let src_vp = VirtualPath::parse(src)?;
+    let dst_vp = VirtualPath::parse(dst)?;
+    let (src_id, src_rel): (ProviderId, ProviderPath) =
+        src_vp
+            .resolve()?
+            .ok_or_else(|| NexusError::InvalidVirtualPath {
+                path: src_vp.to_string(),
+                reason: "cannot rename namespace root".to_owned(),
+            })?;
+    let (dst_id, dst_rel): (ProviderId, ProviderPath) =
+        dst_vp
+            .resolve()?
+            .ok_or_else(|| NexusError::InvalidVirtualPath {
+                path: dst_vp.to_string(),
+                reason: "cannot rename to namespace root".to_owned(),
+            })?;
+    if src_id != dst_id {
+        return Err(NexusError::UnsupportedOperation {
+            provider: src_id.to_string(),
+            operation: "cross-provider rename/move is deferred until Phase 4 durable journal; use 'copy' then verified 'delete'".to_owned(),
+        });
+    }
+    let cfg = NexusConfig::load_from(config_path)?;
+    let (registry, _) = load_registry(&cfg);
+    registry
+        .get(&src_id)?
+        .rename(&src_rel, &dst_rel, overwrite_from_flags(overwrite, skip))
+        .await?;
+    if json {
+        write_json(&serde_json::json!({ "from": src_vp.as_str(), "to": dst_vp.as_str() }))?;
+    } else {
+        write_stdout(&format!("Renamed {src_vp} -> {dst_vp}"));
+    }
+    Ok(())
+}
+
+async fn cmd_delete(
+    config_path: &std::path::Path,
+    path: &str,
+    dir: bool,
+    yes: bool,
+    json: bool,
+) -> NexusResult<()> {
+    let vp = VirtualPath::parse(path)?;
+    if !yes {
+        return Err(NexusError::ConfirmationRequired {
+            action: format!(
+                "re-run with --yes to permanently delete {}{}",
+                if dir { "empty directory " } else { "file " },
+                vp
+            ),
+        });
+    }
+    let cfg = NexusConfig::load_from(config_path)?;
+    let (registry, _) = load_registry(&cfg);
+    let (provider, rel_path) = registry.resolve(&vp)?;
+    if dir {
+        provider.delete_empty_dir(&rel_path).await?;
+    } else {
+        provider.delete_file(&rel_path).await?;
+    }
+    if json {
+        write_json(&serde_json::json!({ "deleted": vp.as_str(), "dir": dir }))?;
+    } else {
+        write_stdout(&format!("Deleted {vp}"));
+    }
+    Ok(())
+}
+
+async fn cmd_doctor(config_path: &std::path::Path, json: bool) -> NexusResult<()> {
+    let config_exists = config_path.exists();
+    let cfg = NexusConfig::load_from(config_path)?;
+    let (registry, mut unavailable) = load_registry(&cfg);
+    let mut items = Vec::new();
+    let mut healthy_count = 0usize;
+    for desc in registry.descriptors()? {
+        let health = registry.get(&desc.id)?.health().await;
+        if health == nexus_core::ProviderHealth::Online {
+            healthy_count += 1;
+        }
+        items.push(ProviderListItem {
+            id: desc.id.to_string(),
+            display_name: desc.display_name,
+            kind: desc.kind.to_string(),
+            location: desc.location,
+            health,
+        });
+    }
+    let unhealthy_count = unavailable.len()
+        + items
+            .iter()
+            .filter(|i| i.health != nexus_core::ProviderHealth::Online)
+            .count();
+    items.append(&mut unavailable);
+    items.sort_by(|a, b| a.id.cmp(&b.id));
+
+    let report = DoctorReport {
+        config_path: config_path.display().to_string(),
+        config_exists,
+        schema_version: cfg.schema_version,
+        provider_count: items.len(),
+        healthy_count,
+        unhealthy_count,
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        providers: items,
+    };
+
+    if json {
+        write_json(&report)?;
+    } else {
+        write_stdout("Alpha Nexus Doctor");
+        write_stdout(&format!(
+            "  Config:    {} ({})",
+            report.config_path,
+            if report.config_exists {
+                "present"
+            } else {
+                "not yet created"
+            }
+        ));
+        write_stdout(&format!("  Platform:  {}/{}", report.os, report.arch));
+        write_stdout(&format!(
+            "  Providers: {} total ({} healthy, {} unhealthy)",
+            report.provider_count, report.healthy_count, report.unhealthy_count
+        ));
+        for p in &report.providers {
+            write_stdout(&format!("    - {} ({}): {:?}", p.id, p.kind, p.health));
+        }
+    }
     Ok(())
 }
 
