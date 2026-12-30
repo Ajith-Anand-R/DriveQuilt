@@ -1751,6 +1751,77 @@ pub(crate) async fn checkpoint_metadata_db() -> Result<String, String> {
     ))
 }
 
+/// Active loopback-only media streaming handle held in memory for clean cancellation.
+#[derive(Debug, Clone)]
+pub(crate) struct ActiveStream {
+    /// Virtual path currently being streamed.
+    pub(crate) virtual_path: String,
+    /// Bound loopback socket address.
+    pub(crate) bind_addr: String,
+    /// Shared handle dropped/shutdown on stop.
+    pub(crate) handle: Arc<tokio::sync::Mutex<Option<drivequilt_stream::StreamServerHandle>>>,
+}
+
+/// Returns `true` when `name` has a common audio, video, or image extension suitable for streaming.
+#[must_use]
+pub(crate) fn is_streamable_media(name: &str) -> bool {
+    let ext = name
+        .rsplit('.')
+        .next()
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "mp4"
+            | "mkv"
+            | "webm"
+            | "mov"
+            | "avi"
+            | "mp3"
+            | "wav"
+            | "flac"
+            | "m4a"
+            | "ogg"
+            | "opus"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "pdf"
+    )
+}
+
+/// Starts a loopback-only, token-authenticated streaming server and launches the OS player.
+pub(crate) async fn start_media_stream(virtual_path: String) -> Result<ActiveStream, String> {
+    let vp = VirtualPath::parse(&virtual_path).map_err(|e| e.to_string())?;
+    let (_cfg, registry, _) = load_runtime()?;
+    let (provider, rel) = registry.resolve(&vp).map_err(|e| e.to_string())?;
+    let _meta = provider.stat(&rel).await.map_err(|e| e.to_string())?;
+    let handle = drivequilt_stream::StreamServer::start_loopback(Arc::new(registry))
+        .await
+        .map_err(|e| e.to_string())?;
+    let bind_addr = handle.addr().to_string();
+    let url_tok = handle.stream_url_with_token(&vp);
+    if let Err(err) = open::that_detached(url_tok.as_str()) {
+        let _ = handle.shutdown().await;
+        return Err(format!("Could not launch system media player: {err}"));
+    }
+    Ok(ActiveStream {
+        virtual_path,
+        bind_addr,
+        handle: Arc::new(tokio::sync::Mutex::new(Some(handle))),
+    })
+}
+
+/// Cleanly stops an active loopback media streaming session.
+pub(crate) async fn stop_media_stream(stream: ActiveStream) -> Result<String, String> {
+    let maybe_handle = stream.handle.lock().await.take();
+    if let Some(handle) = maybe_handle {
+        handle.shutdown().await.map_err(|e| e.to_string())?;
+    }
+    Ok(format!("Stopped streaming '{}'.", stream.virtual_path))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{delete_result, read_local_preview};

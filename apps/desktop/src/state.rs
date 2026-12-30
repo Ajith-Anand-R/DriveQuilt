@@ -387,6 +387,10 @@ pub(crate) struct DriveQuiltApp {
     pub(crate) vault_status: Option<crate::vault_backend::VaultStatusView>,
     /// One-time offline recovery key displayed immediately after vault creation.
     pub(crate) vault_recovery_once: Option<String>,
+
+    // Media Streaming state
+    /// Active loopback-only media streaming session (stopped on Cancel/Close).
+    pub(crate) active_stream: Option<backend::ActiveStream>,
 }
 
 impl DriveQuiltApp {
@@ -559,6 +563,7 @@ impl Default for DriveQuiltApp {
             vault_handle: None,
             vault_status: None,
             vault_recovery_once: None,
+            active_stream: None,
         }
     }
 }
@@ -744,6 +749,12 @@ pub(crate) enum Message {
     VaultVerifyFile(PathBuf),
     VaultDecryptPick(PathBuf, String),
     VaultFileOpDone(Result<String, String>),
+
+    // Media Streaming messages
+    StartMediaStream(String),
+    MediaStreamStarted(Result<backend::ActiveStream, String>),
+    StopMediaStream,
+    MediaStreamStopped(Result<String, String>),
 }
 
 /// Initializes state and fires non-blocking initial backend loads.
@@ -1095,7 +1106,9 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
         Message::PoolActionDone(Err(err))
         | Message::SyncActionDone(Err(err))
         | Message::VaultUnlocked(Err(err))
-        | Message::VaultFileOpDone(Err(err)) => {
+        | Message::VaultFileOpDone(Err(err))
+        | Message::MediaStreamStarted(Err(err))
+        | Message::MediaStreamStopped(Err(err)) => {
             set_status(app, err.clone(), true, false);
             push_notice(app, NoticeSeverity::Error, err)
         }
@@ -1367,6 +1380,37 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
         Message::VaultFileOpDone(Ok(msg)) => {
             set_status(app, msg.clone(), false, false);
             push_notice(app, NoticeSeverity::Success, msg)
+        }
+        Message::StartMediaStream(vp) => {
+            set_status(
+                app,
+                "Starting loopback media stream…".to_owned(),
+                false,
+                true,
+            );
+            Task::perform(backend::start_media_stream(vp), Message::MediaStreamStarted)
+        }
+        Message::MediaStreamStarted(Ok(stream)) => {
+            let msg = format!(
+                "Streaming '{}' on {} (loopback, token-authenticated).",
+                stream.virtual_path, stream.bind_addr
+            );
+            app.active_stream = Some(stream);
+            set_status(app, msg.clone(), false, false);
+            push_notice(app, NoticeSeverity::Success, msg)
+        }
+        Message::StopMediaStream => {
+            let Some(stream) = app.active_stream.take() else {
+                return Task::none();
+            };
+            Task::perform(
+                backend::stop_media_stream(stream),
+                Message::MediaStreamStopped,
+            )
+        }
+        Message::MediaStreamStopped(Ok(msg)) => {
+            set_status(app, msg.clone(), false, false);
+            push_notice(app, NoticeSeverity::Info, msg)
         }
         Message::NavigateTo(_)
         | Message::NavigateBack

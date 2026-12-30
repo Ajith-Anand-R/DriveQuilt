@@ -750,6 +750,30 @@ fn build_details_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> 
                 .spacing(6),
             );
 
+            if crate::backend::is_streamable_media(&entry.name) {
+                let is_this_streaming = app
+                    .active_stream
+                    .as_ref()
+                    .is_some_and(|s| s.virtual_path == entry.virtual_path);
+                let stream_btn = if is_this_streaming {
+                    components::danger_btn(
+                        Icon::Close,
+                        "Stop Stream",
+                        dark,
+                        false,
+                        Some(Message::StopMediaStream),
+                    )
+                } else {
+                    components::primary_btn(
+                        Icon::Play,
+                        "Stream / Play",
+                        dark,
+                        Some(Message::StartMediaStream(entry.virtual_path.clone())),
+                    )
+                };
+                col = col.push(stream_btn);
+            }
+
             // Preview section
             if is_previewable_text(&entry.name) {
                 col = col.push(h_divider(dark));

@@ -6,6 +6,7 @@
 mod cloud_cmds;
 mod metadata_cmds;
 mod pool_cmds;
+mod stream_cmds;
 mod sync_cmds;
 mod transfer_cmds;
 mod vault_cmds;
@@ -99,6 +100,18 @@ enum Commands {
     Vault {
         #[command(subcommand)]
         command: VaultCommands,
+    },
+
+    /// Stream a media file over a loopback-only, token-authenticated HTTP range server.
+    Stream {
+        /// Virtual path of the media file (e.g., `/media/clip.mp4`).
+        path: String,
+        /// Launch the system default media player with the ephemeral loopback URL.
+        #[arg(long)]
+        open: bool,
+        /// Automatically stop streaming after this many seconds (default: until Ctrl+C).
+        #[arg(long)]
+        timeout_secs: Option<u64>,
     },
 
     /// Index metadata from one virtual path or all online providers into `SQLite` + FTS5.
@@ -1043,6 +1056,11 @@ async fn run_command(cli: Cli) -> DriveQuiltResult<()> {
                 json,
             ),
         },
+        Commands::Stream {
+            path,
+            open,
+            timeout_secs,
+        } => stream_cmds::cmd_stream(&config_path, &path, open, timeout_secs, json).await,
         Commands::Index {
             path,
             mode,
