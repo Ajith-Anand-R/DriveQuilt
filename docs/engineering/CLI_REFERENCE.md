@@ -1,6 +1,6 @@
 # DriveQuilt CLI Reference (`drivequilt`)
 
-Version: `0.1.0-alpha.3` (Phase 3 — Unified Namespace, SQLite WAL & FTS5 Search).
+Version: `0.1.0-alpha.4` (Phase 4 — Cloud, SQLite FTS5 Search & Persistent Transfer Manager).
 
 ## Global Options
 - `--config <PATH>`: Override configuration file path (defaults to `DRIVEQUILT_CONFIG`, `%APPDATA%\drivequilt\config.toml` on Windows, `$XDG_CONFIG_HOME/drivequilt/config.toml` on Linux, `~/Library/Application Support/drivequilt/config.toml` on macOS).
@@ -48,7 +48,13 @@ Logs and transfer progress are written strictly to `stderr`. Command results and
 | `drivequilt upload <local_src> <virtual_dst> [flags]` | Stream a local OS file into a provider with BLAKE3 verification |
 | `drivequilt download <virtual_src> <local_dst> [flags]` | Stream a file to a local OS path via atomic `.drivequilt-part-*` staging |
 | `drivequilt copy <src_vp> <dst_vp> [flags]` | Copy within or across providers (local, Google Drive, WebDAV, Alpha Cloud) with bounded memory & BLAKE3 verification |
-| `drivequilt rename <src_vp> <dst_vp> [--overwrite \| --skip]` | Rename/move within the **same** provider (cross-provider move deferred to Phase 4) |
+| `drivequilt move <src_vp> <dst_vp> [--overwrite \| --skip] [--buffer-size N]` | Safely move via durable SQLite journal (`copy` → verify BLAKE3 → persist hash → delete source) with `indicatif` progress bar |
+| `drivequilt transfer list [--state <STATE>] [--limit N]` | List jobs in the persistent `transfer_jobs` journal |
+| `drivequilt transfer enqueue <copy\|move> <src> <dst> [--overwrite \| --skip]` | Queue a durable `copy` or `move` job without executing it yet |
+| `drivequilt transfer run [--concurrency N] [--per-provider N] [--max-retries N]` | Run queued jobs with crash recovery, bounded global/per-provider semaphores, and `backon` jittered exponential retries |
+| `drivequilt transfer pause\|resume\|cancel\|retry <id>` | Transition a durable transfer job's lifecycle state |
+| `drivequilt transfer clear` | Delete terminal (`completed`, `failed`, `cancelled`) rows from the journal |
+| `drivequilt rename <src_vp> <dst_vp> [--overwrite \| --skip]` | Rename/move within the **same** provider |
 | `drivequilt delete <virtual_path> [--dir] --yes` | Delete a file (trash by default on Google Drive) or empty directory (explicit `--yes` required) |
 | `drivequilt doctor` | Inspect config path, schema version, platform, and provider health (secret-free) |
 
@@ -78,5 +84,4 @@ drivequilt doctor --json
 - Google Drive uses BYO Desktop OAuth Client ID mode; live real-account sign-in requires owner-supplied credentials in Google Cloud Console (see [GOOGLE_DRIVE_SETUP.md](../providers/GOOGLE_DRIVE_SETUP.md)).
 - Google Drive resumable upload sessions are not yet implemented (multipart upload is active).
 - WebDAV `RFC 4331` quota reporting and local OS disk free-space quota reporting remain honestly reported as `Unknown`.
-- Cross-provider `move` is intentionally deferred until the Phase 4 durable transfer journal.
-- SQLite metadata indexing, global FTS5 search, and the native Iced desktop GUI remain planned for Phases 3–5.
+- SQLite metadata indexing, global FTS5 search, and the persistent transfer manager (`move` / `transfer`) are implemented and verified; the native Iced desktop GUI remains planned for Phase 5.

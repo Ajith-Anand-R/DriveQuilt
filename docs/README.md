@@ -13,7 +13,9 @@
 - [PHASE_2_REPORT.md](PHASE_2_REPORT.md) — Phase 2 implementation report, auth/cloud verification, benchmarks, and Alpha Cloud status.
 - [PHASE_3_EXECUTION_PLAN.md](PHASE_3_EXECUTION_PLAN.md) — Phase 3 execution plan (completed).
 - [PHASE_3_REPORT.md](PHASE_3_REPORT.md) — Phase 3 implementation report, 10k/100k/1M benchmarks, and Git SHA-256 backup/investigation.
-- [PHASE_4_EXECUTION_PLAN.md](PHASE_4_EXECUTION_PLAN.md) — Phase 4 execution plan (persistent transfer engine; awaiting owner approval).
+- [PHASE_4_EXECUTION_PLAN.md](PHASE_4_EXECUTION_PLAN.md) — Phase 4 execution plan (completed).
+- [PHASE_4_REPORT.md](PHASE_4_REPORT.md) — Phase 4 implementation report (durable transfer engine, `backon`, `indicatif`, safe `move`).
+- [PHASE_5_EXECUTION_PLAN.md](PHASE_5_EXECUTION_PLAN.md) — Phase 5 execution plan (`Iced` native desktop UI; awaiting owner approval).
 
 ## Product (`docs/product/`)
 

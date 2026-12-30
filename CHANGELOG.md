@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Phase 4 — Persistent Transfer Engine & Durable Job Scheduler (2026-12-30)
+
+- Added `drivequilt_transfer` crate reusing `drivequilt_metadata`'s `transfer_jobs` SQLite table, `drivequilt_storage` streaming/BLAKE3 primitives, `backon 1.7.1` (`Apache-2.0`, jittered exponential backoff), and `indicatif 0.18.6` (`MIT`, CLI progress bars).
+- Extended `drivequilt_metadata` (`src/transfers.rs`) with atomic `enqueue`, `claim_next`, `update`, `recover_interrupted`, `control` (`pause`/`resume`/`cancel`/`retry`), `clear_finished`, `get`, and `list`.
+- Implemented bounded global + deadlock-free sorted per-provider semaphore worker pool, startup crash recovery, and strict non-destructive cross-provider `move` (`copy` → verify `BLAKE3` → persist `expected_hash` in SQLite → delete source).
+- Extended `drivequilt` CLI with `move` and `transfer list|enqueue|run|pause|resume|cancel|retry|clear`.
+- Verified `43/43` tests (`cargo nextest`), `clippy -D warnings`, `doc -D warnings`, `cargo deny check`, `cargo audit` (`0` vulnerabilities / 395 crates), and stripped release binary (`10.26 MiB`).
+- Added `docs/PHASE_4_REPORT.md` and `docs/PHASE_5_EXECUTION_PLAN.md`.
+
 ### Phase 3 — Unified Namespace, SQLite WAL & FTS5 Metadata Search (2026-12-30)
 
 - Added `drivequilt_metadata` crate: `rusqlite 0.44.0` (`bundled-full` + `cache`, `default-features = false`), dedicated single-writer WAL actor + concurrent read-only readers, versioned forward-only migrations (`0001_initial.sql`), strict partial unique indexes for nullable Google Drive `native_id`, atomic FTS5 trigger sync, `PRAGMA quick_check(1)` corruption quarantine/recovery, and Spacedrive-inspired tiered indexer (`Shallow`, `Content` fast partial/full `blake3` fingerprint, `Deep` reserved) with `index_runs` checkpointing.
