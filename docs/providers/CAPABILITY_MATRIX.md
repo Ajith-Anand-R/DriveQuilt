@@ -1,22 +1,24 @@
 # Provider Capability Matrix
 
-Distinguishes **confirmed OpenDAL `0.60.0` support / API facts** from **planned Alpha Nexus integration phase**.
+Distinguishes **implemented Alpha Nexus behavior** from **confirmed OpenDAL `0.60.0` availability / planned phases**.
 
-| Provider | OpenDAL 0.60 | Auth | Read/Write | Server Copy | Range Read | Multipart/Resume | Quota API | Stable IDs | Planned Phase |
+| Provider | Backend | Auth | Read/Write | Server Copy | Range Read | Multipart/Resume | Quota API | Stable IDs | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Memory (test) | `services-memory` | None | R/W | Yes | Yes | N/A | Simulated | No | Phase 1 |
-| Local / USB / HDD / SD | `services-fs` | OS perms | R/W | No (copy local) | Yes | Atomic `.part` | OS statvfs/disk | Partial (inode/vol) | Phase 1 |
-| Google Drive | `services-gdrive` | OAuth2 PKCE | R/W | Yes | Yes | Resumable session | Yes (shared w/ Gmail/Photos) | **Yes** (`fileId`) | Phase 2 |
-| Alpha Cloud | Custom / WebDAV | Per spec | R/W | TBD | TBD | TBD | TBD | TBD | Phase 2 |
-| OneDrive | `services-onedrive` | OAuth2 PKCE | R/W | Yes (async) | Yes | Upload session | Yes (Graph) | Yes | Phase 8 |
-| Dropbox | `services-dropbox` | OAuth2 PKCE | R/W | Yes | Yes | Upload session | Yes (API) | Yes (`id:`) | Phase 8 |
-| S3 / R2 / B2 | `services-s3` / `services-b2` | Access key | R/W | Yes | Yes | Multipart | Provider-specific / No | No (key path) | Phase 8 |
-| WebDAV | `services-webdav` | Basic / Bearer | R/W | Server-dep. | Server-dep. | No (std) | RFC 4331 opt. | No | Phase 8 |
-| SFTP | `services-sftp` | SSH key / pwd | R/W | No (stream) | Yes | Offset write | Opt. ext. | No | Phase 8 |
-| SMB | Custom adapter | NTLM/Kerberos | R/W | Server-dep. | Yes | No | Yes (share) | No | Phase 8 |
-| HTTP | `services-http` | None / Header | **Read-only** | No | Server-dep. | No | No | No | Phase 8 |
-| FTP | `services-ftp` | Plain/FTPS | R/W | No | Server-dep. | Offset opt. | No | No | Phase 8 (warn) |
-| Box / MEGA / pCloud | Custom / eval | OAuth / E2EE | Planned | TBD | TBD | TBD | TBD | TBD | Phase 11+ |
-| Azure Blob / GCS | `services-azblob` / `gcs` | Key / OAuth | Planned | Yes | Yes | Multipart | No (billing) | No | Phase 11+ |
+| Memory (test) | OpenDAL `services-memory` | None | R/W | No (stream copy) | Yes | N/A | Unknown | No | **Implemented (Phase 1)** |
+| Local / USB / HDD / SD | OpenDAL `services-fs` | OS perms | R/W | No (stream copy) | Yes | Atomic `.nexus-part-*` | Unknown (OS stat deferred) | No | **Implemented (Phase 1)** |
+| Google Drive | Drive REST API v3 + `nexus_auth` | OAuth2 PKCE (`S256`) + OS keyring | R/W | Yes | Yes | Multipart yes / Resumable deferred | Yes (`about.get`, shared w/ Gmail/Photos) | **Yes** (`fileId`) | **Implemented (Phase 2; mock-verified, live BYO pending)** |
+| Alpha Cloud (v7.0) | OpenDAL `services-webdav` (`/dav/`) | HTTP Basic / App Password + OS keyring | R/W | Server-dep. | Server-dep. (HTTP `206`) | No (std PUT) | Unknown | No | **Implemented (Phase 2; mock-verified, live pending)** |
+| WebDAV | OpenDAL `services-webdav` | HTTP Basic + OS keyring | R/W | Server-dep. | Server-dep. | No (std PUT) | Unknown (`RFC 4331` deferred) | No | **Implemented (Phase 2; mock-verified)** |
+| OneDrive | `services-onedrive` | OAuth2 PKCE | R/W | Yes (async) | Yes | Upload session | Yes (Graph) | Yes | Planned (Phase 8) |
+| Dropbox | `services-dropbox` | OAuth2 PKCE | R/W | Yes | Yes | Upload session | Yes (API) | Yes (`id:`) | Planned (Phase 8) |
+| S3 / R2 / B2 | `services-s3` / `services-b2` | Access key | R/W | Yes | Yes | Multipart | Provider-specific / No | No (key path) | Planned (Phase 8) |
+| SFTP | `services-sftp` | SSH key / pwd | R/W | No (stream) | Yes | Offset write | Opt. ext. | No | Planned (Phase 8) |
+| SMB | Custom adapter | NTLM/Kerberos | R/W | Server-dep. | Yes | No | Yes (share) | No | Planned (Phase 8) |
+| HTTP | `services-http` | None / Header | **Read-only** | No | Server-dep. | No | No | No | Planned (Phase 8) |
+| FTP | `services-ftp` | Plain/FTPS | R/W | No | Server-dep. | Offset opt. | No | No | Planned (Phase 8, warn) |
+| Box / MEGA / pCloud | Custom / eval | OAuth / E2EE | Planned | TBD | TBD | TBD | TBD | TBD | Planned (Phase 11+) |
+| Azure Blob / GCS | `services-azblob` / `gcs` | Key / OAuth | Planned | Yes | Yes | Multipart | No (billing) | No | Planned (Phase 11+) |
 
-*OpenDAL flags confirm backend availability; exact runtime capabilities are queried dynamically via `op.info().capability()` and verified by contract tests in each implementation phase.*
+*Runtime capabilities are returned honestly by `StorageProvider::descriptor().capabilities` and verified by `nexus_testkit` contract tests and `axum` mock integration tests.*
+
+> **Why Google Drive uses a thin Drive REST API v3 client alongside OpenDAL:** `OpenDAL 0.60.0`'s `services-gdrive` accepts static tokens and does not expose `about.get` shared-quota metadata, `drive.file` duplicate-name disambiguation, Google Workspace `VirtualDocument` classification, safe `trashed = true` soft-deletion, or single-flight OS-keyring token refresh coordination.

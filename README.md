@@ -4,34 +4,34 @@
 
 Alpha Nexus is an open-source universal storage manager built in Rust by Alpha Innovations. It connects, organizes, searches, backs up, and transfers files across cloud storage accounts, personal servers (including Alpha Cloud), object storage, network protocols, and physical drives through a single native application.
 
-> **Project Status: Phase 1 Complete (`0.1.0-alpha.1` — Core Storage Engine & CLI; Awaiting Owner Approval for Phase 2)**
+> **Project Status: Phase 2 Complete (`0.1.0-alpha.2` — Cloud Storage Integration; Awaiting Owner Approval for Phase 3)**
 >
-> Alpha Nexus now provides a working local/in-memory storage engine, unified virtual path router, streaming BLAKE3-verified transfers, reusable provider contract tests, and the `alpha-nexus` CLI. Cloud providers (Google Drive, Alpha Cloud), SQLite indexing, and the native Iced desktop UI are planned for Phases 2–5.
+> Alpha Nexus now provides a working local, in-memory, Google Drive v3 (BYO Desktop OAuth2 PKCE + OS keyring), WebDAV, and Alpha Cloud v7.0 (`/dav/`) storage engine, network reliability policy, streaming BLAKE3-verified cross-provider transfers, reusable contract and mock-network test suites, and the `alpha-nexus` CLI. SQLite + FTS5 metadata indexing, the durable transfer scheduler, and the native Iced desktop UI are planned for Phases 3–5.
 
 ## Core Principles
 
 - **Privacy First:** Local processing with no mandatory hosted service or subscription.
 - **Native Performance:** Rust core engine and native GPU-accelerated desktop interface (planned: Iced) with zero Electron, Node.js, or bundled browser runtime.
 - **Data Safety Over Speed:** Durable transfer journals, integrity verification, non-destructive cross-provider moves, and recoverable manifests.
-- **Extensible Architecture:** Capability-based provider interface powered by Apache OpenDAL so storage backends can be added without redesigning the core.
+- **Extensible Architecture:** Capability-based provider interface powered by Apache OpenDAL and thin REST API adapters where needed so storage backends can be added without redesigning the core.
 - **Honest Engineering:** Clear distinction between engineering targets, verified dependencies, planned features, and implemented behavior.
 
-## Workspace Layout (Phase 0 Minimal Scaffold)
+## Workspace Layout (`0.1.0-alpha.2`)
 
 ```text
 alpha_nexus/
-├── apps/cli/              # Minimal CLI entry point stub (`alpha-nexus`)
+├── apps/cli/              # `alpha-nexus` CLI (auth, local, Google Drive, WebDAV/Alpha Cloud, transfers, doctor)
 ├── crates/
-│   ├── nexus_core/        # Domain types, errors, and pooling mode enums
-│   ├── nexus_storage/     # Apache OpenDAL storage abstraction boundary
-│   └── nexus_testkit/     # Shared test helpers
-├── docs/                  # Complete Phase 0 engineering, product, security & ADR docs
+│   ├── nexus_core/        # Domain types, virtual paths, quota/health metadata, and error taxonomy
+│   ├── nexus_auth/        # OAuth2 PKCE (S256) loopback flow, TokenManager, OS keyring vault, secret prompting
+│   ├── nexus_storage/     # StorageProvider trait, OpenDAL adapters (local/memory/WebDAV), Drive v3, network policy, TOML v2 config
+│   └── nexus_testkit/     # Shared provider contract suites & fault-injecting test doubles
+├── docs/                  # Complete product, architecture, security, provider, performance, UX & ADR docs
 ├── scripts/               # Verification tooling
-├── benchmarks/            # Future Criterion benchmark suite placeholder
 └── .github/workflows/     # CI, security auditing, and release provenance templates
 ```
 
-See [docs/README.md](docs/README.md) for the complete documentation index, [docs/PHASE_0_REPORT.md](docs/PHASE_0_REPORT.md) for the full audit and validation report, and [docs/PHASE_1_EXECUTION_PLAN.md](docs/PHASE_1_EXECUTION_PLAN.md) for the next approved milestone plan.
+See [docs/README.md](docs/README.md) for the complete documentation index, [docs/PHASE_2_REPORT.md](docs/PHASE_2_REPORT.md) for the Phase 2 report and live-verification steps, and [docs/PHASE_3_EXECUTION_PLAN.md](docs/PHASE_3_EXECUTION_PLAN.md) for the next planned milestone.
 
 ## License
 

@@ -1,15 +1,17 @@
 # Alpha Nexus Documentation Index
 
-**One App. All Your Storage.** — Complete Phase 0 engineering, product, architecture, security, provider, performance, UX, testing, release, and ADR documentation.
+**One App. All Your Storage.** — Complete engineering, product, architecture, security, provider, performance, UX, testing, release, and ADR documentation.
 
-> **Status Legend:** Every document distinguishes **Implemented** (Phase 0 scaffold only), **Verified** (checked directly during Phase 0), **Planned** (future phase specification), and **Target** (provisional engineering goal, not yet measured).
+> **Status Legend:** Every document distinguishes **Implemented** (verified in codebase), **Verified** (executed directly in Phase 0–2 checks), **Planned** (future phase specification), and **Target** (provisional engineering goal, not yet measured).
 
 ## Phase Reports & Plans
 
 - [PHASE_0_REPORT.md](PHASE_0_REPORT.md) — Complete Phase 0 audit, compatibility results, quality gates, and approval items.
 - [PHASE_1_EXECUTION_PLAN.md](PHASE_1_EXECUTION_PLAN.md) — Phase 1 implementation plan (completed).
 - [PHASE_1_REPORT.md](PHASE_1_REPORT.md) — Phase 1 implementation report, tests, benchmarks, and live CLI demo.
-- [PHASE_2_EXECUTION_PLAN.md](PHASE_2_EXECUTION_PLAN.md) — Phase 2 execution plan (awaiting owner approval).
+- [PHASE_2_EXECUTION_PLAN.md](PHASE_2_EXECUTION_PLAN.md) — Phase 2 execution plan (completed).
+- [PHASE_2_REPORT.md](PHASE_2_REPORT.md) — Phase 2 implementation report, auth/cloud verification, benchmarks, and Alpha Cloud status.
+- [PHASE_3_EXECUTION_PLAN.md](PHASE_3_EXECUTION_PLAN.md) — Phase 3 execution plan (SQLite + Rusqlite + FTS5; awaiting owner approval).
 
 ## Product (`docs/product/`)
 
@@ -72,17 +74,20 @@
 - [SUPPLY_CHAIN_SECURITY.md](security/SUPPLY_CHAIN_SECURITY.md)
 - [DATA_INTEGRITY.md](security/DATA_INTEGRITY.md)
 - [INCIDENT_RESPONSE.md](security/INCIDENT_RESPONSE.md)
+- [OAUTH_VERIFICATION_PLAN.md](security/OAUTH_VERIFICATION_PLAN.md)
 
 ## Providers (`docs/providers/`)
 
 - [PROVIDER_OVERVIEW.md](providers/PROVIDER_OVERVIEW.md)
 - [CAPABILITY_MATRIX.md](providers/CAPABILITY_MATRIX.md)
 - [GOOGLE_DRIVE.md](providers/GOOGLE_DRIVE.md)
+- [GOOGLE_DRIVE_SETUP.md](providers/GOOGLE_DRIVE_SETUP.md)
 - [ONEDRIVE.md](providers/ONEDRIVE.md)
 - [DROPBOX.md](providers/DROPBOX.md)
 - [LOCAL_FILESYSTEM.md](providers/LOCAL_FILESYSTEM.md)
 - [ALPHA_CLOUD.md](providers/ALPHA_CLOUD.md)
 - [WEBDAV.md](providers/WEBDAV.md)
+- [WEBDAV_SETUP.md](providers/WEBDAV_SETUP.md)
 - [SFTP.md](providers/SFTP.md)
 - [SMB.md](providers/SMB.md)
 - [S3_COMPATIBLE.md](providers/S3_COMPATIBLE.md)
@@ -92,6 +97,7 @@
 
 - [PERFORMANCE_TARGETS.md](performance/PERFORMANCE_TARGETS.md)
 - [PHASE_1_BENCHMARKS.md](performance/PHASE_1_BENCHMARKS.md)
+- [PHASE_2_BENCHMARKS.md](performance/PHASE_2_BENCHMARKS.md)
 - [BENCHMARK_PLAN.md](performance/BENCHMARK_PLAN.md)
 - [MEMORY_BUDGET.md](performance/MEMORY_BUDGET.md)
 - [CPU_BUDGET.md](performance/CPU_BUDGET.md)
