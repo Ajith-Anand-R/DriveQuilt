@@ -6,6 +6,7 @@
 - **Database:** SQLite via `rusqlite 0.44.0` (`bundled-full`), **WAL** journal mode, dedicated single-writer worker thread.
 - **Search:** **SQLite FTS5** inside the same atomic SQLite database (no Tantivy unless measured 1M-row benchmarks reveal a genuine bottleneck).
 - **Caching:** Optional `moka` only if profiling justifies it.
+- **Reuse Strategy:** Follow [OPEN_SOURCE_REUSE_PLAN.md](engineering/OPEN_SOURCE_REUSE_PLAN.md) (reuse Apache-2.0 post-`2026-03-24` Spacedrive indexing/content-identity *concepts* only, OpenDAL `services-*`/`layers-*`, and Rclone union policies in Phase 6 — zero copyleft code or foreign runtimes).
 
 ## Ordered Implementation Steps
 1. **Create `crates/nexus_metadata`:**
