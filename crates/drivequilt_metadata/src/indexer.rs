@@ -288,13 +288,20 @@ async fn resolve_entry_checksum(
         .to_owned()
     });
     let checksum_value = meta.checksum.as_ref().map(|c| c.value.clone());
-    if mode == IndexMode::Content
-        && meta.kind == EntryKind::File
-        && checksum_value.is_none()
-        && let Ok(Some((kind, hex))) =
-            compute_content_identity(provider, &meta.path, meta.size_bytes, cancel).await
-    {
-        return Ok((Some(kind), Some(hex)));
+    if mode == IndexMode::Content && meta.kind == EntryKind::File && checksum_value.is_none() {
+        match compute_content_identity(provider, &meta.path, meta.size_bytes, cancel).await {
+            Ok(Some((kind, hex))) => return Ok((Some(kind), Some(hex))),
+            Ok(None) => {}
+            Err(MetadataError::Storage(
+                drivequilt_core::DriveQuiltError::UnsupportedOperation { .. },
+            )) => {
+                tracing::debug!(
+                    path = %meta.path.as_str(),
+                    "skipping content identity for entry whose provider does not support reading it"
+                );
+            }
+            Err(err) => return Err(err),
+        }
     }
     Ok((checksum_kind, checksum_value))
 }
@@ -352,7 +359,7 @@ async fn finalize_run(
         }
         Err(MetadataError::Cancelled) => {
             let cursor_json = serde_json::to_string(queue).ok();
-            let _ = db
+            if let Err(db_err) = db
                 .update_index_run(
                     run_id,
                     "cancelled".to_owned(),
@@ -363,13 +370,20 @@ async fn finalize_run(
                     Some("cancelled by caller".to_owned()),
                     Some(finished_ms),
                 )
-                .await;
+                .await
+            {
+                tracing::error!(
+                    error = %db_err,
+                    "failed to persist cancelled state for index run"
+                );
+                return Err(db_err);
+            }
             Err(MetadataError::Cancelled)
         }
         Err(err) => {
             let msg = err.to_string();
             let cursor_json = serde_json::to_string(queue).ok();
-            let _ = db
+            if let Err(db_err) = db
                 .update_index_run(
                     run_id,
                     "failed".to_owned(),
@@ -377,10 +391,22 @@ async fn finalize_run(
                     counters.entries_written,
                     counters.bytes_scanned,
                     cursor_json,
-                    Some(msg),
+                    Some(msg.clone()),
                     Some(finished_ms),
                 )
-                .await;
+                .await
+            {
+                tracing::error!(
+                    primary_error = %msg,
+                    error = %db_err,
+                    "failed to persist failed state for index run"
+                );
+                return Err(MetadataError::Storage(
+                    drivequilt_core::DriveQuiltError::Internal(format!(
+                        "index run failed ({msg}) and recording failure status also failed: {db_err}"
+                    )),
+                ));
+            }
             Err(err)
         }
     }

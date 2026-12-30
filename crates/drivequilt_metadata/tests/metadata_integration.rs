@@ -351,3 +351,310 @@ async fn migration_0003_upgrades_existing_sync_pairs_conservatively() {
     assert_eq!(device, "local");
     assert_eq!(archive, ".drivequilt-archive");
 }
+
+struct FailingReadProvider {
+    desc: drivequilt_core::ProviderDescriptor,
+    entry: drivequilt_core::EntryMetadata,
+}
+
+type BoxFut<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+impl StorageProvider for FailingReadProvider {
+    fn descriptor(&self) -> drivequilt_core::ProviderDescriptor {
+        self.desc.clone()
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        self.desc.capabilities
+    }
+
+    fn health<'life0, 'async_trait>(
+        &'life0 self,
+    ) -> BoxFut<'async_trait, drivequilt_core::ProviderHealth>
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async { drivequilt_core::ProviderHealth::Online })
+    }
+
+    fn quota<'life0, 'async_trait>(
+        &'life0 self,
+    ) -> BoxFut<'async_trait, drivequilt_core::DriveQuiltResult<drivequilt_core::QuotaInfo>>
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        let provider = self.desc.id.to_string();
+        Box::pin(async move {
+            Err(drivequilt_core::DriveQuiltError::UnsupportedOperation {
+                provider,
+                operation: "quota".to_owned(),
+            })
+        })
+    }
+
+    fn list<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        path: &'life1 ProviderPath,
+    ) -> BoxFut<'async_trait, drivequilt_core::DriveQuiltResult<Vec<drivequilt_core::EntryMetadata>>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        let is_root = path.is_root();
+        let entry = self.entry.clone();
+        Box::pin(async move {
+            if is_root {
+                Ok(vec![entry])
+            } else {
+                Ok(Vec::new())
+            }
+        })
+    }
+
+    fn stat<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        _path: &'life1 ProviderPath,
+    ) -> BoxFut<'async_trait, drivequilt_core::DriveQuiltResult<drivequilt_core::EntryMetadata>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        let entry = self.entry.clone();
+        Box::pin(async move { Ok(entry) })
+    }
+
+    fn exists<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        path: &'life1 ProviderPath,
+    ) -> BoxFut<'async_trait, drivequilt_core::DriveQuiltResult<bool>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        let hit = path.is_root() || path == &self.entry.path;
+        Box::pin(async move { Ok(hit) })
+    }
+
+    fn create_dir<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        _path: &'life1 ProviderPath,
+    ) -> BoxFut<'async_trait, drivequilt_core::DriveQuiltResult<()>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        let provider = self.desc.id.to_string();
+        Box::pin(async move {
+            Err(drivequilt_core::DriveQuiltError::UnsupportedOperation {
+                provider,
+                operation: "create_dir".to_owned(),
+            })
+        })
+    }
+
+    fn read_stream<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        _path: &'life1 ProviderPath,
+        _range: Option<std::ops::Range<u64>>,
+    ) -> BoxFut<'async_trait, drivequilt_core::DriveQuiltResult<drivequilt_storage::BoxByteStream>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async {
+            Err(drivequilt_core::DriveQuiltError::Internal(
+                "simulated read failure during content indexing".to_owned(),
+            ))
+        })
+    }
+
+    fn read_range<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        _path: &'life1 ProviderPath,
+        _range: std::ops::Range<u64>,
+    ) -> BoxFut<'async_trait, drivequilt_core::DriveQuiltResult<Bytes>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async {
+            Err(drivequilt_core::DriveQuiltError::Internal(
+                "simulated range failure during content indexing".to_owned(),
+            ))
+        })
+    }
+
+    fn open_writer<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        _path: &'life1 ProviderPath,
+        _policy: OverwritePolicy,
+    ) -> BoxFut<
+        'async_trait,
+        drivequilt_core::DriveQuiltResult<Box<dyn drivequilt_storage::StorageWriter>>,
+    >
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        let provider = self.desc.id.to_string();
+        Box::pin(async move {
+            Err(drivequilt_core::DriveQuiltError::UnsupportedOperation {
+                provider,
+                operation: "write".to_owned(),
+            })
+        })
+    }
+
+    fn delete_file<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        _path: &'life1 ProviderPath,
+    ) -> BoxFut<'async_trait, drivequilt_core::DriveQuiltResult<()>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        let provider = self.desc.id.to_string();
+        Box::pin(async move {
+            Err(drivequilt_core::DriveQuiltError::UnsupportedOperation {
+                provider,
+                operation: "delete_file".to_owned(),
+            })
+        })
+    }
+
+    fn delete_empty_dir<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        _path: &'life1 ProviderPath,
+    ) -> BoxFut<'async_trait, drivequilt_core::DriveQuiltResult<()>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        let provider = self.desc.id.to_string();
+        Box::pin(async move {
+            Err(drivequilt_core::DriveQuiltError::UnsupportedOperation {
+                provider,
+                operation: "delete_empty_dir".to_owned(),
+            })
+        })
+    }
+
+    fn copy<'life0, 'life1, 'life2, 'async_trait>(
+        &'life0 self,
+        _from: &'life1 ProviderPath,
+        _to: &'life2 ProviderPath,
+        _policy: OverwritePolicy,
+    ) -> BoxFut<'async_trait, drivequilt_core::DriveQuiltResult<drivequilt_core::EntryMetadata>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        'life2: 'async_trait,
+        Self: 'async_trait,
+    {
+        let provider = self.desc.id.to_string();
+        Box::pin(async move {
+            Err(drivequilt_core::DriveQuiltError::UnsupportedOperation {
+                provider,
+                operation: "copy".to_owned(),
+            })
+        })
+    }
+
+    fn rename<'life0, 'life1, 'life2, 'async_trait>(
+        &'life0 self,
+        _from: &'life1 ProviderPath,
+        _to: &'life2 ProviderPath,
+        _policy: OverwritePolicy,
+    ) -> BoxFut<'async_trait, drivequilt_core::DriveQuiltResult<()>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        'life2: 'async_trait,
+        Self: 'async_trait,
+    {
+        let provider = self.desc.id.to_string();
+        Box::pin(async move {
+            Err(drivequilt_core::DriveQuiltError::UnsupportedOperation {
+                provider,
+                operation: "rename".to_owned(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn content_index_propagates_read_errors_and_records_failed_run() {
+    let tmp = TempDir::new().expect("temp dir");
+    let db_path = tmp.path().join("meta.db");
+    let db = MetadataDb::open(&db_path, true).expect("open db");
+
+    let provider = FailingReadProvider {
+        desc: drivequilt_core::ProviderDescriptor {
+            id: ProviderId::new("flaky").expect("pid"),
+            display_name: "Flaky".to_owned(),
+            kind: drivequilt_core::ProviderKind::LocalFs,
+            location: "mock://flaky".to_owned(),
+            capabilities: ProviderCapabilities {
+                range_read: false,
+                ..ProviderCapabilities::default()
+            },
+        },
+        entry: drivequilt_core::EntryMetadata {
+            path: ProviderPath::parse("broken.bin").expect("path"),
+            name: "broken.bin".to_owned(),
+            kind: drivequilt_core::EntryKind::File,
+            size_bytes: Some(1024),
+            modified_at: None,
+            content_type: None,
+            etag: None,
+            checksum: None,
+            file_id: None,
+            dir_id: None,
+        },
+    };
+
+    let cancel = CancellationToken::new();
+    let err = index_provider(
+        &db,
+        &provider,
+        &ProviderPath::root(),
+        &IndexOptions {
+            mode: IndexMode::Content,
+            batch_size: 64,
+            prune_stale: true,
+        },
+        &cancel,
+    )
+    .await
+    .expect_err("content indexing must propagate read failure");
+    assert!(
+        err.to_string().contains("simulated read failure"),
+        "unexpected error: {err}"
+    );
+    db.close().await.expect("close");
+
+    let conn = rusqlite::Connection::open(&db_path).expect("reopen");
+    let (state, msg): (String, Option<String>) = conn
+        .query_row(
+            "SELECT state, error_message FROM index_runs ORDER BY started_at DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("query index run");
+    assert_eq!(state, "failed");
+    assert!(
+        msg.unwrap_or_default().contains("simulated read failure"),
+        "index_runs error_message should preserve root cause"
+    );
+}
