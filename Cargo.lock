@@ -1728,6 +1728,7 @@ dependencies = [
  "drivequilt_testkit",
  "drivequilt_transfer",
  "rand",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -1812,6 +1813,7 @@ dependencies = [
  "drivequilt_testkit",
  "drivequilt_transfer",
  "globset",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -4401,6 +4403,7 @@ dependencies = [
  "quick-xml 0.42.0",
  "reqsign",
  "reqsign-core",
+ "reqsign-crypto-rustcrypto",
  "serde",
  "serde_json",
  "tokio",
@@ -5362,6 +5365,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "973cb8c06065ae231a314dc288cc0db85eed2bc7ae65b51c85b7548a709a279e"
 dependencies = [
  "reqsign-core",
+ "reqsign-crypto-rustcrypto",
 ]
 
 [[package]]
@@ -5427,6 +5431,23 @@ dependencies = [
  "log",
  "percent-encoding",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "reqsign-crypto-rustcrypto"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df76c72cddf65ed5f5f329a14f045c4a034efaee35618dc609a90aa518b3c196"
+dependencies = [
+ "aes-gcm",
+ "getrandom 0.4.4",
+ "hmac",
+ "md-5",
+ "p256",
+ "reqsign-core",
+ "rsa",
+ "sha1",
+ "sha2",
 ]
 
 [[package]]

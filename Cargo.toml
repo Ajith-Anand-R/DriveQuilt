@@ -96,6 +96,7 @@ opendal = { version = "0.60.0", default-features = false, features = [
     "services-ftp",
     "executors-tokio",
     "http-transport-reqwest-rustls",
+    "reqsign-rustcrypto",
 ] }
 
 # Testing & benchmarking (dev-dependencies)
