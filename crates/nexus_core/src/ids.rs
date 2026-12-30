@@ -203,7 +203,7 @@ pub enum ProviderKind {
     GoogleDrive,
     /// Alpha Cloud personal storage server (planned — Phase 2).
     AlphaCloud,
-    /// Microsoft OneDrive (planned — Phase 8).
+    /// Microsoft `OneDrive` (planned — Phase 8).
     OneDrive,
     /// Dropbox (planned — Phase 8).
     Dropbox,
@@ -213,7 +213,7 @@ pub enum ProviderKind {
     CloudflareR2,
     /// Backblaze B2 (planned — Phase 8).
     BackblazeB2,
-    /// WebDAV server (planned — Phase 8).
+    /// `WebDAV` server (planned — Phase 8).
     WebDav,
     /// SFTP server (planned — Phase 8).
     Sftp,

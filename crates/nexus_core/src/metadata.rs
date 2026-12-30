@@ -75,7 +75,7 @@ pub struct EntryMetadata {
     pub modified_at: Option<OffsetDateTime>,
     /// MIME content type hint if exposed.
     pub content_type: Option<String>,
-    /// Provider ETag if exposed.
+    /// Provider `ETag` if exposed.
     pub etag: Option<String>,
     /// Strong checksum when exposed or computed locally.
     pub checksum: Option<Checksum>,
@@ -119,7 +119,7 @@ pub struct ProviderCapabilities {
     pub trash_recovery: bool,
     /// Supports delta / change cursor notifications (future).
     pub change_notifications: bool,
-    /// Supports automatic token refresh (future — OAuth2 providers).
+    /// Supports automatic token refresh (future — `OAuth2` providers).
     pub auth_refresh: bool,
     /// Supports reporting storage quota usage.
     pub quota_reporting: bool,
