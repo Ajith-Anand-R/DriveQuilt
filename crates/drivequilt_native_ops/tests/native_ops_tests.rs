@@ -381,3 +381,94 @@ fn locked_file_move_returns_error_without_losing_source() {
     drop(lock_guard);
     assert_eq!(std::fs::read(&src).expect("source intact"), b"held open");
 }
+
+#[test]
+fn concurrent_copies_and_unicode_conflicts_preserve_all_sources() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src_dir = dir.path().join("src");
+    let dst_dir = dir.path().join("dst");
+    std::fs::create_dir_all(&src_dir).expect("mkdir src");
+    std::fs::create_dir_all(&dst_dir).expect("mkdir dst");
+
+    let names = [
+        "report-தமிழ்.txt",
+        "report-日本語.txt",
+        "report-émoji-📁.txt",
+        "Report.txt",
+    ];
+    for (idx, name) in names.iter().enumerate() {
+        std::fs::write(src_dir.join(name), format!("payload-{idx}")).expect("write src");
+    }
+    // Pre-create a conflicting file so KeepBoth must preserve both versions.
+    std::fs::write(dst_dir.join("Report.txt"), b"existing-original").expect("write existing");
+
+    let src_arc = std::sync::Arc::new(src_dir);
+    let dst_arc = std::sync::Arc::new(dst_dir);
+    std::thread::scope(|s| {
+        for name in names {
+            let sr = std::sync::Arc::clone(&src_arc);
+            let dr = std::sync::Arc::clone(&dst_arc);
+            s.spawn(move || {
+                let ctrl = OpControl::new();
+                let opts = CopyOptions {
+                    conflict: ConflictPolicy::KeepBoth,
+                    verify: VerifyMode::FullBlake3,
+                    threads: 1,
+                    expected_blake3: None,
+                };
+                copy_file(&sr.join(name), &dr.join(name), &opts, &ctrl, None)
+                    .expect("concurrent keep-both copy");
+            });
+        }
+    });
+
+    // Existing destination file & every source file remain intact.
+    assert_eq!(
+        std::fs::read(dst_arc.join("Report.txt")).expect("orig"),
+        b"existing-original"
+    );
+    for (idx, name) in names.iter().enumerate() {
+        assert_eq!(
+            std::fs::read(src_arc.join(name)).expect("source intact"),
+            format!("payload-{idx}").as_bytes()
+        );
+    }
+    let count = list_dir_all(&dst_arc).expect("list dst").len();
+    assert_eq!(count, names.len() + 1);
+}
+
+#[test]
+fn failed_move_to_missing_source_or_cancelled_leaves_no_partial_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing = dir.path().join("does_not_exist.bin");
+    let dst = dir.path().join("out.bin");
+    let ctrl = OpControl::new();
+    let err = move_path(&missing, &dst, &CopyOptions::default(), &ctrl, None)
+        .expect_err("missing source must fail");
+    assert!(matches!(
+        err,
+        drivequilt_native_ops::NativeOpError::NotFound { .. }
+    ));
+    assert!(!dst.exists());
+
+    // Simulate pre-cancelled copy with FullBlake3 staging: zero temp files left behind.
+    let src = dir.path().join("real.bin");
+    std::fs::write(&src, b"preserve me").expect("write real");
+    ctrl.cancel.store(true, Ordering::Release);
+    let opts = CopyOptions {
+        conflict: ConflictPolicy::Fail,
+        verify: VerifyMode::FullBlake3,
+        threads: 1,
+        expected_blake3: None,
+    };
+    let err = copy_file(&src, &dst, &opts, &ctrl, None).expect_err("cancelled");
+    assert!(err.is_cancelled());
+    assert!(!dst.exists());
+    assert_eq!(std::fs::read(&src).expect("src intact"), b"preserve me");
+    let leftovers: Vec<_> = list_dir_all(dir.path())
+        .expect("list")
+        .into_iter()
+        .filter(|e| e.name.contains("dq-part") || e.name.contains(".tmp"))
+        .collect();
+    assert_eq!(leftovers.len(), 0);
+}
