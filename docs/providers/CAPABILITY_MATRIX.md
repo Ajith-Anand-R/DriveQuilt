@@ -1,5 +1,12 @@
 # Provider Capability Matrix
 
+**Managed copy placement:** the new `create_no_replace` writer capability is
+implemented by local storage and the memory fixture. Other adapters currently
+report false and are blocked by Manage Copies, even when ordinary writing is
+available. Their conditional-create commits need implementation and contract
+verification before this restriction can be removed. This is distinct from
+native server-side copy support. Local filesystems without hard links fail safely.
+
 Distinguishes **implemented DriveQuilt behavior** from **confirmed OpenDAL `0.60.0` availability / planned phases**.
 
 | Provider | Backend | Auth | Read/Write | Server Copy | Range Read | Multipart/Resume | Quota API | Stable IDs | Status |

@@ -151,6 +151,12 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
                         dark,
                         Some(Message::FindIndexedFileCopies(hit.entry_id)),
                     ));
+                    list = list.push(components::secondary_btn(
+                        Icon::Copy,
+                        "Manage copies",
+                        dark,
+                        Some(Message::ManageIndexedFileCopies(hit.entry_id)),
+                    ));
                 }
             }
 

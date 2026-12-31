@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Reviewed copy placement (2026-12-31)
+
+- Added non-destructive Manage Copies preflight to explorer details/context menus,
+  indexed search results, and `manage-copies` CLI. Preview checks source metadata,
+  destination conflicts, existing parents, write/stat capabilities and reported
+  capacity, including known pending transfers. Unknown capacity is disclosed.
+- Explicit confirmation rechecks the complete plan and atomically queues up to
+  32 copy jobs through the existing durable scheduler. Existing files and source
+  content are retained; queueing does not execute transfers automatically.
+- Placement jobs persist a full BLAKE3 source-content precondition. The streaming
+  writer aborts before commit if selected content changed, even when ordinary
+  verification is disabled. Short/extended streams also abort before commit;
+  stream abort failures are reported alongside the primary error.
+- Kept the CLI dispatcher on the heap to avoid a Windows debug startup stack
+  overflow as command workflows grow. Added regression and end-to-end coverage.
+- Fixed a local streaming writer race with an atomic no-replace hard-link commit.
+  Added a backward-compatible provider capability; managed placement fails closed
+  for adapters without a verified no-replace writer contract.
+
 ### File intelligence remediation (2026-12-31)
 
 - Invalidate cached checksums during metadata rescans when size, modification time,

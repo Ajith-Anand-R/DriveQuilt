@@ -45,7 +45,7 @@ pub use registry::StorageRegistry;
 pub use s3_compat::{S3CompatConfig, S3CompatProvider, flavor_to_provider_kind};
 pub use sftp::{SftpConfig, SftpHostKeyPolicy, SftpProvider};
 pub use transfer::{
-    ProgressCallback, TransferEndpoint, copy_between_providers, download_to_local_file,
-    hash_local_file, hash_provider_file, upload_local_file,
+    ProgressCallback, TransferEndpoint, copy_between_providers, copy_between_providers_checked,
+    download_to_local_file, hash_local_file, hash_provider_file, upload_local_file,
 };
 pub use webdav::{WebDavConfig, WebDavProvider};

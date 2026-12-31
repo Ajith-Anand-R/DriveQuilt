@@ -19,6 +19,7 @@ pub fn map_capabilities(cap: &Capability, range_read: bool) -> ProviderCapabilit
     ProviderCapabilities {
         read: cap.read(),
         write: cap.write(),
+        create_no_replace: false,
         list: cap.list(),
         stat: cap.stat(),
         create_dir: cap.create_dir(),

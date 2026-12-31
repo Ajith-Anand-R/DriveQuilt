@@ -708,6 +708,15 @@ fn build_details_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> 
                 dark,
                 (!app.copies_loading).then(|| Message::FindFileCopies(entry.virtual_path.clone())),
             ));
+            col = col.push(components::secondary_btn(
+                Icon::Copy,
+                "Manage copies",
+                dark,
+                Some(Message::ManageFileCopies(entry.virtual_path.clone())),
+            ));
+            if app.copy_manager.open {
+                col = col.push(super::copies::view(app, dark));
+            }
             col = col.push(file_copies_panel(app, dark));
         }
 
@@ -1091,6 +1100,12 @@ pub(crate) fn context_menu_overlay(
                 Icon::Search,
                 "Find duplicates",
                 Message::FindFileCopies(entry.virtual_path.clone()),
+                false,
+            ));
+            items = items.push(menu_btn(
+                Icon::Copy,
+                "Manage copies",
+                Message::ManageFileCopies(entry.virtual_path.clone()),
                 false,
             ));
         }

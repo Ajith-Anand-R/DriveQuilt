@@ -96,6 +96,10 @@ pub struct ProviderCapabilities {
     pub read: bool,
     /// Supports writing/creating files.
     pub write: bool,
+    /// Streaming writer can commit a new file without replacing a racing target.
+    /// Unsupported filesystems may fail safely rather than weaken this guarantee.
+    #[serde(default)]
+    pub create_no_replace: bool,
     /// Supports listing directory contents.
     pub list: bool,
     /// Supports reading metadata (`stat`).

@@ -42,6 +42,17 @@ command never deletes, moves or overwrites content.
 
 ### Other commands
 
+`drivequilt manage-copies /personal/report.pdf --to /backup/report.pdf` previews an
+additional copy using an already indexed and fully verified source. Repeat `--to`
+for up to 32 destinations; `--entry-id` selects an ambiguous indexed source row.
+Preview alone changes no file and queues no job. `--apply` explicitly rechecks and
+atomically queues the entire plan. Any blocked target prevents all queueing. Run
+queued copies separately with `drivequilt transfer run`. Destinations are never
+silently renamed or overwritten, and sources are retained. `--json` returns the
+preview and queued job records. Unknown capacity and pending commitments are
+reported, not replaced with hardcoded quotas. Placement is currently copy-only;
+deleting redundant copies and protected-backup management are not implemented.
+
 | Command | Description |
 | --- | --- |
 | `drivequilt version` | Print version, edition, OS, and architecture |

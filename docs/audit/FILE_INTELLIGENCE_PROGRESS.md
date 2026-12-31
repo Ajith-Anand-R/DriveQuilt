@@ -90,10 +90,10 @@ failed intermediate commands are not claimed as passing runs.
 
 ## Remaining implementation (continue without another phase approval)
 
-The supplied product requirements are broader than the existing alpha. Next:
-copy placement previews through the existing metadata and transfer engines.
-Further work includes storage tree
-navigation, safe copy placement execution, incremental indexing, bounded and
+The supplied product requirements are broader than the existing alpha. The next
+copy placement slice is implemented below. Further work includes provider
+conditional-create contracts, automatic indexing/identity registration of completed
+copies, storage tree navigation, incremental indexing, bounded and
 resumable verification, analytics, and acceptance testing. Each implemented slice
 must document its actual behavior and limitations rather than imply the entire
 product is complete.
@@ -101,10 +101,95 @@ product is complete.
 Current slice limitations: lists show the first 50 locations (API cap 100), with
 truncation flags; paging is not implemented. Physical alias/hard-link/shared-file
 resolution, provider-checksum provenance, backup protection in this panel, copy
-placement operations, stale/version reconciliation after offline edits, durable
+copy removal and backup policy editing, stale/version reconciliation after offline edits, durable
 verification resume/bandwidth scheduling and bulk verification remain incomplete.
 No source content is deleted or moved by the new APIs. Live cloud assurance,
 cross-platform packaging and production release certification remain external
 gates. No new third-party production code or dependency was adopted; cloned
 references and reuse decisions are recorded in
 [repository research](../engineering/EXPLORER_REPOSITORY_RESEARCH.md).
+
+## Implemented slice: reviewed additional copies
+
+Manage Copies is wired to explorer details/context menus and indexed search.
+It accepts an exact destination filename, displays a preflight preview, and
+requires a separate **Queue this copy** action. CLI `manage-copies` is preview-only
+unless `--apply` explicitly rechecks and queues the plan; repeated `--to` supports
+up to 32 destinations. Execution uses the existing Transfers queue. Sources and
+existing destination files are retained, and no space is claimed as reclaimed.
+
+Preflight checks the previously verified source against live metadata, destination
+conflicts, parent directories, capabilities and reported capacity. Known pending
+bytes and all requested bytes for one account are considered. Unknown quotas,
+quota failures and pending jobs with unknown sizes are disclosed. Capacity is a
+snapshot, not a reservation or a synthetic sum across shared accounts/volumes.
+Confirmation revalidates the preview and atomically queues every requested job,
+or none if a target fails preflight or the database batch fails.
+
+Jobs persist a full BLAKE3 source precondition in the existing journal. Actual
+source bytes must match before destination writer finish; destination data is
+then re-read/verified. This survives restart and is enforced even when ordinary
+verification is disabled. Short/extended streams and cancellation abort staging;
+abort failures are surfaced with primary errors.
+
+Review exposed a local writer race: a destination created after opening the
+writer could be replaced by the original OpenDAL commit. Local `Fail`/`Skip`
+streaming writers now use an owned stage and atomic no-replace hard-link commit,
+with explicit containment/cleanup checks. `create_no_replace` is an explicit
+provider capability, defaulting false in older snapshots. Managed copies require
+it both in preflight and actual execution. Local storage and the memory fixture
+currently provide it; other adapters remain blocked for managed placement pending
+conditional-create implementation/contract tests. Filesystems without hard links
+fail safely. This is not certification of all legacy cloud upload/copy paths.
+
+Regression/integration coverage includes dry-run non-mutation, multi-destination
+queue/restart/execution, Unicode targets, same-size source edits after queueing,
+source preservation, conflicts, offline sources, missing parents, unknown capacity,
+large pending allocations, atomic database rollback, stream length mismatches,
+abort error reporting, source-tag validation, local destination commit races,
+legacy capability JSON, and stale UI preview replies. The CLI workflow verifies
+preview → explicit queue → run → destination bytes and conflict preservation.
+A Windows debug CLI stack overflow caught by that workflow was corrected by
+placing command-dispatch futures on the heap; a bounded-future regression was added.
+
+Performance: the final release-mode guarded-copy benchmark exited 0, measuring
+1 KiB / 1 MiB copies including destination re-verification and fixture cleanup.
+See [measurements and limits](../performance/CACHED_COPY_LOOKUP.md#guarded-copy-execution-and-cleanup).
+The real Iced app rendered ready and conflict previews in isolated fixture mode;
+these captures were inspected, without executing a copy against user data:
+
+![Manage Copies, ready](screenshots/copy_placement_dark.png)
+![Manage Copies, conflict preserved](screenshots/copy_placement_conflict.png)
+
+Final verification on Windows, 2026-12-31:
+
+| Command | Exit / result |
+| --- | --- |
+| `cargo fmt --all -- --check` | 0 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 0 |
+| `cargo check --workspace --all-targets` | 0 |
+| `cargo test --workspace` | 0; **173 passed, 4 existing ignored large-file tests** |
+| `cargo doc --workspace --no-deps` | 0 |
+| `cargo deny check` | 0 |
+| `cargo audit` | 0; 7 existing allowed warnings |
+
+Raw final outputs are in `target/implementation-checks/placement-verified-*.log`.
+The optional capture feature also passed clippy with warnings denied, and its
+build/fixture capture exited 0. No new production dependency was introduced.
+
+An intermediate parallel build encountered a Rust 1.100.1 compiler internal
+error about metadata stubs. `cargo test --workspace --jobs 1` rebuilt and passed
+all 173 tests; the unchanged standard workspace test command and all seven gates
+subsequently passed too. Failed outputs remain in `placement-final-test.log`;
+the serial result is in `placement-serial-test.log`. Intermediate compile/lint
+issues and an initial expectation about the deliberately retained empty staging
+directory were corrected. Pending allocation now uses checked unsigned addition
+instead of SQLite's signed `SUM`, so large valid queued totals remain representable.
+No tests were skipped or compiler diagnostics suppressed.
+
+Remaining scope includes cloud adapter conditional commits, source-version
+revalidation before legacy destructive moves, completed-copy index registration,
+physical alias/shared-quota identity, backup protection controls, safe removal,
+offline desired placement, pagination, resumable verification, navigation,
+analytics, and full integration/release acceptance. No new production dependency
+or external source code was added for this slice.

@@ -39,6 +39,7 @@ impl MemoryProvider {
         let raw_cap = op.info().capability();
         let mut capabilities = map_capabilities(&raw_cap, true);
         capabilities.quota_reporting = false;
+        capabilities.create_no_replace = true;
         capabilities.server_side_copy = false;
         // Implemented through verified streaming copy plus source deletion.
         capabilities.copy = true;

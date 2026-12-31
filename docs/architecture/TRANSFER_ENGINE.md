@@ -32,7 +32,56 @@ flowchart LR
 
 - Transfer state notifications and completed counts follow successful SQLite journal updates. A journal update failure now stops queue dispatch, waits for active workers, and returns an error; restart recovery handles jobs left nonterminal.
 - Local download replacement commits the verified staging file with one rename. If the OS rejects replacement, the previous destination remains and the transfer fails. On Windows, replacement of a file held open by another process can fail.
-- Google Drive upload currently buffers the complete file before a multipart request. Large Google Drive uploads therefore do not meet the bounded-memory goal and require a resumable streaming implementation before release.
+- Google Drive uploads now use bounded resumable chunks; the original buffering finding was remediated under DQ-005. Live-account verification remains outstanding.
+
+## Reviewed content-bound copy placement
+
+`drivequilt_transfer::preview_copy_placement` reads the existing metadata content
+identity registry and live provider metadata/capabilities. It reads no file content
+and queues nothing. Destinations are exact filenames, with 1–32 distinct targets
+per plan. Source stat must agree with previously verified metadata. Each target
+must be absent, writable and inspectable, with an existing parent directory and
+an explicit `create_no_replace` writer capability. Current local and memory
+adapters provide this capability. Other adapters remain blocked for managed
+placement until their conditional-create commit contract is implemented and tested.
+Known pending journal bytes and all requested bytes for the same destination
+account are compared with reported free space. Unknown quota, quota errors and
+unknown-size queued jobs are disclosed; no capacity reservation is claimed.
+Shared quotas are not added into a synthetic pooled capacity total.
+
+`enqueue_copy_placement` requires a successful reviewed preview, repeats preflight,
+checks source identity/digest/size and queues the whole batch in one SQLite writer
+transaction. Failure queues none. Confirmation creates only `copy` jobs using
+`overwrite=fail`; it never removes sources or other existing copies. Execution is
+started separately through the ordinary transfer queue.
+
+The journal's existing `routing_reason` stores
+`overwrite=fail;source-blake3=<full-lowercase-hex>`. This is non-secret policy
+metadata, not a resumable credential. The scheduler rejects malformed or duplicate
+identity tags and any guarded operation other than a no-overwrite copy. It forces
+verification even when the general verification preference is disabled.
+`copy_between_providers_checked` hashes actual streaming bytes and compares them
+with the selected content identity **before writer finish**. A changed stream,
+length mismatch, read/write error or cancellation aborts the staged writer;
+cleanup failures retain both error contexts. Destination bytes are then re-read
+and verified through the existing transfer verifier before success is journaled.
+
+A preview is a snapshot, not a quota reservation or a remote transaction. Provider
+changes can still fail execution. Provider abort/commit guarantees differ; failures
+are surfaced and source data is retained. New copies are not automatically added
+to the content index in this slice; index and explicitly verify them to inspect
+them through cached duplicate lookup. Hard-link/shared-reference resolution,
+copy removal, moving, backup protection controls and deferred offline placement
+remain separate work.
+
+Local streaming `Fail`/`Skip` writers now close an owned OpenDAL stage inside the
+hidden staging directory and create the final destination with a no-replace hard
+link. A destination created while data streams is preserved and returns
+`AlreadyExists`; no unsafe rename fallback is used. Unsupported filesystem links
+fail safely. Overwrite remains an explicitly different policy. Staging-directory
+validation and commit cleanup errors are surfaced. This fixes the local provider
+writer race in addition to the earlier local-download race; it does not certify
+generic cloud adapters' ordinary upload/copy paths against all concurrent writes.
 
 ## Retry & Backoff Policy
 

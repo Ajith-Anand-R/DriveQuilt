@@ -18,3 +18,19 @@ equal, known size and modification time. A changed kind, changed size/time, or
 unknown size/time clears both fields. A supplied complete pair replaces both.
 Unchanged metadata is a cache hint, not proof of current byte equality: edits
 that preserve size and timestamp still require explicit content verification.
+
+## Reviewed additional copies
+
+Manage Copies currently creates additional copies only. A full content digest
+from prior explicit verification is persisted as a source precondition in each
+durable job. Streaming bytes must match it before the destination writer commits;
+the completed destination is then re-read and verified. Length mismatch and
+cleanup errors are explicit failures. Confirmation rechecks metadata/conflicts
+and atomically queues the complete plan; previews never mutate user files.
+
+Destinations must expose `create_no_replace`. Local `Fail`/`Skip` streaming writes
+use an owned OpenDAL stage and atomic no-replace hard-link commit, preserving a
+target created during the operation. Other adapters remain excluded from managed
+placement until their commit guarantees are tested. This is not certification of
+all legacy cloud writes. No duplicate cleanup, source deletion, backup removal or
+storage reclamation is performed by these APIs.

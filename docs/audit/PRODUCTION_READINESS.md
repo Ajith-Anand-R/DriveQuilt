@@ -2,7 +2,19 @@
 
 **Decision: Release Candidate (alpha) — ready for independent Codex re-audit, NOT yet cleared for public production release.** All actionable defects from the original 24-finding audit (23 of 24, including DQ-005, DQ-010, DQ-012, DQ-013, DQ-014, and DQ-023) are remediated and verified locally. All four engines (`drivequilt_pool`, `drivequilt_sync`, `drivequilt_crypto`, `drivequilt_stream`) are integrated into both `drivequilt_cli` and `drivequilt_desktop`.
 
-## Remaining external release gates
+## Follow-up implementation gates (2026-12-31)
+
+The original 24-finding counts are historical. Follow-up review for Manage Copies
+identified additional data-safety requirements in
+[DQ-025–DQ-029](ISSUE_REGISTER.md#follow-up-findings-2026-12-31-outside-the-historical-counts-above).
+Local no-replace streaming commit, stream byte-count checks and CLI startup were
+corrected. Cloud adapter conditional-create contracts and source-version guarding
+before legacy move deletion still need remediation. Managed copy placement is
+restricted to destination adapters exposing verified no-replace writers and never
+deletes source files. These are implementation gates, not merely missing live
+credentials; do not infer production clearance from the historical audit counts.
+
+## External release gates
 
 - **DQ-011 (external blocker):** Controlled live cloud-provider contract checks and account lifecycle tests (Google Drive, WebDAV/Alpha Cloud, S3/R2/B2, OneDrive, Dropbox, SFTP, FTP) require authorized live credentials. Mock verification is not claimed as live verification.
 - Cross-platform packaging and install/upgrade validation via a tagged GitHub Actions run of the updated `.github/workflows/release.yml` (Linux/macOS/Windows) requires owner release approval.

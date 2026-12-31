@@ -20,7 +20,8 @@ pub use indexer::{IndexOptions, compute_content_identity, index_provider};
 pub use migrations::LATEST_SCHEMA_VERSION;
 pub use models::{
     AccountRecord, DEFAULT_BATCH_SIZE, DbStats, DiskUsageSnapshot, EntryRecord, IndexMode,
-    IndexRunSummary, TransferJobRecord, TransferJobState, TransferOpKind,
+    IndexRunSummary, PendingTransferAllocation, TransferJobRecord, TransferJobState,
+    TransferOpKind,
 };
 
 /// Resolves the default OS data directory path for `metadata.db`.

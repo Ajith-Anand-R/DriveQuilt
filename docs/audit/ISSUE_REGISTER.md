@@ -34,3 +34,16 @@ Priority: P0 data loss or security; P1 broken core reliability; P2 incomplete ma
 | DQ-024 | P2 | Local capacity display | Dashboard screenshot showed 438.5 GiB “Known Used Space” for a local provider whose indexed fixture had 72 B; this is the entire host volume's used space, not the connected folder's footprint. | KPI now says “Reported Quota Used” and “Includes whole local volumes”; provider card says “volume used.” Fresh screenshot inspected. | Root-folder footprint still is not separately measured. |
 
 Counts: **5 P0, 6 P1, 9 P2, 4 P3**. Source/test remediations: **21** (DQ-001/002/003/004/005/006/007/008/009/010/012/013/014/017/018/019/020/021/022/023/024); documentation/manifest remediations: **2** (DQ-015/016). **1 open** (DQ-011 external live-cloud blocker).
+
+## Follow-up findings (2026-12-31; outside the historical counts above)
+
+| ID | Priority | Finding and current outcome |
+| --- | --- | --- |
+| DQ-025 | P0 | Local provider streaming `Fail` writers checked destination existence only at open, allowing a later atomic rename to replace a racing target. Fixed with an owned OpenDAL stage plus no-replace hard-link commit for `Fail`/`Skip`, containment rechecks and explicit cleanup errors. `local_writer_never_replaces_a_destination_created_before_finish` verifies both policies preserve concurrent target creation. |
+| DQ-026 | P1 | Basic cloud write/stat support does not establish an atomic create-if-absent contract for legacy transfer paths. Managed placement now requires `create_no_replace`, enabled only for local and memory writers. Other adapters fail closed for this new feature. Adapter-specific conditional-write implementation/review for legacy paths remains open before production assurance. |
+| DQ-027 | P1 | Adding the copy workflow exposed a Windows debug CLI startup stack overflow. Command futures are heap-backed at the dispatcher/entry boundary. The real provider/index/preview/queue/run CLI workflow and a bounded-future regression cover the correction. |
+| DQ-028 | P1 | A prematurely ending stream could pass destination hash verification against the same incomplete bytes without checking the reported source length. Streaming provider copy now checks exact known byte counts before commit; short and extended stream regressions abort rather than finish. Abort failure context is retained alongside primary read/write errors. |
+| DQ-029 | P1 | Legacy cross-provider move deletes the source after destination verification/journal persistence without a fresh source-version/content guard at deletion. This requires remediation before extending managed placement to move/removal or certifying concurrent-edit safety. The new managed placement API creates copies only and never deletes source data. |
+
+Detailed current implementation/verification evidence and limitations are tracked
+in [file intelligence progress](FILE_INTELLIGENCE_PROGRESS.md).

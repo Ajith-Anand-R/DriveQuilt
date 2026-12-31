@@ -10,7 +10,7 @@ use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_m
 use drivequilt_core::{OverwritePolicy, ProviderId, ProviderPath, TransferOptions, VirtualPath};
 use drivequilt_storage::{
     LocalFsProvider, MemoryProvider, StorageProvider, StorageRegistry, TransferEndpoint,
-    copy_between_providers, hash_local_file,
+    copy_between_providers, copy_between_providers_checked, hash_local_file,
 };
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
@@ -146,5 +146,69 @@ fn bench_local_io_and_copy(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_path_and_registry, bench_local_io_and_copy);
+fn bench_guarded_copy(c: &mut Criterion) {
+    let runtime = Runtime::new().expect("runtime");
+    let temp = TempDir::new().expect("temp");
+    let source_root = temp.path().join("source");
+    let target_root = temp.path().join("target");
+    std::fs::create_dir(&source_root).expect("source directory");
+    std::fs::create_dir(&target_root).expect("target directory");
+    let source = LocalFsProvider::new(
+        ProviderId::new("source").expect("id"),
+        "Source",
+        &source_root,
+    )
+    .expect("provider");
+    let target = LocalFsProvider::new(
+        ProviderId::new("target").expect("id"),
+        "Target",
+        &target_root,
+    )
+    .expect("provider");
+    let path = ProviderPath::parse("file.bin").expect("path");
+    let src = VirtualPath::parse("/source/file.bin").expect("source path");
+    let dst = VirtualPath::parse("/target/file.bin").expect("target path");
+    let mut group = c.benchmark_group("guarded_copy_and_cleanup");
+    for size in [1024usize, 1024 * 1024] {
+        let data = vec![0x5Au8; size];
+        std::fs::write(source_root.join("file.bin"), &data).expect("generated fixture");
+        let expected = blake3::hash(&data).to_hex().to_string();
+        let options = TransferOptions::default();
+        let cancel = CancellationToken::new();
+        group.throughput(Throughput::Bytes(size as u64));
+        group.bench_with_input(BenchmarkId::from_parameter(size), &size, |bench, _| {
+            bench.iter(|| {
+                runtime
+                    .block_on(copy_between_providers_checked(
+                        TransferEndpoint {
+                            provider: &source,
+                            path: &path,
+                            label: &src,
+                        },
+                        TransferEndpoint {
+                            provider: &target,
+                            path: &path,
+                            label: &dst,
+                        },
+                        &options,
+                        &cancel,
+                        None,
+                        Some(&expected),
+                    ))
+                    .expect("guarded copy");
+                runtime
+                    .block_on(target.delete_file(&path))
+                    .expect("cleanup generated benchmark copy");
+            });
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    bench_path_and_registry,
+    bench_local_io_and_copy,
+    bench_guarded_copy
+);
 criterion_main!(benches);

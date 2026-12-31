@@ -6,7 +6,13 @@
 //! - [`drivequilt_storage`] streaming transfer primitives and `BLAKE3` verification.
 //! - `backon` (`Apache-2.0`, Xuanwo) for jittered exponential retry backoff.
 
+mod placement;
 mod scheduler;
+
+pub use placement::{
+    CopyDestinationPreview, CopyDestinationState, CopyPlacementPreview, enqueue_copy_placement,
+    preview_copy_placement,
+};
 
 pub use scheduler::{
     JobEventCallback, TransferEngine, TransferEngineConfig, TransferEngineSummary,

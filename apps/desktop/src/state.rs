@@ -18,6 +18,17 @@ use crate::format::{
 };
 use crate::theme::{TOAST_AUTO_DISMISS_MS, ThemeMode};
 
+/// State scoped to a reviewed copy-placement workflow.
+#[derive(Default)]
+pub(crate) struct CopyManagerState {
+    pub(crate) open: bool,
+    pub(crate) target_input: String,
+    pub(crate) preview: Option<Box<drivequilt_transfer::CopyPlacementPreview>>,
+    pub(crate) request: u64,
+    pub(crate) loading: bool,
+    pub(crate) queuing: bool,
+}
+
 /// Primary navigation sections inside the collapsible sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum NavTab {
@@ -271,6 +282,8 @@ pub(crate) struct DriveQuiltApp {
     pub(crate) copies_loading: bool,
     /// Cancel handle for the single explicitly requested verification worker.
     pub(crate) verification_cancel: Option<tokio_util::sync::CancellationToken>,
+    /// Reviewed non-destructive copy placement inspector state.
+    pub(crate) copy_manager: CopyManagerState,
     /// New folder name input & inline bar open flag.
     pub(crate) new_folder_open: bool,
     /// New folder name input value.
@@ -546,6 +559,7 @@ impl Default for DriveQuiltApp {
             copies_request_id: 0,
             copies_loading: false,
             verification_cancel: None,
+            copy_manager: CopyManagerState::default(),
             new_folder_open: false,
             new_dir_name: String::new(),
             transfer_dst_input: String::new(),
@@ -686,6 +700,16 @@ pub(crate) enum Message {
     FileCopiesLoaded(u64, Result<Box<drivequilt_metadata::FileCopies>, String>),
     VerifyIndexedFile(i64),
     CancelFileVerification,
+    ManageFileCopies(String),
+    ManageIndexedFileCopies(i64),
+    CopyTargetInput(String),
+    PreviewCopyPlacement,
+    CopyPlacementLoaded(
+        u64,
+        Result<Box<drivequilt_transfer::CopyPlacementPreview>, String>,
+    ),
+    QueueCopyPlacement,
+    CopyPlacementQueued(u64, Result<usize, String>),
     RequestDelete(Vec<ExplorerEntry>),
 
     // Search
@@ -1679,6 +1703,13 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
         | Message::VerifyIndexedFile(_)
         | Message::CancelFileVerification
         | Message::RequestDelete(_) => handle_explorer(app, message),
+        Message::ManageFileCopies(_)
+        | Message::ManageIndexedFileCopies(_)
+        | Message::CopyTargetInput(_)
+        | Message::PreviewCopyPlacement
+        | Message::CopyPlacementLoaded(_, _)
+        | Message::QueueCopyPlacement
+        | Message::CopyPlacementQueued(_, _) => handle_copy_placement(app, message),
         Message::SearchQueryChanged(_)
         | Message::ApplySearchChip(_)
         | Message::RunSearch
@@ -2173,9 +2204,12 @@ fn handle_explorer(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
             }
         }
         Message::VerifyIndexedFile(id) => {
-            if app.copies_loading {
+            if app.copies_loading || app.copy_manager.queuing {
                 return Task::none();
             }
+            app.copy_manager.preview = None;
+            app.copy_manager.request = app.copy_manager.request.wrapping_add(1);
+            app.copy_manager.loading = false;
             let Some(focus) = app
                 .file_copies
                 .as_ref()
@@ -2224,6 +2258,12 @@ fn navigate_to(app: &mut DriveQuiltApp, path: String) -> Task<Message> {
 }
 
 fn reset_file_copies(app: &mut DriveQuiltApp) {
+    app.copy_manager.open = false;
+    app.copy_manager.target_input.clear();
+    app.copy_manager.preview = None;
+    app.copy_manager.request = app.copy_manager.request.wrapping_add(1);
+    app.copy_manager.loading = false;
+    app.copy_manager.queuing = false;
     if let Some(cancel) = app.verification_cancel.take() {
         cancel.cancel();
     }
@@ -2242,6 +2282,104 @@ fn begin_file_copies(app: &mut DriveQuiltApp, target: backend::FileLookup) -> Ta
     Task::perform(backend::lookup_file_copies(target), move |result| {
         Message::FileCopiesLoaded(request, result.map(Box::new))
     })
+}
+
+fn handle_copy_placement(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
+    match message {
+        Message::ManageFileCopies(path) => {
+            let task = begin_file_copies(app, backend::FileLookup::Path(path));
+            app.copy_manager.open = true;
+            task
+        }
+        Message::ManageIndexedFileCopies(id) => {
+            let task = begin_file_copies(app, backend::FileLookup::Entry(id));
+            app.copy_manager.open = true;
+            task
+        }
+        Message::CopyTargetInput(value) => {
+            if app.copy_manager.queuing {
+                return Task::none();
+            }
+            app.copy_manager.target_input = value;
+            app.copy_manager.preview = None;
+            app.copy_manager.loading = false;
+            app.copy_manager.request = app.copy_manager.request.wrapping_add(1);
+            Task::none()
+        }
+        Message::PreviewCopyPlacement => {
+            if app.copy_manager.queuing || app.copy_manager.loading || app.copies_loading {
+                return Task::none();
+            }
+            let Some(id) = app
+                .file_copies
+                .as_ref()
+                .map(|report| report.selected.entry.id)
+            else {
+                return Task::none();
+            };
+            app.copy_manager.request = app.copy_manager.request.wrapping_add(1);
+            let request = app.copy_manager.request;
+            app.copy_manager.loading = true;
+            app.copy_manager.preview = None;
+            Task::perform(
+                crate::copy_backend::preview(id, app.copy_manager.target_input.clone()),
+                move |result| Message::CopyPlacementLoaded(request, result.map(Box::new)),
+            )
+        }
+        Message::CopyPlacementLoaded(request, result) => {
+            if request != app.copy_manager.request {
+                return Task::none();
+            }
+            app.copy_manager.loading = false;
+            match result {
+                Ok(preview) => {
+                    app.copy_manager.preview = Some(preview);
+                    Task::none()
+                }
+                Err(error) => push_notice(app, NoticeSeverity::Error, error),
+            }
+        }
+        Message::QueueCopyPlacement => {
+            if app.copy_manager.queuing || app.copy_manager.loading || app.copies_loading {
+                return Task::none();
+            }
+            let Some(preview) = app
+                .copy_manager
+                .preview
+                .clone()
+                .filter(|preview| preview.can_queue())
+            else {
+                return Task::none();
+            };
+            let request = app.copy_manager.request;
+            app.copy_manager.queuing = true;
+            Task::perform(
+                async move { crate::copy_backend::queue(&preview).await },
+                move |result| Message::CopyPlacementQueued(request, result),
+            )
+        }
+        Message::CopyPlacementQueued(request, result) => {
+            if request == app.copy_manager.request {
+                app.copy_manager.queuing = false;
+                app.copy_manager.preview = None;
+            }
+            // A durable mutation is reported even if the user navigated away.
+            match result {
+                Ok(count) => {
+                    let notice = push_notice(
+                        app,
+                        NoticeSeverity::Success,
+                        format!(
+                            "Queued {count} verified-content copy job(s). Open Transfers to start them."
+                        ),
+                    );
+                    Task::batch([notice, handle_transfers(app, Message::RefreshTransfers)])
+                }
+                Err(error) => push_notice(app, NoticeSeverity::Error, error),
+            }
+        }
+        _ => Task::none(),
+    }
 }
 
 fn sort_entries(entries: &mut [ExplorerEntry], col: SortColumn, dir: SortDir) {
@@ -2684,6 +2822,49 @@ fn save_prefs_task(app: &DriveQuiltApp) -> Task<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_copy_destination_invalidates_preview_and_ignores_late_reply() {
+        let mut app = DriveQuiltApp::default();
+        app.copy_manager.open = true;
+        app.copy_manager.request = 10;
+        app.copy_manager.loading = true;
+        let _ = update(
+            &mut app,
+            Message::CopyTargetInput("/other/new-name".to_owned()),
+        );
+        assert_eq!(app.copy_manager.request, 11);
+        assert!(!app.copy_manager.loading);
+        let _ = update(
+            &mut app,
+            Message::CopyPlacementLoaded(10, Err("old destination".to_owned())),
+        );
+        assert!(app.notifications.is_empty());
+        assert!(app.copy_manager.preview.is_none());
+        let _ = update(&mut app, Message::QueueCopyPlacement);
+        assert!(
+            !app.copy_manager.queuing,
+            "queue confirmation requires a valid preview"
+        );
+        app.copy_manager.queuing = true;
+        let _ = update(
+            &mut app,
+            Message::CopyTargetInput("/changed/while-queueing".to_owned()),
+        );
+        assert_eq!(app.copy_manager.target_input, "/other/new-name");
+    }
+
+    #[test]
+    fn durable_copy_queue_result_is_reported_after_navigation() {
+        let mut app = DriveQuiltApp::default();
+        app.copy_manager.request = 10;
+        let _ = update(&mut app, Message::NavigateTo("/another".to_owned()));
+        let _ = update(&mut app, Message::CopyPlacementQueued(10, Ok(1)));
+        assert_eq!(app.notifications.len(), 1);
+        assert_eq!(app.notifications[0].severity, NoticeSeverity::Success);
+        assert!(app.notifications[0].message.contains("Queued 1"));
+        assert!(app.copy_manager.preview.is_none());
+    }
 
     #[test]
     fn file_verification_cancels_on_navigation_and_stale_replies_are_ignored() {

@@ -125,6 +125,7 @@ impl GoogleDriveProvider {
         let capabilities = ProviderCapabilities {
             read: true,
             write: true,
+            create_no_replace: false,
             list: true,
             stat: true,
             create_dir: true,

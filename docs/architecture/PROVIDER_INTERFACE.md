@@ -1,5 +1,22 @@
 # Provider Interface
 
+## Implemented writer commit capability
+
+`ProviderCapabilities::create_no_replace` states that a streaming writer can
+commit new content without replacing a destination created concurrently.
+It defaults to `false` when absent from older serialized capability snapshots.
+It is separate from `write`, `stat` and native `copy`: basic write support alone
+does not prove atomic create-if-absent behavior. Managed content-bound placement
+requires this flag at both preview and actual execution.
+
+The local adapter implements an OpenDAL stage plus atomic hard-link commit for
+`Fail`/`Skip`, revalidates containment before commit, and reports cleanup failures.
+An unsupported filesystem fails safely; it must never fall back to a replacing
+rename. The memory fixture serializes mutation for its writer lifetime. Other
+adapters currently leave the flag false; enabling it requires adapter-specific
+conditional-create implementation and contract tests, not just an upstream
+capability flag. Generic legacy transfer paths have separate verification limits.
+
 DriveQuilt exposes a capability-based `StorageProvider` abstraction in `drivequilt_storage`, wrapping Apache OpenDAL (`0.60.0`) with DriveQuilt domain semantics.
 
 ## Capability Descriptor

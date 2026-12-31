@@ -815,3 +815,4 @@ fn severity_style(severity: NoticeSeverity, dark: bool) -> (Icon, Color) {
         NoticeSeverity::Error => (Icon::AlertCircle, t.danger),
     }
 }
+mod copies;

@@ -11,6 +11,7 @@ mod backend;
 mod capture;
 mod charts;
 mod components;
+mod copy_backend;
 mod format;
 mod icons;
 mod pool_backend;

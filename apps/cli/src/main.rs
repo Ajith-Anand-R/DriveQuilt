@@ -4,6 +4,7 @@
 //! Command results and `--json` payloads are written cleanly to `stdout`.
 
 mod cloud_cmds;
+mod copy_cmds;
 mod metadata_cmds;
 mod pool_cmds;
 mod stream_cmds;
@@ -156,6 +157,22 @@ enum Commands {
         /// This may download cloud content; omit for a cached-only lookup.
         #[arg(long)]
         verify: bool,
+    },
+
+    /// Preview additional copies; --apply explicitly queues the reviewed operations.
+    ManageCopies {
+        /// Indexed virtual source file. Verify it with `copies --verify` first.
+        #[arg(required_unless_present = "entry_id", conflicts_with = "entry_id")]
+        path: Option<String>,
+        /// Indexed row ID, for ambiguous provider filenames.
+        #[arg(long)]
+        entry_id: Option<i64>,
+        /// Exact destination filename. Repeat for up to 32 destinations.
+        #[arg(long = "to", required = true)]
+        destinations: Vec<String>,
+        /// Recheck and atomically queue all destinations (does not start transfers).
+        #[arg(long)]
+        apply: bool,
     },
 
     /// List namespace root or entries inside a virtual directory.
@@ -1222,6 +1239,23 @@ async fn run_command(cli: Cli) -> DriveQuiltResult<()> {
             )
             .await
         }
+        Commands::ManageCopies {
+            path,
+            entry_id,
+            destinations,
+            apply,
+        } => {
+            Box::pin(copy_cmds::cmd_manage_copies(
+                &config_path,
+                cli.db.as_deref(),
+                path.as_deref(),
+                entry_id,
+                &destinations,
+                apply,
+                json,
+            ))
+            .await
+        }
         Commands::Ls { path } => cmd_ls(&config_path, &path, json).await,
         Commands::Stat { path } => cmd_stat(&config_path, &path, json).await,
         Commands::Mkdir { path } => cmd_mkdir(&config_path, &path, json).await,
@@ -2062,7 +2096,9 @@ async fn main() -> ExitCode {
         .init();
 
     let cli = Cli::parse();
-    match run_command(cli).await {
+    // Keep the command workflow on the heap instead of embedding its complete
+    // future in Tokio's entry future on the smaller Windows main-thread stack.
+    match Box::pin(run_command(cli)).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             tracing::debug!(error = %err, "command failed");
@@ -2070,5 +2106,24 @@ async fn main() -> ExitCode {
             let _ = writeln!(stderr, "error: {err}");
             ExitCode::from(err.exit_code())
         }
+    }
+}
+
+#[cfg(test)]
+mod dispatcher_tests {
+    use super::*;
+
+    fn future_size<F: std::future::Future>(_factory: impl FnOnce() -> F) -> usize {
+        std::mem::size_of::<F>()
+    }
+
+    #[test]
+    fn command_dispatch_future_stays_bounded() {
+        let cli = Cli::try_parse_from(["drivequilt", "version"]).expect("parse version");
+        let bytes = future_size(|| run_command(cli));
+        assert!(
+            bytes <= 128 * 1024,
+            "command dispatch future is {bytes} bytes; use heap boundaries for large command workflows"
+        );
     }
 }

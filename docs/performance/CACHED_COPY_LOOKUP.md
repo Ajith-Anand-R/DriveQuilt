@@ -1,4 +1,4 @@
-# Cached copy lookup benchmark — 2026-12-31
+# File intelligence benchmarks — 2026-12-31
 
 Command: `cargo bench -p drivequilt_metadata --bench cached_copies` (exit 0).
 Source: `crates/drivequilt_metadata/benches/cached_copies.rs`.
@@ -39,3 +39,33 @@ shared/hard-link physical identity, and end-to-end user interaction latency are
 not represented. Results do not establish the global filename-search target.
 The fixture demonstrates cached known-copy lookup below the 20 ms target on this
 specific dataset, not a universal latency guarantee.
+
+## Guarded copy execution and cleanup
+
+Command (exit 0):
+
+```text
+cargo bench -p drivequilt_storage --bench storage_bench -- guarded_copy_and_cleanup --warm-up-time 1 --measurement-time 3 --sample-size 30
+```
+
+Same Windows development machine and Rust 1.100.1 compiler described above. Source
+is `crates/drivequilt_storage/benches/storage_bench.rs`. The fixture contains two
+temporary local filesystem roots and generated 1 KiB / 1 MiB files. Each iteration
+streams through OpenDAL, compares the selected full source digest before commit,
+atomically commits with a no-replace hard link, re-reads/verifies the destination,
+then removes only the generated destination. Fixture generation is outside timing;
+per-iteration cleanup is included. This benchmark does not queue jobs or exercise
+cloud providers.
+
+| File size | Criterion mean estimate | 95% confidence interval | Estimated logical throughput |
+| ---: | ---: | ---: | ---: |
+| 1 KiB | 4.8207 ms | 4.7625–4.8806 ms | 207.44 KiB/s |
+| 1 MiB | 12.232 ms | 12.135–12.332 ms | 81.756 MiB/s |
+
+Criterion collected all 30 samples; the 1 MiB case extended collection to roughly
+6 seconds because the requested 3 seconds was insufficient. Intervals describe
+the mean estimate, not individual-call percentiles. These are warm repeated local
+operations with other development work running, not isolated hardware reference
+results or cold-cache measurements. No performance improvement over an earlier
+implementation is claimed. Raw final output:
+`target/implementation-checks/placement-benchmark-final.log`.

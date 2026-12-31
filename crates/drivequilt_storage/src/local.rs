@@ -18,6 +18,8 @@ use crate::opendal_adapter::{
 };
 use crate::provider::{BoxByteStream, StorageProvider, StorageWriter};
 
+mod writer;
+
 /// Internal staging subdirectory created inside a local storage root for atomic writes.
 const ATOMIC_STAGE_DIR: &str = ".drivequilt-stage";
 
@@ -91,6 +93,7 @@ impl LocalFsProvider {
         let mut capabilities = map_capabilities(&raw_cap, true);
         // Real OS volume capacity reported via `fs4` (zero unsafe code in DriveQuilt).
         capabilities.quota_reporting = true;
+        capabilities.create_no_replace = true;
         capabilities.server_side_copy = false;
 
         Ok(Self {
@@ -202,6 +205,23 @@ impl LocalFsProvider {
         if !stage_dir.exists() {
             std::fs::create_dir_all(&stage_dir)
                 .map_err(|err| DriveQuiltError::io(format!("{}:stage_dir", self.id), &err))?;
+        }
+        let meta = std::fs::symlink_metadata(&stage_dir)
+            .map_err(|error| DriveQuiltError::io("inspect local staging directory", &error))?;
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            return Err(DriveQuiltError::PathEscape {
+                provider: self.id.to_string(),
+                reason: "local staging must be an ordinary directory inside the storage root"
+                    .to_owned(),
+            });
+        }
+        let canonical = std::fs::canonicalize(&stage_dir)
+            .map_err(|error| DriveQuiltError::io("resolve local staging directory", &error))?;
+        if !canonical.starts_with(&self.canonical_root) {
+            return Err(DriveQuiltError::PathEscape {
+                provider: self.id.to_string(),
+                reason: "local staging directory is outside the storage root".to_owned(),
+            });
         }
         Ok(())
     }
@@ -428,31 +448,55 @@ impl StorageProvider for LocalFsProvider {
             });
         }
         let os_path = self.resolve_and_guard(path)?;
-        if let Ok(meta) = std::fs::symlink_metadata(&os_path) {
-            if meta.is_dir() {
-                return Err(DriveQuiltError::IsADirectory {
-                    path: path.to_string(),
-                });
+        match std::fs::symlink_metadata(&os_path) {
+            Ok(meta) => {
+                if meta.is_dir() {
+                    return Err(DriveQuiltError::IsADirectory {
+                        path: path.to_string(),
+                    });
+                }
+                if overwrite != OverwritePolicy::Overwrite {
+                    return Err(DriveQuiltError::AlreadyExists {
+                        path: path.to_string(),
+                    });
+                }
             }
-            if overwrite == OverwritePolicy::Fail {
-                return Err(DriveQuiltError::AlreadyExists {
-                    path: path.to_string(),
-                });
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(DriveQuiltError::io(
+                    "inspect local write destination",
+                    &error,
+                ));
             }
         }
         self.ensure_parent_dir(path)?;
         self.check_staging_dir()?;
 
+        let writer_path = if overwrite == OverwritePolicy::Overwrite {
+            path.clone()
+        } else {
+            ProviderPath::parse(format!("{ATOMIC_STAGE_DIR}/{}.part", uuid::Uuid::now_v7()))?
+        };
         let writer = self
             .op
-            .writer(path.as_str())
+            .writer(writer_path.as_str())
             .await
             .map_err(|e| map_error(self.id.as_str(), path.as_str(), &e))?;
-        Ok(Box::new(OpenDalWriter {
+        let inner = OpenDalWriter {
             writer,
             provider_id: self.id.to_string(),
-            path: path.clone(),
-        }))
+            path: writer_path.clone(),
+        };
+        if overwrite == OverwritePolicy::Overwrite {
+            Ok(Box::new(inner))
+        } else {
+            Ok(Box::new(writer::NoReplaceWriter::new(
+                inner,
+                self.clone(),
+                path.clone(),
+                self.canonical_root.join(writer_path.as_str()),
+            )))
+        }
     }
 
     async fn delete_file(&self, path: &ProviderPath) -> DriveQuiltResult<()> {

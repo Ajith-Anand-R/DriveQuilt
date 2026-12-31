@@ -18,6 +18,58 @@ use drivequilt_storage::{
 use drivequilt_testkit::{FaultInjectingProvider, temp_workspace};
 use tokio_util::sync::CancellationToken;
 
+#[tokio::test]
+async fn local_writer_never_replaces_a_destination_created_before_finish() {
+    let temp = temp_workspace().expect("temp");
+    let provider =
+        LocalFsProvider::new(ProviderId::new("local").expect("id"), "Local", temp.path())
+            .expect("provider");
+    assert!(provider.capabilities().create_no_replace);
+    for (index, policy) in [OverwritePolicy::Fail, OverwritePolicy::Skip]
+        .into_iter()
+        .enumerate()
+    {
+        let path = ProviderPath::parse(format!("race-{index}.txt")).expect("path");
+        let mut writer = provider
+            .open_writer(&path, policy)
+            .await
+            .expect("open absent destination");
+        writer
+            .write_chunk(Bytes::from_static(b"new content"))
+            .await
+            .expect("stage");
+        std::fs::write(temp.path().join(path.as_str()), b"racing existing target")
+            .expect("concurrent creation");
+        assert!(matches!(
+            writer.finish().await,
+            Err(DriveQuiltError::AlreadyExists { .. })
+        ));
+        assert_eq!(
+            std::fs::read(temp.path().join(path.as_str())).expect("preserved"),
+            b"racing existing target"
+        );
+    }
+    assert_eq!(
+        std::fs::read_dir(temp.path().join(".drivequilt-stage"))
+            .expect("staging")
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn old_capability_snapshots_default_to_no_atomic_create_guarantee() {
+    let mut snapshot =
+        serde_json::to_value(drivequilt_core::ProviderCapabilities::default()).expect("snapshot");
+    snapshot
+        .as_object_mut()
+        .expect("object")
+        .remove("create_no_replace");
+    let capabilities: drivequilt_core::ProviderCapabilities =
+        serde_json::from_value(snapshot).expect("legacy snapshot");
+    assert!(!capabilities.create_no_replace);
+}
+
 #[test]
 fn config_round_trip_and_validation_errors() {
     let tmp = temp_workspace().expect("tmp");

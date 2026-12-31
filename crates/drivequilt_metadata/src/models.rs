@@ -6,6 +6,15 @@ use serde::{Deserialize, Serialize};
 /// Default batch size for transactional metadata upserts (tuned for WAL + FTS5).
 pub const DEFAULT_BATCH_SIZE: usize = 1_000;
 
+/// Outstanding journal allocation for one destination account.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct PendingTransferAllocation {
+    /// Known remaining bytes in queued/running/paused/verifying jobs.
+    pub known_bytes: u64,
+    /// Active jobs whose total size is not known yet.
+    pub unknown_size_jobs: u64,
+}
+
 /// Tiered indexing mode inspired by Apache-2.0 Spacedrive's shallow/content/deep scan model.
 ///
 /// Only the concept of tiered scanning is reused; no Spacedrive code is copied.

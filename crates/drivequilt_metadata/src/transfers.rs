@@ -6,6 +6,18 @@ use crate::error::MetadataResult;
 use crate::migrations::unix_epoch_ms;
 use crate::models::{TransferJobRecord, TransferJobState, TransferOpKind};
 
+pub(crate) fn exec_enqueue_batch(
+    conn: &mut Connection,
+    jobs: &[TransferJobRecord],
+) -> MetadataResult<()> {
+    let tx = conn.transaction()?;
+    for job in jobs {
+        exec_enqueue_job(&tx, job)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// Inserts a new queued transfer job row durably into `transfer_jobs`.
 pub(crate) fn exec_enqueue_job(conn: &Connection, job: &TransferJobRecord) -> MetadataResult<()> {
     conn.execute(

@@ -13,7 +13,7 @@ use drivequilt_core::{
 };
 use drivequilt_metadata::{MetadataDb, TransferJobRecord, TransferJobState, TransferOpKind};
 use drivequilt_storage::{
-    ProgressCallback, StorageRegistry, TransferEndpoint, copy_between_providers,
+    ProgressCallback, StorageRegistry, TransferEndpoint, copy_between_providers_checked,
     download_to_local_file, upload_local_file,
 };
 use serde::{Deserialize, Serialize};
@@ -421,7 +421,9 @@ impl TransferEngine {
             .routing_reason
             .as_deref()
             .map_or(OverwritePolicy::Fail, decode_overwrite_policy);
-        let must_verify = self.cfg.verify_blake3 || job.op_kind == TransferOpKind::Move;
+        let identity = source_identity(job, overwrite)?;
+        let must_verify =
+            self.cfg.verify_blake3 || job.op_kind == TransferOpKind::Move || identity.is_some();
         let opts = TransferOptions {
             buffer_size: self.cfg.buffer_size,
             overwrite,
@@ -448,7 +450,7 @@ impl TransferEngine {
                 let (source_provider, src_rel) = self.registry.resolve(&src_vp)?;
                 let (target_provider, dst_rel) = self.registry.resolve(&dst_vp)?;
 
-                let summary = copy_between_providers(
+                let summary = copy_between_providers_checked(
                     TransferEndpoint {
                         provider: source_provider.as_ref(),
                         path: &src_rel,
@@ -462,6 +464,7 @@ impl TransferEngine {
                     &opts,
                     cancel,
                     progress_cb.as_ref(),
+                    identity,
                 )
                 .await?;
 
@@ -670,6 +673,42 @@ pub fn decode_overwrite_policy(tag: &str) -> OverwritePolicy {
     }
 }
 
+fn decode_source_identity(tag: Option<&str>) -> DriveQuiltResult<Option<&str>> {
+    let mut identities = tag
+        .into_iter()
+        .flat_map(|tag| tag.split(';'))
+        .filter_map(|field| field.strip_prefix("source-blake3="));
+    let Some(identity) = identities.next() else {
+        return Ok(None);
+    };
+    if identities.next().is_some()
+        || identity.len() != 64
+        || !identity
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        return Err(DriveQuiltError::InvalidConfig {
+            reason: "queued copy has an invalid source content identity".to_owned(),
+        });
+    }
+    Ok(Some(identity))
+}
+
+fn source_identity(
+    job: &TransferJobRecord,
+    overwrite: OverwritePolicy,
+) -> DriveQuiltResult<Option<&str>> {
+    let identity = decode_source_identity(job.routing_reason.as_deref())?;
+    if identity.is_some()
+        && (job.op_kind != TransferOpKind::Copy || overwrite != OverwritePolicy::Fail)
+    {
+        return Err(DriveQuiltError::InvalidConfig {
+            reason: "content-bound placement jobs must be non-overwriting copies".to_owned(),
+        });
+    }
+    Ok(identity)
+}
+
 const fn is_retryable_error(err: &DriveQuiltError) -> bool {
     matches!(
         err,
@@ -679,7 +718,7 @@ const fn is_retryable_error(err: &DriveQuiltError) -> bool {
     )
 }
 
-fn now_epoch_ms() -> i64 {
+pub(crate) fn now_epoch_ms() -> i64 {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
@@ -688,8 +727,32 @@ fn now_epoch_ms() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{JobOutcome, TransferEngineSummary, record_outcome};
+    use super::{JobOutcome, TransferEngineSummary, decode_source_identity, record_outcome};
     use drivequilt_core::DriveQuiltError;
+
+    #[test]
+    fn source_identity_tags_are_strict() {
+        let digest = "a".repeat(64);
+        let tag = format!("overwrite=fail;source-blake3={digest}");
+        assert_eq!(
+            decode_source_identity(Some(&tag)).expect("valid"),
+            Some(digest.as_str())
+        );
+        for invalid in [
+            "overwrite=fail;source-blake3=short".to_owned(),
+            format!(
+                "overwrite=fail;source-blake3={};source-blake3={digest}",
+                "b".repeat(64)
+            ),
+            format!("overwrite=fail;source-blake3={}", "A".repeat(64)),
+        ] {
+            assert!(decode_source_identity(Some(&invalid)).is_err());
+        }
+        assert_eq!(
+            decode_source_identity(Some("overwrite=fail")).expect("legacy"),
+            None
+        );
+    }
 
     #[test]
     fn failed_journal_update_is_not_counted_as_completed() {

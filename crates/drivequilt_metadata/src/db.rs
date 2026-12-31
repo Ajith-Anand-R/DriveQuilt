@@ -15,13 +15,17 @@ use crate::models::{
     AccountRecord, DbStats, DiskUsageSnapshot, EntryRecord, TransferJobRecord, TransferJobState,
 };
 use crate::transfers::{
-    exec_claim_next_job, exec_clear_finished, exec_control_job, exec_enqueue_job,
-    exec_recover_interrupted, exec_update_job, map_transfer_row,
+    exec_claim_next_job, exec_clear_finished, exec_control_job, exec_enqueue_batch,
+    exec_enqueue_job, exec_recover_interrupted, exec_update_job, map_transfer_row,
 };
 
 const WRITER_QUEUE_BOUND: usize = 64;
 
 enum WriteCmd {
+    EnqueueTransferBatch {
+        jobs: Vec<TransferJobRecord>,
+        reply: oneshot::Sender<MetadataResult<()>>,
+    },
     InvalidateContent {
         entry_id: i64,
         reply: oneshot::Sender<MetadataResult<()>>,
@@ -131,6 +135,41 @@ pub struct OpenReport {
 }
 
 impl MetadataDb {
+    /// Reads known and unknown pending capacity commitments from the durable queue.
+    pub async fn pending_transfer_allocation(
+        &self,
+        account_label: String,
+    ) -> MetadataResult<crate::PendingTransferAllocation> {
+        let db = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = db.open_reader()?;
+            let mut statement = conn.prepare("SELECT total_bytes, transferred_bytes FROM transfer_jobs
+                WHERE dst_account_id = ?1 AND state IN ('queued', 'running', 'paused', 'verifying')")?;
+            let rows = statement.query_map([account_label], |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, i64>(1)?)))?;
+            let mut allocation = crate::PendingTransferAllocation::default();
+            for row in rows {
+                let (total, transferred) = row?;
+                let transferred = u64::try_from(transferred).map_err(|_| MetadataError::Unsupported("negative transfer progress in the journal".to_owned()))?;
+                if let Some(total) = total {
+                    let total = u64::try_from(total).map_err(|_| MetadataError::Unsupported("negative transfer size in the journal".to_owned()))?;
+                    allocation.known_bytes = allocation.known_bytes.checked_add(total.saturating_sub(transferred))
+                        .ok_or_else(|| MetadataError::Unsupported("pending transfer allocation exceeds the supported range".to_owned()))?;
+                } else { allocation.unknown_size_jobs = allocation.unknown_size_jobs.saturating_add(1); }
+            }
+            Ok(allocation)
+        }).await.map_err(|error| MetadataError::Unsupported(format!("allocation reader failed: {error}")))?
+    }
+    /// Atomically queues a bounded copy-plan batch, or queues none on any failure.
+    pub async fn enqueue_transfer_batch(&self, jobs: Vec<TransferJobRecord>) -> MetadataResult<()> {
+        if jobs.is_empty() || jobs.len() > 32 {
+            return Err(MetadataError::Unsupported(
+                "copy-plan batches require 1 to 32 jobs".to_owned(),
+            ));
+        }
+        let (reply, rx) = oneshot::channel();
+        self.send_cmd(WriteCmd::EnqueueTransferBatch { jobs, reply })?;
+        rx.await.map_err(|_| MetadataError::WriterClosed)?
+    }
     pub(crate) async fn invalidate_content(&self, entry_id: i64) -> MetadataResult<()> {
         let (reply, rx) = oneshot::channel();
         self.send_cmd(WriteCmd::InvalidateContent { entry_id, reply })?;
@@ -776,6 +815,9 @@ fn run_writer_loop(mut conn: Connection, rx: &mpsc::Receiver<WriteCmd>) {
 
 fn dispatch_writer_cmd(conn: &mut Connection, cmd: WriteCmd) -> bool {
     match cmd {
+        WriteCmd::EnqueueTransferBatch { jobs, reply } => {
+            let _ = reply.send(exec_enqueue_batch(conn, &jobs));
+        }
         WriteCmd::InvalidateContent { entry_id, reply } => {
             let result = conn
                 .execute("DELETE FROM entry_content WHERE entry_id = ?1", [entry_id])

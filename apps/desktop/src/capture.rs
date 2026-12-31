@@ -1,7 +1,8 @@
 //! Opt-in framebuffer screenshot capture driver (`--features ui-capture`) for visual QA.
 //!
 //! Never compiled into default production builds. Reads `DRIVEQUILT_CAPTURE_DIR` and
-//! `DRIVEQUILT_CAPTURE_MODE` (`onboarding`, `populated`, `hidpi` or `file-intelligence`), navigates selected screens
+//! `DRIVEQUILT_CAPTURE_MODE` (`onboarding`, `populated`, `hidpi`, `file-intelligence`
+//! or `copy-placement`), navigates selected screens
 //! in both Dark and Light themes at `1280×720`, `1920×1080`, and simulated `1.5×` DPI,
 //! captures rendered framebuffer RGBA images via `iced::window::screenshot`, and exits.
 
@@ -30,6 +31,9 @@ enum Action {
     Search(String),
     SelectFirstFile,
     FindSelectedCopies,
+    ManageSelectedCopies,
+    CopyDestination(String),
+    PreviewCopyPlacement,
     ConnectModal(Option<ConnectProviderKind>),
 }
 
@@ -58,6 +62,8 @@ impl CapturePlan {
         }
         let shots = if mode == "onboarding" {
             onboarding_shots()
+        } else if mode == "copy-placement" {
+            copy_placement_shots()
         } else if mode == "file-intelligence" {
             file_intelligence_shots()
         } else if mode == "hidpi" {
@@ -126,6 +132,50 @@ fn file_intelligence_shots() -> Vec<Shot> {
             size: None,
             delay_ms: 600,
             actions: vec![Action::Theme(ThemeMode::Light)],
+        },
+    ]
+}
+
+fn copy_placement_shots() -> Vec<Shot> {
+    vec![
+        Shot {
+            name: "copy_placement_explorer",
+            size: Some(Size::new(1600.0, 1100.0)),
+            delay_ms: 1200,
+            actions: vec![
+                Action::Theme(ThemeMode::Dark),
+                Action::Nav("/workspace".to_owned()),
+            ],
+        },
+        Shot {
+            name: "copy_placement_open",
+            size: None,
+            delay_ms: 1000,
+            actions: vec![Action::SelectFirstFile, Action::ManageSelectedCopies],
+        },
+        Shot {
+            name: "copy_placement_dark",
+            size: None,
+            delay_ms: 1200,
+            actions: vec![
+                Action::CopyDestination("/backup/new-copy.md".to_owned()),
+                Action::PreviewCopyPlacement,
+            ],
+        },
+        Shot {
+            name: "copy_placement_light",
+            size: None,
+            delay_ms: 600,
+            actions: vec![Action::Theme(ThemeMode::Light)],
+        },
+        Shot {
+            name: "copy_placement_conflict",
+            size: None,
+            delay_ms: 1200,
+            actions: vec![
+                Action::CopyDestination("/backup/report-backup.md".to_owned()),
+                Action::PreviewCopyPlacement,
+            ],
         },
     ]
 }
@@ -462,6 +512,19 @@ fn apply_action(app: &mut DriveQuiltApp, action: &Action) -> Task<Message> {
                 Task::none()
             }
         }
+        Action::ManageSelectedCopies => {
+            if let Some(path) = app
+                .active_entry
+                .as_ref()
+                .map(|entry| entry.virtual_path.clone())
+            {
+                state::update(app, Message::ManageFileCopies(path))
+            } else {
+                Task::none()
+            }
+        }
+        Action::CopyDestination(path) => state::update(app, Message::CopyTargetInput(path.clone())),
+        Action::PreviewCopyPlacement => state::update(app, Message::PreviewCopyPlacement),
         Action::ConnectModal(kind) => {
             app.connect_modal = *kind;
             Task::none()

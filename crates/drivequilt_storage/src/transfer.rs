@@ -36,6 +36,44 @@ pub async fn copy_between_providers(
     cancel: &CancellationToken,
     on_progress: Option<&ProgressCallback>,
 ) -> DriveQuiltResult<TransferSummary> {
+    copy_between_providers_checked(src, dst, options, cancel, on_progress, None).await
+}
+
+/// Copies a file with an optional full BLAKE3 content precondition.
+///
+/// When supplied, the source stream must match `expected_blake3` before the
+/// destination writer is committed. Guarded copies require no-overwrite policy
+/// and always hash and verify bytes, regardless of the ordinary verification flag.
+pub async fn copy_between_providers_checked(
+    src: TransferEndpoint<'_>,
+    dst: TransferEndpoint<'_>,
+    options: &TransferOptions,
+    cancel: &CancellationToken,
+    on_progress: Option<&ProgressCallback>,
+    expected_blake3: Option<&str>,
+) -> DriveQuiltResult<TransferSummary> {
+    if let Some(digest) = expected_blake3 {
+        if !dst.provider.capabilities().create_no_replace {
+            return Err(DriveQuiltError::UnsupportedOperation {
+                provider: dst.provider.descriptor().id.to_string(),
+                operation: "safe copy placement without replacing existing files".to_owned(),
+            });
+        }
+        if digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        {
+            return Err(DriveQuiltError::InvalidConfig {
+                reason: "copy content identity must be a lowercase full BLAKE3 digest".to_owned(),
+            });
+        }
+        if options.overwrite != OverwritePolicy::Fail {
+            return Err(DriveQuiltError::InvalidConfig {
+                reason: "content-bound copies require the no-overwrite policy".to_owned(),
+            });
+        }
+    }
     ensure_not_cancelled(cancel)?;
 
     let src_meta = src.provider.stat(src.path).await?;
@@ -67,6 +105,7 @@ pub async fn copy_between_providers(
     if same_provider
         && src.provider.capabilities().copy
         && !options.verify_blake3
+        && expected_blake3.is_none()
         && on_progress.is_none()
     {
         let meta = src
@@ -96,7 +135,11 @@ pub async fn copy_between_providers(
         writer,
         chunk_cap,
         src_meta.size_bytes,
-        options.verify_blake3,
+        StreamVerification {
+            compute_hash: options.verify_blake3 || expected_blake3.is_some(),
+            expected_blake3,
+            source_label: src.label.as_str(),
+        },
         cancel,
         on_progress,
     )
@@ -373,34 +416,54 @@ pub async fn download_to_local_file(
     })
 }
 
+struct StreamVerification<'a> {
+    compute_hash: bool,
+    expected_blake3: Option<&'a str>,
+    source_label: &'a str,
+}
+
+async fn abort_with_context(
+    writer: Box<dyn StorageWriter>,
+    primary: DriveQuiltError,
+) -> DriveQuiltError {
+    match writer.abort().await {
+        Ok(()) => primary,
+        Err(cleanup) => DriveQuiltError::Internal(format!(
+            "{primary}; aborting the incomplete transfer also failed: {cleanup}"
+        )),
+    }
+}
+
 async fn stream_to_writer(
     mut reader: BoxByteStream,
     mut writer: Box<dyn StorageWriter>,
     chunk_cap: usize,
     total_bytes: Option<u64>,
-    verify_blake3: bool,
+    verification: StreamVerification<'_>,
     cancel: &CancellationToken,
     on_progress: Option<&ProgressCallback>,
 ) -> DriveQuiltResult<(u64, Option<String>)> {
-    let mut hasher = verify_blake3.then(blake3::Hasher::new);
+    let mut hasher = verification.compute_hash.then(blake3::Hasher::new);
     let mut transferred: u64 = 0;
     let mut pending = BytesMut::with_capacity(chunk_cap);
 
     while let Some(next_item) = tokio::select! {
         () = cancel.cancelled() => {
-            let _ = writer.abort().await;
-            return Err(DriveQuiltError::TransferCancelled { bytes_transferred: transferred });
+            return Err(abort_with_context(writer, DriveQuiltError::TransferCancelled { bytes_transferred: transferred }).await);
         }
         item = reader.next() => item,
     } {
         let chunk = match next_item {
             Ok(c) => c,
             Err(err) => {
-                let _ = writer.abort().await;
-                return Err(DriveQuiltError::TransferInterrupted {
-                    bytes_transferred: transferred,
-                    reason: err.to_string(),
-                });
+                return Err(abort_with_context(
+                    writer,
+                    DriveQuiltError::TransferInterrupted {
+                        bytes_transferred: transferred,
+                        reason: err.to_string(),
+                    },
+                )
+                .await);
             }
         };
         if chunk.is_empty() {
@@ -409,14 +472,18 @@ async fn stream_to_writer(
         if let Some(h) = &mut hasher {
             h.update(&chunk);
         }
-        transferred = transferred
-            .checked_add(chunk.len() as u64)
-            .ok_or_else(|| DriveQuiltError::Internal("byte counter overflow".to_owned()))?;
+        let Some(next_bytes) = transferred.checked_add(chunk.len() as u64) else {
+            return Err(abort_with_context(
+                writer,
+                DriveQuiltError::Internal("byte counter overflow".to_owned()),
+            )
+            .await);
+        };
+        transferred = next_bytes;
         pending.extend_from_slice(&chunk);
         if pending.len() >= chunk_cap {
             if let Err(err) = writer.write_chunk(pending.split().freeze()).await {
-                let _ = writer.abort().await;
-                return Err(err);
+                return Err(abort_with_context(writer, err).await);
             }
             emit_progress(on_progress, transferred, total_bytes);
         }
@@ -425,16 +492,45 @@ async fn stream_to_writer(
     if !pending.is_empty()
         && let Err(err) = writer.write_chunk(pending.freeze()).await
     {
-        let _ = writer.abort().await;
-        return Err(err);
+        return Err(abort_with_context(writer, err).await);
     }
 
-    let _ = writer.finish().await?;
+    if total_bytes.is_some_and(|expected| expected != transferred) {
+        return Err(abort_with_context(
+            writer,
+            DriveQuiltError::TransferInterrupted {
+                bytes_transferred: transferred,
+                reason: "source byte count did not match the reported file size".to_owned(),
+            },
+        )
+        .await);
+    }
+    let digest = hasher.map(|hasher| hasher.finalize().to_hex().to_string());
+    if let Some(expected) = verification.expected_blake3
+        && digest.as_deref() != Some(expected)
+    {
+        return Err(abort_with_context(
+            writer,
+            DriveQuiltError::IntegrityMismatch {
+                path: verification.source_label.to_owned(),
+                expected: expected.to_owned(),
+                actual: digest.unwrap_or_else(|| "no digest".to_owned()),
+            },
+        )
+        .await);
+    }
+    if cancel.is_cancelled() {
+        return Err(abort_with_context(
+            writer,
+            DriveQuiltError::TransferCancelled {
+                bytes_transferred: transferred,
+            },
+        )
+        .await);
+    }
+    writer.finish().await?;
     emit_progress(on_progress, transferred, total_bytes);
-    Ok((
-        transferred,
-        hasher.map(|h| h.finalize().to_hex().to_string()),
-    ))
+    Ok((transferred, digest))
 }
 
 async fn stream_to_local_stage(
@@ -615,4 +711,132 @@ pub async fn hash_local_file(path: &Path, chunk_size: usize) -> DriveQuiltResult
         hasher.update(&buf[..n]);
     }
     Ok(hasher.finalize().to_hex().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct ObservedWriter {
+        aborted: Arc<AtomicBool>,
+        finished: Arc<AtomicBool>,
+        fail_abort: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl StorageWriter for ObservedWriter {
+        async fn write_chunk(&mut self, _chunk: Bytes) -> DriveQuiltResult<()> {
+            Ok(())
+        }
+        async fn finish(self: Box<Self>) -> DriveQuiltResult<drivequilt_core::EntryMetadata> {
+            self.finished.store(true, Ordering::SeqCst);
+            Err(DriveQuiltError::Internal(
+                "unexpected fixture finish".to_owned(),
+            ))
+        }
+        async fn abort(self: Box<Self>) -> DriveQuiltResult<()> {
+            self.aborted.store(true, Ordering::SeqCst);
+            if self.fail_abort {
+                Err(DriveQuiltError::Internal(
+                    "fixture abort failure".to_owned(),
+                ))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn truncated_or_extended_streams_abort_before_commit() {
+        for size in [0, 2] {
+            let aborted = Arc::new(AtomicBool::new(false));
+            let finished = Arc::new(AtomicBool::new(false));
+            let writer = Box::new(ObservedWriter {
+                aborted: aborted.clone(),
+                finished: finished.clone(),
+                fail_abort: false,
+            });
+            let result = stream_to_writer(
+                Box::pin(futures::stream::iter([Ok(Bytes::from_static(b"x"))])),
+                writer,
+                4096,
+                Some(size),
+                StreamVerification {
+                    compute_hash: true,
+                    expected_blake3: None,
+                    source_label: "/source/x",
+                },
+                &CancellationToken::new(),
+                None,
+            )
+            .await;
+            assert!(matches!(
+                result,
+                Err(DriveQuiltError::TransferInterrupted { .. })
+            ));
+            assert!(aborted.load(Ordering::SeqCst));
+            assert!(!finished.load(Ordering::SeqCst));
+        }
+    }
+
+    #[tokio::test]
+    async fn content_precondition_failure_aborts_before_commit() {
+        let aborted = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+        let writer = Box::new(ObservedWriter {
+            aborted: aborted.clone(),
+            finished: finished.clone(),
+            fail_abort: false,
+        });
+        let expected = "0".repeat(64);
+        let result = stream_to_writer(
+            Box::pin(futures::stream::iter([Ok(Bytes::from_static(b"x"))])),
+            writer,
+            4096,
+            Some(1),
+            StreamVerification {
+                compute_hash: true,
+                expected_blake3: Some(&expected),
+                source_label: "/source/x",
+            },
+            &CancellationToken::new(),
+            None,
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(DriveQuiltError::IntegrityMismatch { .. })
+        ));
+        assert!(aborted.load(Ordering::SeqCst));
+        assert!(!finished.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn abort_failure_is_reported_alongside_primary_read_error() {
+        let writer = Box::new(ObservedWriter {
+            aborted: Arc::new(AtomicBool::new(false)),
+            finished: Arc::new(AtomicBool::new(false)),
+            fail_abort: true,
+        });
+        let result = stream_to_writer(
+            Box::pin(futures::stream::iter([Err::<Bytes, _>(
+                DriveQuiltError::Internal("fixture read failure".to_owned()),
+            )])),
+            writer,
+            4096,
+            Some(1),
+            StreamVerification {
+                compute_hash: true,
+                expected_blake3: None,
+                source_label: "/source/x",
+            },
+            &CancellationToken::new(),
+            None,
+        )
+        .await;
+        let error = result.expect_err("read and abort fail").to_string();
+        assert!(error.contains("fixture read failure"));
+        assert!(error.contains("fixture abort failure"));
+    }
 }
