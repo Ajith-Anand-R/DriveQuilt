@@ -1,24 +1,19 @@
 # Third-Party Notices
 
-DriveQuilt is dual-licensed under `MIT OR Apache-2.0`. The following MIT-licensed
-components were selectively adapted into this repository under their respective licenses:
+DriveQuilt is dual-licensed under `MIT OR Apache-2.0`. The following MIT and Apache-2.0
+licensed upstream engines are vendored directly under `vendor/` (see `vendor/VENDORED.md`
+for exact modification logs) and integrated behind thin DriveQuilt adapters:
 
 ---
 
-## RustyFiles (`rf-core`, `rf-win`, `rf-archive`)
+## RustyFiles (`vendor/rf-core-lite`, `vendor/rf-win-ops`, `vendor/rf-archive`)
 
 - **Repository:** https://github.com/gelenmedya/rustyfiles
 - **Pinned commit:** `03ba0a3b34fe286dcbbce846059f08ed0445d697`
-- **Adapted source paths & DriveQuilt destinations:**
-  - `crates/rf-core/src/sort.rs` → `crates/drivequilt_core/src/natural_sort.rs` (`natural_cmp`, stem-before-extension splitting, overflow-safe digit-run comparison)
-  - `crates/rf-core/src/rename.rs` → `crates/drivequilt_native_ops/src/rename.rs` (bulk rename modes, validation, collision detection, swap-safe planning, undo)
-  - `crates/rf-win/src/wide.rs` → `crates/drivequilt_native_ops/src/win/wide.rs` (UTF-16 helpers, exact `\\?\` long-path prefixing, double-NUL shell lists)
-  - `crates/rf-win/src/listing.rs` → `crates/drivequilt_native_ops/src/win/listing.rs` (`FindFirstFileExW` large-fetch enumeration, placeholder visibility, junction retry)
-  - `crates/rf-win/src/fastcopy.rs` → `crates/drivequilt_native_ops/src/win/fastcopy.rs` (`CopyFile2` V2/V1, unbuffered/restartable thresholds, atomic temp-swap replace, small-file folder spreading, progress/pause/cancel/throttle, `MoveFileExW`)
-  - `crates/rf-win/src/fastdelete.rs` → `crates/drivequilt_native_ops/src/win/fastdelete.rs` (parallel permanent delete, reparse-point safety, deepest-first removal, read-only clearing)
-  - `crates/rf-win/src/mft.rs` → `crates/drivequilt_native_index/src/mft.rs` (NTFS boot sector & fixup helpers)
-  - `crates/rf-core/src/treemap.rs` → `crates/drivequilt_storage_analysis/src/treemap.rs` (squarified treemap layout)
-  - `crates/rf-archive/` (design concepts, Zip Slip safety; excludes git-only `rarchive`) → `crates/drivequilt_archive/src/lib.rs`
+- **Vendored crates & DriveQuilt adapters:**
+  - `vendor/rf-core-lite` (14 pure modules incl. `sort.rs`, `rename.rs`, `treemap.rs`, `entry.rs`, `format.rs`, `namefilter.rs`, `openrules.rs`, `recycle_bin.rs`, `transfer.rs`) → wrapped by `drivequilt_native_ops` & `drivequilt_storage_analysis`
+  - `vendor/rf-win-ops` (38 engine modules incl. `fastcopy.rs`, `fastdelete.rs`, `fastrecycle.rs`, `fileops.rs`, `listing.rs`, `wide.rs`, `drives.rs`, `journal.rs`, `diskusage.rs`, `foldersize.rs`, `hash.rs`, `duplicates.rs`, `recycle.rs`, `mft.rs`, `usn.rs`, `search.rs`, `security.rs`) → wrapped by `drivequilt_native_ops` & `drivequilt_storage_analysis`
+  - `vendor/rf-archive` (`zip 9.10.1`, `sevenz-rust2`, `tar`, `flate2`, `zstd`, `bzip2`/`libbz2-rs-sys`, `lzma-rust2`, `hadris-iso`/`udf`; git-only `rarchive` RAR excluded per `deny.toml`) → wrapped by `drivequilt_archive`
 
 ```text
 MIT License
@@ -46,16 +41,14 @@ SOFTWARE.
 
 ---
 
-## Glint (`glint-query`, `glint-index`)
+## Glint (`vendor/glint-num`, `vendor/glint-query`, `vendor/glint-index`)
 
 - **Repository:** https://github.com/shadijhade/glint
 - **Pinned commit:** `fec9eff0b8e8d724f9807c3b04ad52c514875dd5`
-- **Adapted source paths & DriveQuilt destinations:**
-  - `crates/glint-query/src/typos.rs` → `crates/drivequilt_search/src/typos.rs` (`typo_edit_budget`, `MAX_NEAR`)
-  - `crates/glint-index/src/le.rs` → `crates/drivequilt_native_index/src/le.rs` (bounds-checked little-endian readers)
-  - `crates/glint-index/src/usn.rs` → `crates/drivequilt_native_index/src/usn.rs` (`USN_RECORD_V2`/`V3` bounds-checked parser)
-  - `crates/glint-index/src/record.rs` → `crates/drivequilt_native_index/src/mft.rs` (NTFS data-run mapping pair decoder)
-  - `crates/glint-index/src/win/volumes.rs` & `crates/glint-index/src/tree/` & `crates/glint-index/src/history.rs` (concepts) → `crates/drivequilt_native_index/src/win/mod.rs` & `crates/drivequilt_native_index/src/index.rs`
+- **Vendored crates & DriveQuilt adapters:**
+  - `vendor/glint-num` (verbatim) → transitive dependency of `glint-index`
+  - `vendor/glint-query` (verbatim, incl. fixtures) → directly re-exported by `drivequilt_search` and `drivequilt_native_index`
+  - `vendor/glint-index` (`tree`, `record`, `usn`, `snapshot`, `history`, `growth`, `store`, `shadow`, `query`, `wtf8`; excludes standalone service/CLI/self-updater) → directly re-exported and tested via `drivequilt_native_index`
 
 ```text
 MIT License
@@ -80,3 +73,20 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+---
+
+## Spacedrive (`vendor/sd-fs-watcher`)
+
+- **Repository:** https://github.com/spacedriveapp/spacedrive
+- **Pinned commit:** `3abbaaa857a8325f64e1182ad9ba3577571b70d3`
+- **License:** Apache-2.0
+- **Source:** `crates/fs-watcher` → `vendor/sd-fs-watcher` (re-exported by `drivequilt_native_index`)
+
+---
+
+## Portable Recycle Bin (`trash` crate)
+
+- **Crate:** https://crates.io/crates/trash (`5.4.2`)
+- **License:** MIT
+- **Usage:** Non-Windows cross-platform Recycle Bin support in `drivequilt_native_ops`

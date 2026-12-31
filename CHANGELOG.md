@@ -6,6 +6,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Verbatim Upstream Engine Vendoring & Adapter Rewiring (2026-12-31)
+
+- **Replaced rewritten engine modules with 89,182 LOC of verbatim vendored upstream crates**
+  (`vendor/VENDORED.md`, **93.2% direct reuse ratio** across 7 crates vs 6,511 LOC of adapters):
+  - **`vendor/glint-num`**, **`vendor/glint-query`**, **`vendor/glint-index`** (MIT, `shadijhade/glint`
+    @ `fec9eff0`; dual `windows = "0.101"` alongside workspace `windows = "0.62"`).
+  - **`vendor/rf-core-lite`**, **`vendor/rf-win-ops`**, **`vendor/rf-archive`** (MIT,
+    `gelenmedya/rustyfiles` @ `03ba0a3b`; git-only `rarchive` RAR replaced with explicit-error
+    disabled shims to preserve `deny.toml` `allow-git = []`).
+  - **`vendor/sd-fs-watcher`** (Apache-2.0, `spacedriveapp/spacedrive` @ `3abbaaa8`) for
+    cross-platform filesystem change monitoring.
+- Rewired `drivequilt_native_ops`, `drivequilt_native_index`, `drivequilt_storage_analysis`,
+  `drivequilt_archive`, and `drivequilt_search` as thin safe adapters over the vendored crates;
+  removed redundant rewritten `typos.rs` and `treemap.rs`.
+- Added MIT `trash = "5.4"` for non-Windows Recycle Bin support in `drivequilt_native_ops`.
+- Fixed Recycle Bin fallback flag (`permanent = false`) in `drivequilt_native_ops/src/win/recycle.rs`.
+- Added active upstream engine provenance badges (`RustyFiles`, `Glint`, `OpenDAL`, `Spacedrive`,
+  `Rclone Deferred`) to Desktop Storage Analytics.
+- Updated `deny.toml` to allow `bzip2-1.0.6` (`libbz2-rs-sys`) and ignore `RUSTSEC-2026-0543`
+  (unmaintained `chrono` pulled transitively by `opendal-service-sftp`/`russh` and RustyFiles crates).
+- Measured head-to-head release gains vs prior rewritten `af6e8e1`: 10k small-file copy `4,132.7 ms`
+  → `3,173.8 ms` (**2.84×** vs `std::fs`), 20k delete `2,332.3 ms` → `1,447.5 ms`, same-volume
+  256 MiB move `2.804 ms` → `1.688 ms`, 100k enumeration `76.8 ms` → `49.6 ms`, 100k cleanup
+  `16,301.9 ms` → `8,434.3 ms`.
+
 ### Deep Native Engine Integration: RustyFiles & Glint (2026-12-31)
 
 - Added **[ADR-0011](docs/decisions/ADR_0011_NATIVE_PLATFORM_ENGINES.md)** isolating

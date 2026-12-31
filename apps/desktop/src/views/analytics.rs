@@ -33,8 +33,10 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
 
     let header = row![
         column![
-            text("Storage Analytics").size(FS_TITLE).color(t.text_primary),
-            text("Real distribution, file-type breakdown, duplicate-size candidates, and index history.")
+            text("Storage Analytics")
+                .size(FS_TITLE)
+                .color(t.text_primary),
+            text("Powered by vendored RustyFiles, Glint, OpenDAL, and Spacedrive engines.")
                 .size(FS_SMALL)
                 .color(t.text_muted),
         ]
@@ -473,6 +475,21 @@ fn build_native_analysis_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, M
     ));
 
     let mut content = column![header, h_divider(dark)].spacing(SP_SM);
+    content = content.push(
+        row![
+            badge(
+                "RustyFiles (rf-win-ops · rf-archive)",
+                t.accent,
+                t.accent_soft
+            ),
+            badge("Glint (glint-index · glint-query)", t.info, t.info_soft),
+            badge("OpenDAL (Cloud)", t.accent, t.accent_soft),
+            badge("Spacedrive (sd-fs-watcher)", t.info, t.info_soft),
+            badge("Rclone (Deferred)", t.text_muted, t.surface_elevated),
+        ]
+        .spacing(6)
+        .wrap(),
+    );
     if let Some(ref reason) = res.fallback_reason {
         content = content.push(components::callout_banner(
             Icon::Info,
