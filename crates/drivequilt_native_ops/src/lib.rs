@@ -105,7 +105,7 @@ pub fn has_subfolder(dir: &Path) -> Option<bool> {
     {
         let rd = std::fs::read_dir(dir).ok()?;
         for e in rd.flatten() {
-            if e.file_type().ok().is_some_and(|ft| ft.is_dir()) {
+            if e.file_type().is_ok_and(|ft| ft.is_dir()) {
                 return Some(true);
             }
         }

@@ -1,5 +1,6 @@
 //! Safety and correctness integration tests for `drivequilt_native_ops`.
 
+#[cfg(windows)]
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 

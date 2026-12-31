@@ -442,7 +442,7 @@ pub(crate) fn delete_permanent(
                         Ok(()) => {
                             let d = deleted_files.fetch_add(1, Ordering::Relaxed) + 1;
                             if let Some(cb) = progress
-                                && d % 128 == 0
+                                && d.is_multiple_of(128)
                             {
                                 cb(OpProgress {
                                     phase: "deleting",
@@ -547,7 +547,7 @@ pub(crate) fn copy_batch(
                             let bd = bytes_done.fetch_add(res.bytes, Ordering::Relaxed) + res.bytes;
                             let id = items_done.fetch_add(1, Ordering::Relaxed) + 1;
                             if let Some(cb) = progress
-                                && (id % 16 == 0 || id == items_total)
+                                && (id.is_multiple_of(16) || id == items_total)
                             {
                                 cb(OpProgress {
                                     phase: "copying",
