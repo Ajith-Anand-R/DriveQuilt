@@ -223,6 +223,8 @@ pub enum ProviderKind {
     Http,
     /// FTP server with explicit plaintext warning (planned — Phase 8).
     Ftp,
+    /// Any backend exposed through the supervised loopback `rclone` RC engine (70+ cloud providers).
+    Rclone,
 }
 
 impl ProviderKind {
@@ -244,6 +246,7 @@ impl ProviderKind {
             Self::Smb => "smb",
             Self::Http => "http",
             Self::Ftp => "ftp",
+            Self::Rclone => "rclone",
         }
     }
 }

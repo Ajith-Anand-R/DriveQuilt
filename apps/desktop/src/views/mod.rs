@@ -19,6 +19,7 @@ mod home;
 #[allow(dead_code)]
 mod onboarding;
 mod pools;
+mod protection;
 mod recent;
 pub(crate) mod recycle_bin;
 mod search;
@@ -73,6 +74,7 @@ pub(crate) fn view(app: &DriveQuiltApp) -> Element<'_, Message> {
         NavTab::Storage => storage::view(app, dark),
         NavTab::Pools => pools::view(app, dark),
         NavTab::Sync => sync::view(app, dark),
+        NavTab::Protection => protection::view(app, dark),
         NavTab::Vault => vault::view(app, dark),
         NavTab::Analytics => analytics::view(app, dark),
         NavTab::Downloads => downloads::view(app, dark),
@@ -160,6 +162,14 @@ pub(crate) fn view(app: &DriveQuiltApp) -> Element<'_, Message> {
 
     if app.create_sync_modal {
         layers.push(sync::create_sync_modal_overlay(app, dark));
+    }
+
+    if app.schedule_modal_pair.is_some() {
+        layers.push(sync::schedule_modal_overlay(app, dark));
+    }
+
+    if app.restore_modal_snapshot.is_some() {
+        layers.push(sync::restore_modal_overlay(app, dark));
     }
 
     if app.bulk_rename.open {
@@ -878,6 +888,17 @@ fn build_sidebar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
             }
         }
     }
+
+    // Dedicated DriveQuilt Protection dashboard (immutable versioned backups & recovery)
+    sections = sections.push(sidebar_nav_item(
+        "Protection",
+        Icon::Shield,
+        app.active_tab == NavTab::Protection,
+        None,
+        t.success,
+        dark,
+        Message::SwitchTab(NavTab::Protection),
+    ));
 
     // QuiltFetch (built-in multi-connection download manager, DriveQuilt's hyperdownload)
     sections = sections.push(sidebar_nav_item(
@@ -1675,6 +1696,7 @@ fn nav_tab_title(tab: NavTab) -> &'static str {
         NavTab::Storage => "Connected Storage",
         NavTab::Pools => "Storage Pools",
         NavTab::Sync => "Sync & Backup",
+        NavTab::Protection => "Protection",
         NavTab::Vault => "Encryption Vault",
         NavTab::Analytics => "Storage Analytics",
         NavTab::Downloads => "QuiltFetch",

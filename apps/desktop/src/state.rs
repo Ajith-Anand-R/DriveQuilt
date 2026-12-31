@@ -76,6 +76,8 @@ pub(crate) enum NavTab {
     Pools,
     /// Backup and bidirectional synchronization jobs.
     Sync,
+    /// Dedicated `DriveQuilt Protection` launch-mode dashboard.
+    Protection,
     /// Client-side encrypted vault management.
     Vault,
     /// Storage analytics, provider/category distribution, and index history.
@@ -495,6 +497,36 @@ pub(crate) struct DriveQuiltApp {
     pub(crate) new_sync_guard_pct: String,
     /// Bidirectional toggle (default false = one-way backup).
     pub(crate) new_sync_bidirectional: bool,
+    /// Detected `rclone` engine status label.
+    pub(crate) rclone_status_label: String,
+    /// Backup schedule modal target pair ID (`Some` when open).
+    pub(crate) schedule_modal_pair: Option<String>,
+    /// Schedule interval input (seconds).
+    pub(crate) sched_interval_secs: String,
+    /// Schedule watch-on-change toggle.
+    pub(crate) sched_watch_enabled: bool,
+    /// Schedule use-rclone engine toggle.
+    pub(crate) sched_use_rclone: bool,
+    /// Schedule retention keep-versions input.
+    pub(crate) sched_keep_versions: String,
+    /// Schedule retention max age (days) input.
+    pub(crate) sched_max_age_days: String,
+    /// Schedule post-backup verify toggle.
+    pub(crate) sched_verify_after: bool,
+    /// Restore modal target snapshot ID (`Some` when open).
+    pub(crate) restore_modal_snapshot: Option<String>,
+    /// Restore destination folder input.
+    pub(crate) restore_target_dir: String,
+    /// Restore optional subtree/file filter input.
+    pub(crate) restore_path_filter: String,
+    /// Restore conflict mode (`rename`, `skip`, or `overwrite`).
+    pub(crate) restore_conflict_mode: String,
+    /// Whether to follow `RustyFiles` `look.json` live appearance updates.
+    pub(crate) follow_host_look: bool,
+    /// Last applied `look.json` sequence number.
+    pub(crate) look_last_seq: u64,
+    /// Last observed `backup_service` change sequence number.
+    pub(crate) backup_svc_last_seq: u64,
 
     // Encryption Vault state
     /// Vault directory path input.
@@ -778,6 +810,21 @@ impl Default for DriveQuiltApp {
             new_sync_delete_policy: "preserve".to_owned(),
             new_sync_guard_pct: "20".to_owned(),
             new_sync_bidirectional: false,
+            rclone_status_label: "rclone: checking…".to_owned(),
+            schedule_modal_pair: None,
+            sched_interval_secs: "3600".to_owned(),
+            sched_watch_enabled: true,
+            sched_use_rclone: false,
+            sched_keep_versions: "7".to_owned(),
+            sched_max_age_days: "30".to_owned(),
+            sched_verify_after: true,
+            restore_modal_snapshot: None,
+            restore_target_dir: String::new(),
+            restore_path_filter: String::new(),
+            restore_conflict_mode: "rename".to_owned(),
+            follow_host_look: crate::addon_look::resolve_look_path().is_some(),
+            look_last_seq: 0,
+            backup_svc_last_seq: 0,
             vault_dir_input: String::new(),
             vault_secret_input: String::new(),
             vault_old_passphrase: String::new(),
@@ -1114,6 +1161,28 @@ pub(crate) enum Message {
     ResolveSyncConflict(String, String, String),
     DeleteSyncPair(String),
     SyncActionDone(Result<String, String>),
+    RcloneStatusLoaded(String),
+    OpenScheduleModal(String),
+    CloseScheduleModal,
+    SchedIntervalInput(String),
+    SchedWatchToggled(bool),
+    SchedRcloneToggled(bool),
+    SchedKeepInput(String),
+    SchedMaxAgeInput(String),
+    SchedVerifyToggled(bool),
+    SaveScheduleSubmit,
+    CreateSnapshot(String),
+    VerifySnapshot(String),
+    PruneSnapshots(String),
+    OpenRestoreModal(String),
+    CloseRestoreModal,
+    RestoreTargetInput(String),
+    BrowseRestoreTarget,
+    RestoreTargetPicked(Option<PathBuf>),
+    RestoreFilterInput(String),
+    RestoreConflictInput(String),
+    RestorePreviewSubmit,
+    RestoreExecuteSubmit,
 
     // Encryption Vault messages
     VaultDirInput(String),
@@ -1180,9 +1249,30 @@ pub(crate) enum Message {
 }
 
 /// Initializes state and fires non-blocking initial backend loads.
+#[allow(dead_code)]
 pub(crate) fn boot() -> (DriveQuiltApp, Task<Message>) {
-    let app = DriveQuiltApp::default();
-    let task = Task::batch([
+    boot_with_options(&crate::single_instance::LaunchOptions::default())
+}
+
+/// Initializes state respecting launch CLI arguments (`--mode protection`, `--theme`, `look.json`).
+pub(crate) fn boot_with_options(
+    opts: &crate::single_instance::LaunchOptions,
+) -> (DriveQuiltApp, Task<Message>) {
+    let mut app = DriveQuiltApp::default();
+    if let Some(ref raw_theme) = opts.theme_arg
+        && let Some(mode) = crate::addon_look::theme_from_arg(raw_theme)
+    {
+        app.theme_mode = mode;
+    }
+    if app.follow_host_look
+        && let Some(snap) = crate::addon_look::initial_snapshot()
+    {
+        app.theme_mode = snap.to_theme_mode();
+    }
+    if opts.protection_mode {
+        app.active_tab = NavTab::Protection;
+    }
+    let mut tasks = vec![
         iced::system::theme().map(Message::SystemThemeChanged),
         Task::perform(
             crate::local_devices::discover_local_devices(),
@@ -1199,8 +1289,18 @@ pub(crate) fn boot() -> (DriveQuiltApp, Task<Message>) {
             crate::native_backend::load_startup_glint_snapshots(),
             Message::GlintStartupLoaded,
         ),
-    ]);
-    (app, task)
+    ];
+    if opts.protection_mode {
+        tasks.push(Task::perform(
+            crate::sync_backend::load_sync_pairs(),
+            Message::SyncLoaded,
+        ));
+        tasks.push(Task::perform(
+            crate::sync_backend::probe_rclone_status(),
+            Message::RcloneStatusLoaded,
+        ));
+    }
+    (app, Task::batch(tasks))
 }
 
 /// Passive keyboard, resize, theme, and OS file-drop subscriptions.
@@ -1765,8 +1865,184 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
             set_status(app, err.clone(), true, false);
             push_notice(app, NoticeSeverity::Error, err)
         }
-        Message::RefreshSync => {
-            Task::perform(crate::sync_backend::load_sync_pairs(), Message::SyncLoaded)
+        Message::RefreshSync => Task::batch([
+            Task::perform(crate::sync_backend::load_sync_pairs(), Message::SyncLoaded),
+            Task::perform(
+                crate::sync_backend::probe_rclone_status(),
+                Message::RcloneStatusLoaded,
+            ),
+        ]),
+        Message::RcloneStatusLoaded(label) => {
+            app.rclone_status_label = label;
+            Task::none()
+        }
+        Message::OpenScheduleModal(pair_id) => {
+            if let Some(view) = app.sync_pairs.iter().find(|p| p.id == pair_id)
+                && let Some(ref s) = view.schedule
+            {
+                app.sched_interval_secs = s.interval_secs.to_string();
+                app.sched_watch_enabled = s.watch_enabled;
+                app.sched_use_rclone =
+                    s.engine_backend == drivequilt_sync::BackupEngineBackend::Rclone;
+                app.sched_keep_versions = s.retention_keep_versions.to_string();
+                app.sched_max_age_days = s.retention_max_age_days.to_string();
+                app.sched_verify_after = s.verify_after_backup;
+            }
+            app.schedule_modal_pair = Some(pair_id);
+            Task::none()
+        }
+        Message::CloseScheduleModal => {
+            app.schedule_modal_pair = None;
+            Task::none()
+        }
+        Message::SchedIntervalInput(s) => {
+            app.sched_interval_secs = s;
+            Task::none()
+        }
+        Message::SchedWatchToggled(on) => {
+            app.sched_watch_enabled = on;
+            Task::none()
+        }
+        Message::SchedRcloneToggled(on) => {
+            app.sched_use_rclone = on;
+            Task::none()
+        }
+        Message::SchedKeepInput(s) => {
+            app.sched_keep_versions = s;
+            Task::none()
+        }
+        Message::SchedMaxAgeInput(s) => {
+            app.sched_max_age_days = s;
+            Task::none()
+        }
+        Message::SchedVerifyToggled(on) => {
+            app.sched_verify_after = on;
+            Task::none()
+        }
+        Message::SaveScheduleSubmit => {
+            let Some(pair_id) = app.schedule_modal_pair.take() else {
+                return Task::none();
+            };
+            let interval = app
+                .sched_interval_secs
+                .trim()
+                .parse::<u64>()
+                .unwrap_or(3600);
+            let keep = app.sched_keep_versions.trim().parse::<u32>().unwrap_or(7);
+            let max_age = app.sched_max_age_days.trim().parse::<u32>().unwrap_or(30);
+            Task::perform(
+                crate::sync_backend::save_backup_schedule(
+                    pair_id,
+                    interval,
+                    app.sched_watch_enabled,
+                    30,
+                    app.sched_use_rclone,
+                    keep,
+                    max_age,
+                    app.sched_verify_after,
+                ),
+                Message::SyncActionDone,
+            )
+        }
+        Message::CreateSnapshot(pair_id) => {
+            set_status(
+                app,
+                format!("Capturing snapshot for '{pair_id}'…"),
+                false,
+                true,
+            );
+            Task::perform(
+                crate::sync_backend::create_pair_snapshot(pair_id),
+                Message::SyncActionDone,
+            )
+        }
+        Message::VerifySnapshot(snapshot_id) => {
+            set_status(
+                app,
+                "Verifying snapshot integrity with BLAKE3…".to_owned(),
+                false,
+                true,
+            );
+            Task::perform(
+                crate::sync_backend::verify_pair_snapshot(snapshot_id),
+                Message::SyncActionDone,
+            )
+        }
+        Message::PruneSnapshots(pair_id) => Task::perform(
+            crate::sync_backend::prune_pair_snapshots(pair_id),
+            Message::SyncActionDone,
+        ),
+        Message::OpenRestoreModal(snapshot_id) => {
+            app.restore_modal_snapshot = Some(snapshot_id);
+            Task::none()
+        }
+        Message::CloseRestoreModal => {
+            app.restore_modal_snapshot = None;
+            Task::none()
+        }
+        Message::RestoreTargetInput(s) => {
+            app.restore_target_dir = s;
+            Task::none()
+        }
+        Message::BrowseRestoreTarget => Task::perform(
+            async {
+                rfd::AsyncFileDialog::new()
+                    .set_title("Choose Destination Folder for Restore")
+                    .pick_folder()
+                    .await
+                    .map(|h| h.path().to_path_buf())
+            },
+            Message::RestoreTargetPicked,
+        ),
+        Message::RestoreTargetPicked(Some(p)) => {
+            app.restore_target_dir = p.display().to_string();
+            Task::none()
+        }
+        Message::RestoreFilterInput(s) => {
+            app.restore_path_filter = s;
+            Task::none()
+        }
+        Message::RestoreConflictInput(s) => {
+            app.restore_conflict_mode = s;
+            Task::none()
+        }
+        Message::RestorePreviewSubmit => {
+            let Some(snapshot_id) = app.restore_modal_snapshot.clone() else {
+                return Task::none();
+            };
+            let target = PathBuf::from(app.restore_target_dir.trim());
+            Task::perform(
+                crate::sync_backend::run_snapshot_restore(
+                    snapshot_id,
+                    target,
+                    app.restore_path_filter.clone(),
+                    app.restore_conflict_mode.clone(),
+                    true,
+                ),
+                Message::SyncActionDone,
+            )
+        }
+        Message::RestoreExecuteSubmit => {
+            let Some(snapshot_id) = app.restore_modal_snapshot.take() else {
+                return Task::none();
+            };
+            let target = PathBuf::from(app.restore_target_dir.trim());
+            set_status(
+                app,
+                "Restoring verified snapshot files…".to_owned(),
+                false,
+                true,
+            );
+            Task::perform(
+                crate::sync_backend::run_snapshot_restore(
+                    snapshot_id,
+                    target,
+                    app.restore_path_filter.clone(),
+                    app.restore_conflict_mode.clone(),
+                    false,
+                ),
+                Message::SyncActionDone,
+            )
         }
         Message::SyncLoaded(Ok(pairs)) => {
             app.sync_pairs = pairs;
@@ -1811,7 +2087,9 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
             app.new_sync_local_root = path.display().to_string();
             Task::none()
         }
-        Message::SyncLocalRootPicked(None) | Message::VaultDirPicked(None) => Task::none(),
+        Message::SyncLocalRootPicked(None)
+        | Message::VaultDirPicked(None)
+        | Message::RestoreTargetPicked(None) => Task::none(),
         Message::SyncRemoteAccountInput(s) => {
             app.new_sync_remote_account = s;
             Task::none()
@@ -2931,6 +3209,45 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
             Task::none()
         }
         Message::WatcherTick => {
+            let mut tasks = Vec::new();
+            // 1. Drain single-instance commands forwarded by secondary launches or --uninstall.
+            for cmd in crate::single_instance::drain_commands() {
+                if cmd.kind == "quit" {
+                    return iced::exit();
+                }
+                if cmd.protection_mode {
+                    app.active_tab = NavTab::Protection;
+                    tasks.push(Task::perform(
+                        crate::sync_backend::load_sync_pairs(),
+                        Message::SyncLoaded,
+                    ));
+                }
+                if let Some(ref raw_theme) = cmd.theme_arg
+                    && let Some(mode) = crate::addon_look::theme_from_arg(raw_theme)
+                {
+                    app.theme_mode = mode;
+                }
+            }
+            // 2. Follow RustyFiles look.json live appearance updates when enabled.
+            if app.follow_host_look
+                && let Some((seq, snap)) = crate::addon_look::poll_look_update()
+                && seq > app.look_last_seq
+            {
+                app.look_last_seq = seq;
+                app.theme_mode = snap.to_theme_mode();
+            }
+            // 3. Refresh backup dashboard whenever in-process BackupScheduler completes/updates.
+            let bsvc = crate::backup_service::status_snapshot();
+            if bsvc.change_seq > app.backup_svc_last_seq {
+                app.backup_svc_last_seq = bsvc.change_seq;
+                if matches!(app.active_tab, NavTab::Protection | NavTab::Sync) {
+                    tasks.push(Task::perform(
+                        crate::sync_backend::load_sync_pairs(),
+                        Message::SyncLoaded,
+                    ));
+                }
+            }
+            // 4. Refresh active Explorer directory when sd-fs-watcher emits changes.
             let ws = crate::watcher::snapshot();
             if ws.refresh_seq > app.watcher_last_seq {
                 app.watcher_last_seq = ws.refresh_seq;
@@ -2938,13 +3255,13 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
                     && app.current_path != "/"
                     && !app.explorer_loading
                 {
-                    return Task::perform(
+                    tasks.push(Task::perform(
                         backend::list_virtual_dir(app.current_path.clone()),
                         Message::ListingLoaded,
-                    );
+                    ));
                 }
             }
-            Task::none()
+            Task::batch(tasks)
         }
         Message::RunNativeAnalysis => {
             app.native_analysis_loading = true;
@@ -3441,7 +3758,13 @@ fn handle_switch_tab(app: &mut DriveQuiltApp, tab: NavTab) -> Task<Message> {
             Task::perform(backend::load_dashboard(), Message::DashboardLoaded),
             Task::perform(crate::pool_backend::load_pools(), Message::PoolsLoaded),
         ]),
-        NavTab::Sync => Task::perform(crate::sync_backend::load_sync_pairs(), Message::SyncLoaded),
+        NavTab::Sync | NavTab::Protection => Task::batch([
+            Task::perform(crate::sync_backend::load_sync_pairs(), Message::SyncLoaded),
+            Task::perform(
+                crate::sync_backend::probe_rclone_status(),
+                Message::RcloneStatusLoaded,
+            ),
+        ]),
         NavTab::Analytics => {
             app.analytics_loading = true;
             Task::perform(backend::load_analytics(), Message::AnalyticsLoaded)

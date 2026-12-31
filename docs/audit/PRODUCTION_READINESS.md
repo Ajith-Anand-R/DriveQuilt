@@ -32,4 +32,35 @@ Current Windows release executables (`0.1.0-alpha.5`, `tiny-skia` default render
 - Google Drive resumable upload (streaming mock): **1 MiB = 8.71 MiB**, **100 MiB = 20.54 MiB**, **500 MiB = 20.55 MiB**, **1 GiB = 20.57 MiB** peak working set (`+28 KiB` from 100 MiB to 1 GiB).
 - Verification suite: `cargo nextest run --workspace --build-jobs 1 --status-level fail` **147 passed, 0 failed, 4 skipped** (the 4 skipped are the `#[ignore]` large-file benchmarks verified separately).
 
+## Latest local verification (2026-12-31 — Protection Mode, Immutable Versioning & RustyFiles Add-on)
+
+### Verified Windows Release Artifacts
+- `target/release/drivequilt.exe`: **22,366,720 B (21.33 MiB)**
+- `target/release/drivequilt-desktop.exe`: **35,293,184 B (33.66 MiB)**
+- `dist/addon/drivequilt-0.1.0-x64.zip`: **16,021,741 B (15.28 MiB)** — SHA-256 `9839ac82c9e2b446467e675fc836403f60ed0cee54dfd3a092b1622f922f7f1e` (`drivequilt.exe` strictly at ZIP root per official RustyFiles spec).
+
+### Real Windows GUI, Single-Instance & Throughput Measurements
+- **GUI Launch (`--mode protection`)**: `Title='DriveQuilt — Protection'`, `Responding=True`.
+- **Single-instance second launch**: exited cleanly (`0`), primary process kept running (`True`).
+- **`--uninstall` graceful teardown**: exited cleanly (`0`), primary process exited (`True`).
+- **Idle memory (15 s, current `wgpu` + `tiny-skia` build)**: `WorkingSet = 189.24 MiB`, `Peak = 189.24 MiB`, `Private = 273.50 MiB`, `Idle CPU Delta (10 s) = 0.203 s`.
+  - **Honest defect / regression noted:** Switching back to `wgpu` alongside `tiny-skia` raised idle RAM from `30.11 MiB` (Stage 9 `tiny-skia`-only baseline) to `189.24 MiB` and idle CPU to ~2% single-core. Re-evaluating default renderer feature flags before public release is recommended.
+- **Backup Throughput (64 MiB = 4 × 16 MiB random binary, local NVMe, release build):**
+  - Backup (streamed `BLAKE3` verified): **0.26 s (246.0 MiB/s)**
+  - Content-addressed immutable snapshot creation: **0.24 s (261.9 MiB/s)**
+  - Deep `BLAKE3` integrity verification: **0.07 s (920.4 MiB/s)**
+
+### Dependency & Lint Verification
+- `cargo clippy --no-deps -p drivequilt_core -p drivequilt_metadata -p drivequilt_storage -p drivequilt_sync -p drivequilt_cli -p drivequilt_desktop -- -D warnings`: **0 errors**.
+- `cargo deny check`: **`advisories ok, bans ok, licenses ok, sources ok`** (exit code `0`).
+- `cargo audit`: **exit code `0`** (8 pre-existing allowed transitive warnings; no new vulnerabilities).
+- **Verified tests:** `drivequilt_sync` (9 unit + 9 `sync_integration` + 3 `backup_recovery_integration` incl. multi-version independent recovery & deduplication proof), `drivequilt_storage::rclone_integration` (2/2 live against `rclone v1.75.2-DEV`), `drivequilt_desktop` (22/22 unit tests incl. `addon_look` & `single_instance`), `drivequilt_metadata` (17/17 incl. schema `v6`), `drivequilt_core` (10/10), `drivequilt_cli::dispatcher_tests` (1/1).
+
+### Remaining Unresolved Defects & External Blockers
+- **Higher idle RAM/CPU with `wgpu` enabled** (`189.24 MiB` working set vs `30.11 MiB` `tiny-skia`-only baseline).
+- **System tray icon** is not yet implemented (app currently supports resident single-instance background supervision + `--uninstall` teardown without a shell notification-area tray icon).
+- **Desktop GUI `rclone` onboarding wizard** is CLI-complete (`provider add-rclone`, `rclone status`, `rclone backends`); GUI modal for configuring new `rclone` backends directly from **Storage** is pending.
+- **RustyFiles public catalogue submission** requires a tagged GitHub Actions CI release (`vX.Y.Z`) uploading the ZIP as `github-actions[bot]`, VirusTotal review, and PR to `rustyfiles/addons.json` (do not hand-upload).
+- **Live cloud credentials (DQ-011):** Live verification against authorized Google Drive, Mega, pCloud, Proton Drive, S3/R2/B2, OneDrive, Dropbox, SFTP, and WebDAV accounts remains an external blocker.
+
 **Release recommendation:** proceed to independent Codex re-audit and controlled live-cloud testing. Do not tag, publish, or submit to Rustyard without explicit owner authorization.

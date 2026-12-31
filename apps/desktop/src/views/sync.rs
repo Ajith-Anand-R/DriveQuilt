@@ -19,12 +19,13 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
     let header = row![
         column![
             text("Sync & Backup").size(FS_TITLE).color(t.text_primary),
-            text("Safe one-way backups and conflict-aware bidirectional sync. Deletions never propagate by default.")
+            text("Automatic scheduled backups, point-in-time recovery snapshots, conflict-aware sync, and supervised rclone engine.")
                 .size(FS_SMALL)
                 .color(t.text_muted),
         ]
         .spacing(2)
         .width(Length::Fill),
+        badge(&app.rclone_status_label, t.info, t.info_soft),
         components::secondary_btn(Icon::Refresh, "Refresh", dark, Some(Message::RefreshSync)),
         components::primary_btn(Icon::Plus, "New Sync Job", dark, Some(Message::OpenCreateSyncModal)),
     ]
@@ -127,6 +128,65 @@ fn pair_card<'a>(
             .color(t.text_muted),
         );
     }
+    if let Some(ref sched) = p.schedule {
+        let mut sched_text = format!(
+            "Auto-backup: every {}s · engine={} · keep={} · verify={}",
+            sched.interval_secs,
+            sched.engine_backend,
+            sched.retention_keep_versions,
+            sched.verify_after_backup
+        );
+        if sched.watch_enabled {
+            sched_text.push_str(" · watch=on");
+        }
+        if let Some(ref err) = sched.last_error {
+            let _ = std::fmt::Write::write_fmt(&mut sched_text, format_args!(" · last error: {err}"));
+        }
+        details = details.push(text(sched_text).size(FS_MICRO).color(t.info));
+    }
+    if !p.snapshots.is_empty() {
+        details = details.push(
+            text("Recovery Snapshots:")
+                .size(FS_MICRO)
+                .color(t.text_secondary),
+        );
+        for snap in p.snapshots.iter().take(4) {
+            let short_id = &snap.id[..snap.id.len().min(8)];
+            let verify_id = snap.id.clone();
+            let restore_id = snap.id.clone();
+            details = details.push(
+                row![
+                    text(format!(
+                        "{short_id} · {} file(s) · {} B{}",
+                        snap.file_count,
+                        snap.total_bytes,
+                        if snap.verified_at.is_some() {
+                            " · verified"
+                        } else {
+                            ""
+                        }
+                    ))
+                    .size(FS_MICRO)
+                    .color(t.text_muted)
+                    .width(Length::Fill),
+                    components::secondary_btn(
+                        Icon::Check,
+                        "Verify",
+                        dark,
+                        Some(Message::VerifySnapshot(verify_id)),
+                    ),
+                    components::secondary_btn(
+                        Icon::Retry,
+                        "Restore…",
+                        dark,
+                        Some(Message::OpenRestoreModal(restore_id)),
+                    ),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            );
+        }
+    }
     for c in &p.conflicts {
         let pid_l = p.id.clone();
         let cid_l = c.id.clone();
@@ -213,6 +273,24 @@ fn pair_card<'a>(
                     "Preview",
                     dark,
                     (!any_running).then_some(Message::PreviewSyncPair(preview_id)),
+                ),
+                components::secondary_btn(
+                    Icon::Clock,
+                    "Schedule",
+                    dark,
+                    Some(Message::OpenScheduleModal(p.id.clone())),
+                ),
+                components::secondary_btn(
+                    Icon::Layers,
+                    "Snapshot",
+                    dark,
+                    Some(Message::CreateSnapshot(p.id.clone())),
+                ),
+                components::secondary_btn(
+                    Icon::Trash,
+                    "Prune",
+                    dark,
+                    Some(Message::PruneSnapshots(p.id.clone())),
                 ),
                 components::primary_btn(
                     Icon::Play,
@@ -392,4 +470,188 @@ pub(crate) fn create_sync_modal_overlay(app: &DriveQuiltApp, dark: bool) -> Elem
     .spacing(SP_MD);
 
     components::modal_overlay(content.into(), 560.0, Message::CloseCreateSyncModal, dark)
+}
+
+/// Modal dialog for configuring automatic backup scheduling, retention, and engine backend.
+#[must_use]
+pub(crate) fn schedule_modal_overlay(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
+    let t = theme::tokens(dark);
+    let pair_id = app.schedule_modal_pair.as_deref().unwrap_or("");
+    let content = column![
+        components::modal_header(
+            Icon::Clock,
+            format!("Automatic Backup Schedule — {pair_id}"),
+            "Configure cadence, watcher triggers, retention limits, post-backup verification, and engine.",
+            Message::CloseScheduleModal,
+            dark,
+        ),
+        h_divider(dark),
+        row![
+            column![
+                text("Interval (seconds, 0 = watch only)")
+                    .size(FS_CAPTION)
+                    .color(t.text_secondary),
+                text_input("3600", &app.sched_interval_secs)
+                    .size(FS_SMALL)
+                    .padding([8, 10])
+                    .style(theme::styled_input(dark, R_MD))
+                    .on_input(Message::SchedIntervalInput),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+            column![
+                text("Keep Versions (>= 1)")
+                    .size(FS_CAPTION)
+                    .color(t.text_secondary),
+                text_input("7", &app.sched_keep_versions)
+                    .size(FS_SMALL)
+                    .padding([8, 10])
+                    .style(theme::styled_input(dark, R_MD))
+                    .on_input(Message::SchedKeepInput),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+            column![
+                text("Max Age (days, 0 = unlimited)")
+                    .size(FS_CAPTION)
+                    .color(t.text_secondary),
+                text_input("30", &app.sched_max_age_days)
+                    .size(FS_SMALL)
+                    .padding([8, 10])
+                    .style(theme::styled_input(dark, R_MD))
+                    .on_input(Message::SchedMaxAgeInput),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+        ]
+        .spacing(SP_MD),
+        checkbox(app.sched_watch_enabled)
+            .label("Trigger debounced backup on local filesystem changes")
+            .size(15)
+            .text_size(FS_CAPTION)
+            .style(theme::styled_checkbox(dark))
+            .on_toggle(Message::SchedWatchToggled),
+        checkbox(app.sched_verify_after)
+            .label("Verify snapshot integrity with BLAKE3 after every backup")
+            .size(15)
+            .text_size(FS_CAPTION)
+            .style(theme::styled_checkbox(dark))
+            .on_toggle(Message::SchedVerifyToggled),
+        checkbox(app.sched_use_rclone)
+            .label("Use supervised loopback rclone engine when available")
+            .size(15)
+            .text_size(FS_CAPTION)
+            .style(theme::styled_checkbox(dark))
+            .on_toggle(Message::SchedRcloneToggled),
+        row![
+            space().width(Length::Fill),
+            components::secondary_btn(
+                Icon::Close,
+                "Cancel",
+                dark,
+                Some(Message::CloseScheduleModal),
+            ),
+            components::primary_btn(
+                Icon::Check,
+                "Save Schedule",
+                dark,
+                Some(Message::SaveScheduleSubmit),
+            ),
+        ]
+        .spacing(SP_SM),
+    ]
+    .spacing(SP_MD);
+
+    components::modal_overlay(content.into(), 560.0, Message::CloseScheduleModal, dark)
+}
+
+/// Modal dialog for full or selective verified restore from a recovery snapshot.
+#[must_use]
+pub(crate) fn restore_modal_overlay(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
+    let t = theme::tokens(dark);
+    let snap_id = app.restore_modal_snapshot.as_deref().unwrap_or("");
+    let short_id = &snap_id[..snap_id.len().min(8)];
+    let content = column![
+        components::modal_header(
+            Icon::Retry,
+            format!("Restore Snapshot {short_id}"),
+            "Restores files with BLAKE3 verification. Defaults to renaming conflicts safely.",
+            Message::CloseRestoreModal,
+            dark,
+        ),
+        h_divider(dark),
+        text("Destination Folder")
+            .size(FS_CAPTION)
+            .color(t.text_secondary),
+        row![
+            text_input("C:\\Restored\\Docs", &app.restore_target_dir)
+                .size(FS_SMALL)
+                .padding([8, 10])
+                .width(Length::Fill)
+                .style(theme::styled_input(dark, R_MD))
+                .on_input(Message::RestoreTargetInput),
+            components::secondary_btn(
+                Icon::FolderOpen,
+                "Browse…",
+                dark,
+                Some(Message::BrowseRestoreTarget),
+            ),
+        ]
+        .spacing(SP_SM),
+        row![
+            column![
+                text("Optional Subtree / File Filter")
+                    .size(FS_CAPTION)
+                    .color(t.text_secondary),
+                text_input(
+                    "e.g. docs/2026 (empty = full snapshot)",
+                    &app.restore_path_filter
+                )
+                .size(FS_SMALL)
+                .padding([8, 10])
+                .style(theme::styled_input(dark, R_MD))
+                .on_input(Message::RestoreFilterInput),
+            ]
+            .spacing(4)
+            .width(Length::FillPortion(2)),
+            column![
+                text("Conflict Mode")
+                    .size(FS_CAPTION)
+                    .color(t.text_secondary),
+                text_input("rename | skip | overwrite", &app.restore_conflict_mode)
+                    .size(FS_SMALL)
+                    .padding([8, 10])
+                    .style(theme::styled_input(dark, R_MD))
+                    .on_input(Message::RestoreConflictInput),
+            ]
+            .spacing(4)
+            .width(Length::FillPortion(1)),
+        ]
+        .spacing(SP_MD),
+        row![
+            space().width(Length::Fill),
+            components::secondary_btn(
+                Icon::Eye,
+                "Preview",
+                dark,
+                Some(Message::RestorePreviewSubmit),
+            ),
+            components::secondary_btn(
+                Icon::Close,
+                "Cancel",
+                dark,
+                Some(Message::CloseRestoreModal),
+            ),
+            components::primary_btn(
+                Icon::Retry,
+                "Restore Files",
+                dark,
+                Some(Message::RestoreExecuteSubmit),
+            ),
+        ]
+        .spacing(SP_SM),
+    ]
+    .spacing(SP_MD);
+
+    components::modal_overlay(content.into(), 560.0, Message::CloseRestoreModal, dark)
 }

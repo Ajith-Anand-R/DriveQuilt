@@ -40,6 +40,10 @@ pub enum SyncError {
     #[error("conflict resolution failed: {0}")]
     ConflictResolution(String),
 
+    /// Deletion safety guard paused execution before mutating files.
+    #[error("deletion safety guard paused backup: {0}")]
+    DeletionGuard(String),
+
     /// `SQLite` persistence error against sync tables.
     #[error("sync store error: {0}")]
     Database(String),

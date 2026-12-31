@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use crate::error::{MetadataError, MetadataResult};
 
 /// Latest migration version shipped in this build.
-pub const LATEST_SCHEMA_VERSION: i64 = 5;
+pub const LATEST_SCHEMA_VERSION: i64 = 6;
 
 struct Migration {
     version: i64,
@@ -39,6 +39,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 5,
         name: "0005_backup_protection",
         sql: include_str!("../migrations/0005_backup_protection.sql"),
+    },
+    Migration {
+        version: 6,
+        name: "0006_backup_recovery",
+        sql: include_str!("../migrations/0006_backup_recovery.sql"),
     },
 ];
 

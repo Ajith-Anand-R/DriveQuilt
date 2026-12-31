@@ -14,6 +14,7 @@ pub mod network;
 pub mod onedrive;
 pub mod opendal_adapter;
 pub mod provider;
+pub mod rclone;
 pub mod registry;
 pub mod s3_compat;
 pub mod sftp;
@@ -23,8 +24,9 @@ pub mod webdav;
 pub use config::{
     CONFIG_SCHEMA_VERSION, DEFAULT_DELETE_GUARD_PCT, DriveQuiltConfig, DropboxProviderConfig,
     FtpProviderConfig, GdriveAccountConfig, HttpProviderConfig, LocalProviderConfig,
-    OneDriveProviderConfig, PoolConfig, PoolMemberConfig, S3CompatFlavor, S3ProviderConfig,
-    SftpProviderConfig, SyncPairConfig, SyncPairMode, WebdavAccountConfig, default_config_path,
+    OneDriveProviderConfig, PoolConfig, PoolMemberConfig, RcloneProviderConfig, S3CompatFlavor,
+    S3ProviderConfig, SftpProviderConfig, SyncPairConfig, SyncPairMode, WebdavAccountConfig,
+    default_config_path,
 };
 pub use dropbox::{DropboxAuth, DropboxConfig, DropboxProvider};
 pub use ftp::{FTP_PLAINTEXT_WARNING, FtpConfig, FtpProvider};
@@ -41,6 +43,12 @@ pub use network::{
 };
 pub use onedrive::{OneDriveAuth, OneDriveConfig, OneDriveProvider};
 pub use provider::{BoxByteStream, StorageProvider, StorageWriter};
+pub use rclone::{
+    PINNED_RCLONE_VERSION, RcloneAvailability, RcloneBackendOption, RcloneBackendProvider,
+    RcloneCheckOptions, RcloneCheckReport, RcloneDaemon, RcloneFsInfo, RcloneInfo, RcloneJobStatus,
+    RcloneListItem, RcloneProviderConfigRuntime, RcloneStorageProvider, RcloneSyncOptions,
+    RcloneTransferStats, SharedRcloneDaemon, detect_rclone, find_rclone_binary,
+};
 pub use registry::StorageRegistry;
 pub use s3_compat::{S3CompatConfig, S3CompatProvider, flavor_to_provider_kind};
 pub use sftp::{SftpConfig, SftpHostKeyPolicy, SftpProvider};

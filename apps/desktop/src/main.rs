@@ -6,7 +6,9 @@
 // Suppress the blank Windows console window in release GUI builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod addon_look;
 mod backend;
+mod backup_service;
 #[cfg(feature = "ui-capture")]
 mod capture;
 mod charts;
@@ -19,6 +21,7 @@ mod icons;
 mod local_devices;
 mod native_backend;
 mod pool_backend;
+mod single_instance;
 mod state;
 mod sync_backend;
 mod theme;
@@ -46,6 +49,7 @@ fn title(app: &DriveQuiltApp) -> String {
         state::NavTab::Storage => "Connected Storage",
         state::NavTab::Pools => "Storage Pools",
         state::NavTab::Sync => "Sync & Backup",
+        state::NavTab::Protection => "Protection",
         state::NavTab::Vault => "Encryption Vault",
         state::NavTab::Analytics => "Storage Analytics",
         state::NavTab::Downloads => "QuiltFetch",
@@ -72,6 +76,12 @@ fn main() -> iced::Result {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
 
+    let launch_opts = single_instance::LaunchOptions::from_args(std::env::args());
+    if launch_opts.uninstall {
+        single_instance::run_uninstall();
+        return Ok(());
+    }
+
     #[cfg(feature = "ui-capture")]
     if capture::CapturePlan::from_env().is_some() {
         return iced::application(
@@ -94,19 +104,35 @@ fn main() -> iced::Result {
         .run();
     }
 
-    let res = iced::application(state::boot, state::update, views::view)
-        .title(title)
-        .default_font(theme::ui_font())
-        .theme(app_theme)
-        .subscription(state::subscription)
-        .window(window::Settings {
-            size: Size::new(1280.0, 780.0),
-            min_size: Some(Size::new(920.0, 600.0)),
-            position: window::Position::Centered,
-            icon: build_app_icon(),
-            ..window::Settings::default()
-        })
-        .run();
+    if matches!(
+        single_instance::acquire_or_forward(&launch_opts),
+        single_instance::InstanceAcquire::ForwardedAndExit
+    ) {
+        return Ok(());
+    }
+
+    backup_service::ensure_started();
+
+    let boot_opts = launch_opts.clone();
+    let res = iced::application(
+        move || state::boot_with_options(&boot_opts),
+        state::update,
+        views::view,
+    )
+    .title(title)
+    .default_font(theme::ui_font())
+    .theme(app_theme)
+    .subscription(state::subscription)
+    .window(window::Settings {
+        size: Size::new(1280.0, 780.0),
+        min_size: Some(Size::new(920.0, 600.0)),
+        position: window::Position::Centered,
+        icon: build_app_icon(),
+        ..window::Settings::default()
+    })
+    .run();
+    backup_service::shutdown();
     watcher::shutdown();
+    single_instance::cleanup_lock();
     res
 }

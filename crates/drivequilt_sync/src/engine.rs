@@ -506,6 +506,24 @@ impl ExecContext<'_> {
             self.remote.create_dir(&dst_path).await?;
             entry.clone()
         } else {
+            // In backup mode, ALWAYS preserve the previous remote version in the immutable
+            // content-addressed version store before updating the live mirror path.
+            if self.config.mode == crate::models::SyncMode::OneWayBackup
+                && self.remote.exists(&dst_path).await?
+            {
+                let prev_meta = self.remote.stat(&dst_path).await.ok();
+                let prev_size = prev_meta.as_ref().and_then(|m| m.size_bytes);
+                let _ = crate::recovery::archive_version_blob(
+                    self.remote,
+                    &self.config.remote_root,
+                    rel_path,
+                    &self.config.archive_prefix,
+                    None,
+                    prev_size,
+                    self.cancel,
+                )
+                .await?;
+            }
             let (snap, bytes) = stream_verified_copy(
                 self.local,
                 &src_path,

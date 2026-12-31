@@ -1,4 +1,4 @@
-//! Secret-free TOML configuration store (`schema_version = 3`, reads `v1`/`v2`/`v3` seamlessly).
+//! Secret-free TOML configuration store (`schema_version = 4`, reads `v1`–`v4` seamlessly).
 //!
 //! Stores **only** non-secret provider metadata and opaque credential vault references.
 //! Passwords, OAuth client secrets, access keys, access tokens, and refresh tokens NEVER appear here.
@@ -13,7 +13,7 @@ use drivequilt_core::{
 use serde::{Deserialize, Serialize};
 
 /// Current configuration schema version.
-pub const CONFIG_SCHEMA_VERSION: u32 = 3;
+pub const CONFIG_SCHEMA_VERSION: u32 = 4;
 
 /// Default deletion safety guard percentage for backup/sync pairs.
 pub const DEFAULT_DELETE_GUARD_PCT: u8 = 20;
@@ -51,6 +51,9 @@ pub struct DriveQuiltConfig {
     /// Registered FTP servers (explicit plaintext opt-in required; password in OS keyring).
     #[serde(default)]
     pub ftp_providers: Vec<FtpProviderConfig>,
+    /// Registered `rclone`-backed cloud providers (70+ backends; secrets stored strictly in OS keyring).
+    #[serde(default)]
+    pub rclone_providers: Vec<RcloneProviderConfig>,
     /// Configured intelligent storage pools and Protection Mode groups.
     #[serde(default)]
     pub pools: Vec<PoolConfig>,
@@ -76,6 +79,7 @@ impl Default for DriveQuiltConfig {
             sftp_providers: Vec::new(),
             http_providers: Vec::new(),
             ftp_providers: Vec::new(),
+            rclone_providers: Vec::new(),
             pools: Vec::new(),
             sync_pairs: Vec::new(),
         }
@@ -314,6 +318,38 @@ pub struct FtpProviderConfig {
     pub allow_insecure_plaintext: bool,
 }
 
+/// Non-secret configuration entry for any `rclone`-backed provider (70+ cloud services).
+///
+/// Secrets (passwords, OAuth tokens, API keys, secret access keys) are stored strictly
+/// in the OS keyring as a JSON map referenced by `credential_ref` and injected into
+/// the loopback `rclone rcd` daemon purely in memory (`--config NUL|/dev/null`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RcloneProviderConfig {
+    /// Stable provider slug.
+    pub id: ProviderId,
+    /// Human-readable display name.
+    pub name: String,
+    /// Unique internal account identifier (`UUIDv7`).
+    pub account_id: AccountId,
+    /// `rclone` backend type name (e.g., `mega`, `pcloud`, `protondrive`, `box`, `drive`, `s3`, `local`).
+    pub backend: String,
+    /// Remote root prefix inside the backend.
+    #[serde(default)]
+    pub root: String,
+    /// Non-secret backend parameters only.
+    #[serde(default)]
+    pub options: std::collections::BTreeMap<String, String>,
+    /// Optional OS keyring reference holding a JSON object of secret backend parameters.
+    #[serde(default)]
+    pub credential_ref: Option<CredentialId>,
+    /// When `true`, instructs `rclone` to obscure plaintext password fields in memory.
+    #[serde(default = "default_true")]
+    pub obscure_passwords: bool,
+    /// Optional explicit path override to the `rclone` binary.
+    #[serde(default)]
+    pub rclone_binary: Option<PathBuf>,
+}
+
 /// Member account configuration inside a storage pool.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PoolMemberConfig {
@@ -525,6 +561,19 @@ impl DriveQuiltConfig {
                 });
             }
         }
+        for p in &self.rclone_providers {
+            ensure_unique_id(seen, &p.id)?;
+            ensure_non_empty(&p.id, "display name", &p.name)?;
+            ensure_non_empty(&p.id, "rclone backend", &p.backend)?;
+            if p.backend.contains(':') || p.backend.chars().any(char::is_whitespace) {
+                return Err(DriveQuiltError::InvalidConfig {
+                    reason: format!(
+                        "rclone provider '{}' backend '{}' must not contain ':' or whitespace",
+                        p.id, p.backend
+                    ),
+                });
+            }
+        }
         Ok(())
     }
 
@@ -653,6 +702,14 @@ impl DriveQuiltConfig {
         self.validate()
     }
 
+    /// Adds an `rclone`-backed provider entry after checking global uniqueness of provider IDs.
+    pub fn add_rclone(&mut self, entry: RcloneProviderConfig) -> DriveQuiltResult<()> {
+        self.ensure_id_unused(&entry.id)?;
+        self.schema_version = CONFIG_SCHEMA_VERSION;
+        self.rclone_providers.push(entry);
+        self.validate()
+    }
+
     /// Adds a storage pool entry after validating uniqueness and fields.
     pub fn add_pool(&mut self, entry: PoolConfig) -> DriveQuiltResult<()> {
         if self.pools.iter().any(|p| p.id == entry.id) {
@@ -686,7 +743,8 @@ impl DriveQuiltConfig {
             || self.dropbox_providers.iter().any(|p| &p.id == id)
             || self.sftp_providers.iter().any(|p| &p.id == id)
             || self.http_providers.iter().any(|p| &p.id == id)
-            || self.ftp_providers.iter().any(|p| &p.id == id);
+            || self.ftp_providers.iter().any(|p| &p.id == id)
+            || self.rclone_providers.iter().any(|p| &p.id == id);
         if exists {
             Err(DriveQuiltError::DuplicateProvider {
                 provider: id.to_string(),
@@ -741,6 +799,11 @@ impl DriveQuiltConfig {
         remove_by_id(&mut self.ftp_providers, id, |p| &p.id)
     }
 
+    /// Removes an `rclone` provider entry by identifier.
+    pub fn remove_rclone(&mut self, id: &ProviderId) -> DriveQuiltResult<RcloneProviderConfig> {
+        remove_by_id(&mut self.rclone_providers, id, |p| &p.id)
+    }
+
     /// Removes any configured provider by identifier (returns removed credential ref if any).
     pub fn remove_any(&mut self, id: &ProviderId) -> DriveQuiltResult<Option<CredentialId>> {
         if self.remove_local(id).is_ok() {
@@ -769,6 +832,9 @@ impl DriveQuiltConfig {
         }
         if let Ok(ft) = self.remove_ftp(id) {
             return Ok(Some(ft.credential_ref));
+        }
+        if let Ok(rc) = self.remove_rclone(id) {
+            return Ok(rc.credential_ref);
         }
         Err(DriveQuiltError::UnknownProvider {
             provider: id.to_string(),
@@ -833,6 +899,12 @@ impl DriveQuiltConfig {
     #[must_use]
     pub fn find_ftp(&self, id: &ProviderId) -> Option<&FtpProviderConfig> {
         self.ftp_providers.iter().find(|p| &p.id == id)
+    }
+
+    /// Finds an `rclone` provider entry by identifier.
+    #[must_use]
+    pub fn find_rclone(&self, id: &ProviderId) -> Option<&RcloneProviderConfig> {
+        self.rclone_providers.iter().find(|p| &p.id == id)
     }
 
     /// Finds a pool entry by identifier.
@@ -1029,7 +1101,7 @@ mod tests {
         let v3_path = dir.path().join("v3.toml");
         cfg.save_to(&v3_path).expect("save v3");
         let raw = std::fs::read_to_string(&v3_path).expect("read v3");
-        assert!(raw.contains("schema_version = 3"));
+        assert!(raw.contains("schema_version = 4"));
         assert!(!raw.contains("secret_access_key"));
         assert!(!raw.contains("refresh_token"));
         assert!(!raw.contains("access_token"));
@@ -1174,9 +1246,9 @@ mod tests {
             Err(DriveQuiltError::DuplicateProvider { .. })
         ));
 
-        // Unsupported version 0 or 4 must fail.
+        // Unsupported version 0 or 5 must fail.
         let mut bad_ver = DriveQuiltConfig {
-            schema_version: 4,
+            schema_version: 5,
             ..DriveQuiltConfig::default()
         };
         assert!(matches!(

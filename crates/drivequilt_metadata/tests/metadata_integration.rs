@@ -382,7 +382,7 @@ async fn corrupt_database_is_quarantined_and_rebuilt() {
 
 #[tokio::test]
 async fn migrations_create_pool_sync_and_replica_tables() {
-    assert_eq!(LATEST_SCHEMA_VERSION, 5);
+    assert_eq!(LATEST_SCHEMA_VERSION, 6);
     let tmp = TempDir::new().expect("temp dir");
     let db_path = tmp.path().join("metadata.db");
     let db = MetadataDb::open(&db_path, true).expect("open db");
@@ -398,6 +398,10 @@ async fn migrations_create_pool_sync_and_replica_tables() {
         "sync_runs",
         "sync_conflicts",
         "replica_health",
+        "backup_schedules",
+        "backup_snapshots",
+        "backup_snapshot_entries",
+        "backup_restore_runs",
     ] {
         let count: i64 = conn
             .query_row(
@@ -406,7 +410,7 @@ async fn migrations_create_pool_sync_and_replica_tables() {
                 |row| row.get(0),
             )
             .expect("query sqlite_master");
-        assert_eq!(count, 1, "expected table '{table}' from migration 0002");
+        assert_eq!(count, 1, "expected table '{table}' from migrations");
     }
 }
 

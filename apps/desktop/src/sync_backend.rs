@@ -9,8 +9,10 @@ use drivequilt_storage::{
     SyncPairMode, default_config_path,
 };
 use drivequilt_sync::{
-    ConflictResolution, DeletePolicy, SyncConflictRecord, SyncEngine, SyncExecuteOptions, SyncMode,
-    SyncPairConfig, SyncRunRecord, SyncStore,
+    BackupEngineBackend, BackupRecoveryStore, BackupScheduleConfig, BackupSnapshotRecord,
+    ConflictResolution, DeletePolicy, RestoreConflictMode, RestoreOptions, SyncConflictRecord,
+    SyncEngine, SyncExecuteOptions, SyncMode, SyncPairConfig, SyncRunRecord, SyncStore,
+    create_snapshot, prune_snapshots, restore_snapshot, secs_to_ms, verify_snapshot,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -40,6 +42,10 @@ pub(crate) struct SyncPairView {
     pub(crate) runs: Vec<SyncRunRecord>,
     /// Unresolved conflicts.
     pub(crate) conflicts: Vec<SyncConflictRecord>,
+    /// Configured automatic backup schedule, if any.
+    pub(crate) schedule: Option<BackupScheduleConfig>,
+    /// Recent point-in-time recovery snapshots (newest first).
+    pub(crate) snapshots: Vec<BackupSnapshotRecord>,
 }
 
 async fn ensure_account_row(
@@ -113,6 +119,15 @@ pub(crate) async fn load_sync_pairs() -> Result<Vec<SyncPairView>, String> {
             .list_conflicts(&p.id, true)
             .await
             .map_err(|e| e.to_string())?;
+        let rec_store = BackupRecoveryStore::from_metadata_db(&db);
+        let schedule = rec_store
+            .get_schedule(&p.id)
+            .await
+            .map_err(|e| e.to_string())?;
+        let snapshots = rec_store
+            .list_snapshots(&p.id, 10)
+            .await
+            .map_err(|e| e.to_string())?;
         out.push(SyncPairView {
             id: p.id,
             name: p.name,
@@ -124,6 +139,8 @@ pub(crate) async fn load_sync_pairs() -> Result<Vec<SyncPairView>, String> {
             enabled: p.enabled,
             runs,
             conflicts,
+            schedule,
+            snapshots,
         });
     }
     let _ = db.close().await;
@@ -390,5 +407,261 @@ pub(crate) async fn delete_sync_pair(pair_id: String) -> Result<String, String> 
     let _ = db.close().await;
     Ok(format!(
         "Deleted sync pair '{pair_id}'. Files were untouched."
+    ))
+}
+
+/// Checks whether the supervised loopback `rclone` binary is installed and reports its version.
+pub(crate) async fn probe_rclone_status() -> String {
+    match drivequilt_storage::detect_rclone(None).await {
+        drivequilt_storage::RcloneAvailability::Available(info) => {
+            format!("rclone {} ({})", info.version, info.config_mode)
+        }
+        drivequilt_storage::RcloneAvailability::Missing { .. } => {
+            "rclone: not installed (optional)".to_owned()
+        }
+        drivequilt_storage::RcloneAvailability::Invalid { reason, .. } => {
+            format!("rclone invalid: {reason}")
+        }
+    }
+}
+
+/// Saves or updates the automatic backup schedule for `pair_id`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn save_backup_schedule(
+    pair_id: String,
+    interval_secs: u64,
+    watch_enabled: bool,
+    debounce_secs: u64,
+    use_rclone: bool,
+    keep_versions: u32,
+    max_age_days: u32,
+    verify_after_backup: bool,
+) -> Result<String, String> {
+    let db = open_metadata_db(true)?;
+    let now = now_epoch_ms();
+    let sched = BackupScheduleConfig {
+        pair_id: pair_id.clone(),
+        interval_secs,
+        watch_enabled,
+        debounce_secs,
+        engine_backend: if use_rclone {
+            BackupEngineBackend::Rclone
+        } else {
+            BackupEngineBackend::Native
+        },
+        retention_keep_versions: keep_versions.max(1),
+        retention_max_age_days: max_age_days,
+        verify_after_backup,
+        max_retries: drivequilt_sync::DEFAULT_MAX_RETRIES,
+        retry_backoff_secs: drivequilt_sync::DEFAULT_RETRY_BACKOFF_SECS,
+        next_run_at: (interval_secs > 0).then(|| now.saturating_add(secs_to_ms(interval_secs))),
+        last_success_at: None,
+        last_error: None,
+        consecutive_failures: 0,
+        updated_at: now,
+    };
+    BackupRecoveryStore::from_metadata_db(&db)
+        .upsert_schedule(&sched)
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = db.close().await;
+    Ok(format!(
+        "Saved automatic backup schedule for '{pair_id}' (every {interval_secs}s, keep {}, engine={}).",
+        sched.retention_keep_versions, sched.engine_backend
+    ))
+}
+
+/// Captures a new point-in-time recovery snapshot for `pair_id`.
+pub(crate) async fn create_pair_snapshot(pair_id: String) -> Result<String, String> {
+    let (cfg, registry, _) = load_runtime()?;
+    let Some(toml_pair) = cfg.sync_pairs.iter().find(|p| p.id.as_str() == pair_id) else {
+        return Err(format!("Sync pair '{pair_id}' not found."));
+    };
+    let remote = registry
+        .get(&toml_pair.remote_account)
+        .map_err(|e| e.to_string())?;
+    let db = open_metadata_db(true)?;
+    let pair = SyncStore::from_metadata_db(&db)
+        .get_pair(&pair_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Sync pair '{pair_id}' missing from metadata DB."))?;
+    let snap = create_snapshot(
+        &BackupRecoveryStore::from_metadata_db(&db),
+        &pair,
+        remote.as_ref(),
+        None,
+        Some("manual".to_owned()),
+        true,
+        &CancellationToken::new(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let _ = db.close().await;
+    Ok(format!(
+        "Created recovery snapshot '{}' ({} files, {} bytes).",
+        &snap.id[..snap.id.len().min(8)],
+        snap.file_count,
+        snap.total_bytes
+    ))
+}
+
+/// Runs a deep `BLAKE3` integrity verification against a recovery snapshot.
+pub(crate) async fn verify_pair_snapshot(snapshot_id: String) -> Result<String, String> {
+    let (cfg, registry, _) = load_runtime()?;
+    let db = open_metadata_db(true)?;
+    let rec_store = BackupRecoveryStore::from_metadata_db(&db);
+    let snap = rec_store
+        .get_snapshot(&snapshot_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Snapshot '{snapshot_id}' not found."))?;
+    let Some(toml_pair) = cfg
+        .sync_pairs
+        .iter()
+        .find(|p| p.id.as_str() == snap.pair_id)
+    else {
+        return Err(format!("Sync pair '{}' not found.", snap.pair_id));
+    };
+    let pair = SyncStore::from_metadata_db(&db)
+        .get_pair(&snap.pair_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Sync pair '{}' missing.", snap.pair_id))?;
+    let remote = registry
+        .get(&toml_pair.remote_account)
+        .map_err(|e| e.to_string())?;
+    let report = verify_snapshot(
+        &rec_store,
+        &pair,
+        remote.as_ref(),
+        &snapshot_id,
+        true,
+        &CancellationToken::new(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let _ = db.close().await;
+    if report.is_healthy() {
+        Ok(format!(
+            "Snapshot '{}' verified healthy ({} file(s) checked with BLAKE3).",
+            &snapshot_id[..snapshot_id.len().min(8)],
+            report.verified_files
+        ))
+    } else {
+        Err(format!(
+            "Snapshot '{}' issues: {} missing, {} size mismatch, {} checksum mismatch, {} error(s).",
+            &snapshot_id[..snapshot_id.len().min(8)],
+            report.missing.len(),
+            report.size_mismatch.len(),
+            report.checksum_mismatch.len(),
+            report.errors.len()
+        ))
+    }
+}
+
+/// Applies retention pruning to `pair_id` (always retains >= 1 snapshot).
+pub(crate) async fn prune_pair_snapshots(pair_id: String) -> Result<String, String> {
+    let (cfg, registry, _) = load_runtime()?;
+    let Some(toml_pair) = cfg.sync_pairs.iter().find(|p| p.id.as_str() == pair_id) else {
+        return Err(format!("Sync pair '{pair_id}' not found."));
+    };
+    let remote = registry
+        .get(&toml_pair.remote_account)
+        .map_err(|e| e.to_string())?;
+    let db = open_metadata_db(true)?;
+    let rec_store = BackupRecoveryStore::from_metadata_db(&db);
+    let pair = SyncStore::from_metadata_db(&db)
+        .get_pair(&pair_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Sync pair '{pair_id}' missing."))?;
+    let sched = rec_store
+        .get_schedule(&pair_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let keep = sched
+        .as_ref()
+        .map_or(drivequilt_sync::DEFAULT_RETENTION_KEEP_VERSIONS, |s| {
+            s.retention_keep_versions
+        });
+    let max_age = sched
+        .as_ref()
+        .map_or(drivequilt_sync::DEFAULT_RETENTION_MAX_AGE_DAYS, |s| {
+            s.retention_max_age_days
+        });
+    let report = prune_snapshots(&rec_store, &pair, remote.as_ref(), keep, max_age)
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = db.close().await;
+    Ok(format!(
+        "Pruned {} snapshot(s), kept {}.",
+        report.pruned_snapshot_ids.len(),
+        report.kept_snapshots
+    ))
+}
+
+/// Previews or executes a verified restore from `snapshot_id` into `target_dir`.
+pub(crate) async fn run_snapshot_restore(
+    snapshot_id: String,
+    target_dir: PathBuf,
+    path_filter: String,
+    conflict_mode_str: String,
+    dry_run: bool,
+) -> Result<String, String> {
+    let (cfg, registry, _) = load_runtime()?;
+    let db = open_metadata_db(true)?;
+    let rec_store = BackupRecoveryStore::from_metadata_db(&db);
+    let snap = rec_store
+        .get_snapshot(&snapshot_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Snapshot '{snapshot_id}' not found."))?;
+    let Some(toml_pair) = cfg
+        .sync_pairs
+        .iter()
+        .find(|p| p.id.as_str() == snap.pair_id)
+    else {
+        return Err(format!("Sync pair '{}' not found.", snap.pair_id));
+    };
+    let pair = SyncStore::from_metadata_db(&db)
+        .get_pair(&snap.pair_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Sync pair '{}' missing.", snap.pair_id))?;
+    let remote = registry
+        .get(&toml_pair.remote_account)
+        .map_err(|e| e.to_string())?;
+    let conflict_mode = RestoreConflictMode::parse_str(&conflict_mode_str).unwrap_or_default();
+    let filter = (!path_filter.trim().is_empty()).then(|| path_filter.trim().to_owned());
+    let report = restore_snapshot(
+        &rec_store,
+        &pair,
+        remote.as_ref(),
+        &snapshot_id,
+        &target_dir,
+        &RestoreOptions {
+            path_filter: filter,
+            conflict_mode,
+            dry_run,
+            verify_blake3: true,
+            timestamp_label: None,
+        },
+        &CancellationToken::new(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let _ = db.close().await;
+    let label = if dry_run {
+        "Restore preview"
+    } else {
+        "Restore complete"
+    };
+    Ok(format!(
+        "{label}: {} file(s), {} skipped, {} failed, {} bytes.",
+        report.run.restored_count,
+        report.run.skipped_count,
+        report.run.failed_count,
+        report.run.bytes_restored
     ))
 }

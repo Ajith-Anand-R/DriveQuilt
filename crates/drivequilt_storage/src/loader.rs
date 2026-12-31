@@ -19,6 +19,7 @@ use crate::local::LocalFsProvider;
 use crate::network::NetworkPolicy;
 use crate::onedrive::{OneDriveAuth, OneDriveConfig, OneDriveProvider};
 use crate::provider::StorageProvider;
+use crate::rclone::{RcloneProviderConfigRuntime, RcloneStorageProvider, SharedRcloneDaemon};
 use crate::registry::StorageRegistry;
 use crate::s3_compat::{S3CompatConfig, S3CompatProvider};
 use crate::sftp::{SftpConfig, SftpHostKeyPolicy, SftpProvider};
@@ -326,8 +327,66 @@ pub fn load_configured_registry(
                     }
                 }
             }
-            Err(_) => unavailable.push(needs_reauth(&entry.id, &entry.name, "ftp", &loc)),
-        }
+                    Err(_) => unavailable.push(needs_reauth(&entry.id, &entry.name, "ftp", &loc)),
+                }
+            }
+
+    let mut rclone_daemons: std::collections::BTreeMap<
+        Option<std::path::PathBuf>,
+        SharedRcloneDaemon,
+    > = std::collections::BTreeMap::new();
+    for entry in &config.rclone_providers {
+        let kind = format!("rclone:{}", entry.backend);
+        let loc = if entry.root.is_empty() {
+            format!("rclone://{}", entry.backend)
+        } else {
+            format!("rclone://{}/{}", entry.backend, entry.root)
+        };
+        let secret_options: std::collections::BTreeMap<String, SecretString> =
+            if let Some(cid) = &entry.credential_ref {
+                if let Ok(raw) = store.load(cid) {
+                    if let Ok(map) = serde_json::from_str::<
+                        std::collections::BTreeMap<String, String>,
+                    >(raw.expose_secret())
+                    {
+                        map.into_iter()
+                            .map(|(k, v)| (k, SecretString::from(v)))
+                            .collect()
+                    } else {
+                        unavailable.push(unavail(
+                            &entry.id,
+                            &entry.name,
+                            &kind,
+                            &loc,
+                            &DriveQuiltError::InvalidConfig {
+                                reason: "stored rclone credential bundle could not be parsed"
+                                    .to_owned(),
+                            },
+                        ));
+                        continue;
+                    }
+                } else {
+                    unavailable.push(needs_reauth(&entry.id, &entry.name, &kind, &loc));
+                    continue;
+                }
+            } else {
+                std::collections::BTreeMap::new()
+            };
+        let daemon = rclone_daemons
+            .entry(entry.rclone_binary.clone())
+            .or_insert_with(|| SharedRcloneDaemon::new(entry.rclone_binary.clone()))
+            .clone();
+        let runtime_cfg = RcloneProviderConfigRuntime {
+            id: entry.id.clone(),
+            display_name: entry.name.clone(),
+            backend: entry.backend.clone(),
+            root: entry.root.clone(),
+            public_options: entry.options.clone(),
+            secret_options,
+            obscure_passwords: entry.obscure_passwords,
+        };
+        let p = RcloneStorageProvider::with_shared_daemon(runtime_cfg, daemon);
+        try_register(&registry, &mut unavailable, Arc::new(p), &kind, &loc);
     }
 
     (registry, unavailable)

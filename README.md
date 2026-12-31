@@ -2,11 +2,19 @@
 
 **One App. All Your Storage.**
 
-DriveQuilt is an alpha-stage storage manager built in Rust by Alpha Innovations. The CLI and native desktop app provide local storage management, indexed search, and queued transfers. Several additional engines exist as workspace crates but are not yet connected to the apps.
+DriveQuilt is an independent native Rust storage protection application and universal file explorer by Alpha Innovations, with an additional **RustyFiles community add-on** distribution channel.
 
-> **Project status: `0.1.0-alpha.5`, under product audit.** See [production readiness](docs/audit/PRODUCTION_READINESS.md) for verified behavior and release blockers.
+> **Project status: `0.1.0-alpha.5` (Release Candidate — NOT yet cleared for public production release).** See [production readiness](docs/audit/PRODUCTION_READINESS.md) for verified behavior, real measurements, and external release gates.
 >
-> Local storage has automated coverage. Cloud adapters and account setup paths require live verification with controlled accounts before production claims. Pooling, sync, streaming, and encryption crates are present but are not wired into the CLI or desktop app. Historical performance figures in phase reports are not current release measurements.
+> Core local storage, immutable content-addressed versioned backups (`BLAKE3`), recovery snapshots, in-process scheduling/watching, and the loopback `rclone` RC engine (`v1.75.2`) are implemented and tested locally. Cloud provider adapters still require live testing with authorized accounts before claiming production readiness.
+
+## Key Capabilities
+
+- **Immutable Versioned Backup & Recovery (`drivequilt_sync`):** Content-addressed `BLAKE3` version blobs under `<archive_prefix>/versions/<shard>/<blake3>` guarantee previous file versions stay independently recoverable across edits, overwrites, and local deletes. Includes automatic deduplication, deep bit-rot verification, retention pruning (always retains ≥ 1 snapshot), safe `rename`/`skip`/`overwrite` restore, and path-traversal protection.
+- **Dedicated Protection Launch Mode (`--mode protection`):** Native Iced dashboard showing protection KPIs, live `sd-fs-watcher` forwarding, overdue schedule recovery, destination/external-drive reconnection status, immutable snapshots, verify, and restore controls.
+- **Supervised Loopback `rclone` Engine (`ADR-0010`):** Pure safe Rust (`unsafe_code = "forbid"`) RC bridge over authenticated `127.0.0.1` with `--config NUL|/dev/null` (zero plaintext token files on disk) and OS keyring secret injection.
+- **RustyFiles Community Add-on Compatibility:** Live `look.json` v1 appearance follower, profile-scoped single-instance lock & activation forwarding, idempotent `--uninstall` teardown, and top-level `drivequilt.exe` release ZIP packaging (`scripts/package_addon.ps1`).
+- **Live Source-Run Development (No Installer):** Run `cargo watch -x "run -p drivequilt_desktop"` or `powershell -ExecutionPolicy Bypass -File scripts/dev_watch.ps1 [-Protection] [-Release]`.
 
 ## Core Principles
 

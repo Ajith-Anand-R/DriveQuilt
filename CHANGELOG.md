@@ -6,6 +6,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Supervised `rclone` Integration & Automatic Backup/Recovery Engine (2026-12-31)
+
+- **Supervised Loopback `rclone` RC Bridge (`ADR-0010`):**
+  - Added `drivequilt_storage::rclone` (`discovery`, `rc`, `provider`) in pure safe Rust
+    (`unsafe_code = "forbid"`, zero new Cargo dependencies).
+  - Launches `rclone rcd` bound strictly to `127.0.0.1:<ephemeral_port>` with per-session CSPRNG
+    Basic Auth, `.no_proxy()`, and `--config NUL|/dev/null` (zero plaintext token files on disk).
+  - Added `ProviderKind::Rclone` (`drivequilt_core`) and `RcloneProviderConfig` (`config.toml`
+    `schema_version = 4`, still reads `v1`–`v4` seamlessly) with secrets strictly in the OS keyring.
+  - Added lazy `SharedRcloneDaemon` in `load_configured_registry`, pinned reproducible build
+    scripts (`scripts/build_rclone.ps1`, `scripts/build_rclone.sh`) targeting `rclone v1.75.2`
+    (`be8d6044eacb843b74d335db0c5fbe09222031fe`, MIT), and live integration tests.
+- **Automatic Backup & Recovery Engine (`drivequilt_metadata` migration `0006` + `drivequilt_sync`):**
+  - Added SQLite tables `backup_schedules`, `backup_snapshots`, `backup_snapshot_entries`, and
+    `backup_restore_runs` (`LATEST_SCHEMA_VERSION = 6`).
+  - Added `BackupRecoveryStore`, `BackupEngineBackend` (`native` | `rclone`), immutable snapshot
+    cataloging with canonical `manifest_blake3`, deep `BLAKE3` integrity verification (detecting
+    missing files, size drift, and bit-rot), safe retention pruning (always retains >= 1 snapshot),
+    and verified full/selective restore with path-traversal protection and `rename`/`skip`/`overwrite`
+    conflict handling.
+  - Added `BackupScheduler` with timer scheduling, debounced watcher triggers, single-flight
+    per-pair locking, exponential retry backoff, and honest `DeletionGuard` pause handling.
+- **CLI & Desktop UI Wiring:**
+  - Added CLI commands `rclone {status,backends}`, `provider add-rclone`, and
+    `sync {schedule,unschedule,schedules,daemon,snapshots,snapshot-create,snapshot-verify,snapshot-prune,restore,restores}`.
+  - Upgraded Desktop **Sync & Backup** view with live `rclone` status badge, **Schedule** editor
+    modal, **Recovery Snapshots** list, **Verify** (BLAKE3), **Prune**, and **Restore…** modal.
+
 ### Release Candidate Completion Pass (2026-12-31)
 
 - **Phase 1 — Correctness & Safety (`3bc67d5`):**

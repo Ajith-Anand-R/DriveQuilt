@@ -3,10 +3,12 @@
 //! Structured logs and progress are written exclusively to `stderr`.
 //! Command results and `--json` payloads are written cleanly to `stdout`.
 
+mod backup_cmds;
 mod cloud_cmds;
 mod copy_cmds;
 mod metadata_cmds;
 mod pool_cmds;
+mod rclone_cmds;
 mod stream_cmds;
 mod sync_cmds;
 mod transfer_cmds;
@@ -95,6 +97,12 @@ enum Commands {
     Sync {
         #[command(subcommand)]
         command: SyncCommands,
+    },
+
+    /// Inspect and discover backends from the supervised loopback `rclone` engine.
+    Rclone {
+        #[command(subcommand)]
+        command: RcloneCommands,
     },
 
     /// Manage client-side encrypted vaults (`XChaCha20-Poly1305` + `Argon2id`).
@@ -396,6 +404,35 @@ enum ConflictResArg {
 }
 
 #[derive(Debug, Subcommand)]
+enum RcloneCommands {
+    /// Show detected `rclone` binary version, runtime, and zero-plaintext config status.
+    Status {
+        #[arg(long)]
+        binary: Option<PathBuf>,
+    },
+    /// List all storage backends supported by the detected `rclone` binary.
+    Backends {
+        #[arg(long)]
+        filter: Option<String>,
+        #[arg(long)]
+        binary: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum BackupBackendArg {
+    Native,
+    Rclone,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum RestoreConflictArg {
+    Rename,
+    Skip,
+    Overwrite,
+}
+
+#[derive(Debug, Subcommand)]
 enum SyncCommands {
     /// List configured sync and backup pairs.
     List,
@@ -450,6 +487,85 @@ enum SyncCommands {
     },
     /// Delete a sync pair configuration (never deletes files).
     Delete { pair_id: String },
+    /// Configure an automatic backup schedule, watcher debounce, retention, and engine.
+    Schedule {
+        pair_id: String,
+        #[arg(long, default_value_t = drivequilt_sync::DEFAULT_BACKUP_INTERVAL_SECS)]
+        interval_secs: u64,
+        #[arg(long)]
+        watch: bool,
+        #[arg(long, default_value_t = drivequilt_sync::DEFAULT_DEBOUNCE_SECS)]
+        debounce_secs: u64,
+        #[arg(long, value_enum, default_value_t = BackupBackendArg::Native)]
+        backend: BackupBackendArg,
+        #[arg(long, default_value_t = drivequilt_sync::DEFAULT_RETENTION_KEEP_VERSIONS)]
+        keep: u32,
+        #[arg(long, default_value_t = drivequilt_sync::DEFAULT_RETENTION_MAX_AGE_DAYS)]
+        max_age_days: u32,
+        #[arg(long)]
+        verify: bool,
+        #[arg(long, default_value_t = drivequilt_sync::DEFAULT_MAX_RETRIES)]
+        max_retries: u32,
+    },
+    /// Remove an automatic backup schedule (existing snapshots remain intact).
+    Unschedule { pair_id: String },
+    /// List all configured automatic backup schedules.
+    Schedules,
+    /// Run the automatic backup scheduler loop until Ctrl+C (or once with `--once`).
+    Daemon {
+        #[arg(long)]
+        once: bool,
+        #[arg(long, default_value_t = 15)]
+        poll_secs: u64,
+    },
+    /// List point-in-time recovery snapshots for a backup pair.
+    Snapshots {
+        pair_id: String,
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+    },
+    /// Capture an immutable recovery snapshot for a backup pair.
+    SnapshotCreate {
+        pair_id: String,
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long)]
+        deep_hash: bool,
+    },
+    /// Verify integrity of a recovery snapshot (`--deep` recomputes BLAKE3).
+    SnapshotVerify {
+        snapshot_id: String,
+        #[arg(long)]
+        deep: bool,
+    },
+    /// Prune expired snapshots according to retention policy (always keeps >= 1).
+    SnapshotPrune {
+        pair_id: String,
+        #[arg(long)]
+        keep: Option<u32>,
+        #[arg(long)]
+        max_age_days: Option<u32>,
+    },
+    /// Restore all or selected files from a snapshot with BLAKE3 verification.
+    Restore {
+        snapshot_id: String,
+        #[arg(long)]
+        to: PathBuf,
+        #[arg(long)]
+        path: Option<String>,
+        #[arg(long, value_enum, default_value_t = RestoreConflictArg::Rename)]
+        conflict: RestoreConflictArg,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        no_verify: bool,
+    },
+    /// List recovery restore audit history for a backup pair.
+    Restores {
+        pair_id: String,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -707,6 +823,27 @@ enum ProviderCommands {
         name: Option<String>,
         #[arg(long)]
         allow_insecure_plaintext: bool,
+    },
+
+    /// Register any of 70+ `rclone`-backed cloud providers (secrets stored strictly in OS keyring).
+    AddRclone {
+        id: String,
+        #[arg(long)]
+        backend: String,
+        #[arg(long, default_value = "")]
+        root: String,
+        #[arg(long)]
+        name: Option<String>,
+        /// Non-secret backend option as `key=value` (repeatable).
+        #[arg(long = "option")]
+        options: Vec<String>,
+        /// Secret backend option key name to prompt securely into OS keyring (repeatable).
+        #[arg(long = "secret")]
+        secret_keys: Vec<String>,
+        #[arg(long)]
+        no_obscure: bool,
+        #[arg(long)]
+        rclone_binary: Option<PathBuf>,
     },
 
     /// Authorize a Google Drive account via system browser `OAuth2` PKCE loopback flow.
@@ -1008,6 +1145,19 @@ async fn run_command(cli: Cli) -> DriveQuiltResult<()> {
                 .await
             }
         },
+        Commands::Rclone { command } => match command {
+            RcloneCommands::Status { binary } => {
+                Box::pin(rclone_cmds::cmd_rclone_status(binary.as_deref(), json)).await
+            }
+            RcloneCommands::Backends { filter, binary } => {
+                Box::pin(rclone_cmds::cmd_rclone_backends(
+                    binary.as_deref(),
+                    filter.as_deref(),
+                    json,
+                ))
+                .await
+            }
+        },
         Commands::Sync { command } => match command {
             SyncCommands::List => {
                 sync_cmds::cmd_sync_list(&config_path, cli.db.as_deref(), json).await
@@ -1123,6 +1273,145 @@ async fn run_command(cli: Cli) -> DriveQuiltResult<()> {
             }
             SyncCommands::Delete { pair_id } => {
                 sync_cmds::cmd_sync_delete(&config_path, cli.db.as_deref(), &pair_id, json).await
+            }
+            SyncCommands::Schedule {
+                pair_id,
+                interval_secs,
+                watch,
+                debounce_secs,
+                backend,
+                keep,
+                max_age_days,
+                verify,
+                max_retries,
+            } => {
+                let mapped_backend = match backend {
+                    BackupBackendArg::Native => drivequilt_sync::BackupEngineBackend::Native,
+                    BackupBackendArg::Rclone => drivequilt_sync::BackupEngineBackend::Rclone,
+                };
+                Box::pin(backup_cmds::cmd_sync_schedule(
+                    &backup_cmds::ScheduleParams {
+                        db_override: cli.db.as_deref(),
+                        pair_id: &pair_id,
+                        interval_secs,
+                        watch,
+                        debounce_secs,
+                        backend: mapped_backend,
+                        keep_versions: keep,
+                        max_age_days,
+                        verify_after: verify,
+                        max_retries,
+                        json,
+                    },
+                ))
+                .await
+            }
+            SyncCommands::Unschedule { pair_id } => {
+                Box::pin(backup_cmds::cmd_sync_unschedule(
+                    cli.db.as_deref(),
+                    &pair_id,
+                    json,
+                ))
+                .await
+            }
+            SyncCommands::Schedules => {
+                Box::pin(backup_cmds::cmd_sync_schedules(cli.db.as_deref(), json)).await
+            }
+            SyncCommands::Daemon { once, poll_secs } => {
+                Box::pin(backup_cmds::cmd_sync_daemon(
+                    &config_path,
+                    cli.db.as_deref(),
+                    once,
+                    poll_secs,
+                    json,
+                ))
+                .await
+            }
+            SyncCommands::Snapshots { pair_id, limit } => {
+                Box::pin(backup_cmds::cmd_sync_snapshots(
+                    cli.db.as_deref(),
+                    &pair_id,
+                    limit,
+                    json,
+                ))
+                .await
+            }
+            SyncCommands::SnapshotCreate {
+                pair_id,
+                label,
+                deep_hash,
+            } => {
+                Box::pin(backup_cmds::cmd_sync_snapshot_create(
+                    &config_path,
+                    cli.db.as_deref(),
+                    &pair_id,
+                    label.as_deref(),
+                    deep_hash,
+                    json,
+                ))
+                .await
+            }
+            SyncCommands::SnapshotVerify { snapshot_id, deep } => {
+                Box::pin(backup_cmds::cmd_sync_snapshot_verify(
+                    &config_path,
+                    cli.db.as_deref(),
+                    &snapshot_id,
+                    deep,
+                    json,
+                ))
+                .await
+            }
+            SyncCommands::SnapshotPrune {
+                pair_id,
+                keep,
+                max_age_days,
+            } => {
+                Box::pin(backup_cmds::cmd_sync_snapshot_prune(
+                    &config_path,
+                    cli.db.as_deref(),
+                    &pair_id,
+                    keep,
+                    max_age_days,
+                    json,
+                ))
+                .await
+            }
+            SyncCommands::Restore {
+                snapshot_id,
+                to,
+                path,
+                conflict,
+                dry_run,
+                no_verify,
+            } => {
+                let conflict_mode = match conflict {
+                    RestoreConflictArg::Rename => drivequilt_sync::RestoreConflictMode::Rename,
+                    RestoreConflictArg::Skip => drivequilt_sync::RestoreConflictMode::Skip,
+                    RestoreConflictArg::Overwrite => {
+                        drivequilt_sync::RestoreConflictMode::Overwrite
+                    }
+                };
+                Box::pin(backup_cmds::cmd_sync_restore(&backup_cmds::RestoreParams {
+                    config_path: &config_path,
+                    db_override: cli.db.as_deref(),
+                    snapshot_id: &snapshot_id,
+                    target_dir: &to,
+                    path_filter: path.as_deref(),
+                    conflict_mode,
+                    dry_run,
+                    no_verify,
+                    json,
+                }))
+                .await
+            }
+            SyncCommands::Restores { pair_id, limit } => {
+                Box::pin(backup_cmds::cmd_sync_restores(
+                    cli.db.as_deref(),
+                    &pair_id,
+                    limit,
+                    json,
+                ))
+                .await
             }
         },
         Commands::Vault { command } => match command {
@@ -1620,6 +1909,27 @@ async fn cmd_provider(
             allow_insecure_plaintext,
             json,
         ),
+        ProviderCommands::AddRclone {
+            id,
+            backend,
+            root,
+            name,
+            options,
+            secret_keys,
+            no_obscure,
+            rclone_binary,
+        } => rclone_cmds::cmd_add_rclone(&rclone_cmds::AddRcloneParams {
+            config_path,
+            id: &id,
+            backend: &backend,
+            root: &root,
+            name: name.as_deref(),
+            options: &options,
+            secret_keys: &secret_keys,
+            no_obscure,
+            rclone_binary,
+            json,
+        }),
         ProviderCommands::Login { id } | ProviderCommands::Reconnect { id } => {
             cmd_provider_login(config_path, &id, json).await
         }
@@ -2088,17 +2398,45 @@ async fn cmd_doctor(config_path: &std::path::Path, json: bool) -> DriveQuiltResu
     }
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    // Windows defaults to a 1 MiB main-thread stack; debug builds of Clap's
+    // generated subcommand tree and async entry frames can exceed 1 MiB.
+    let builder = std::thread::Builder::new()
+        .name("drivequilt-cli".to_owned())
+        .stack_size(8 * 1024 * 1024);
+    let handle = match builder.spawn(run_main) {
+        Ok(h) => h,
+        Err(err) => {
+            let mut stderr = std::io::stderr().lock();
+            let _ = writeln!(stderr, "error: failed to launch CLI runtime: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    handle.join().unwrap_or(ExitCode::FAILURE)
+}
+
+fn run_main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
 
     let cli = Cli::parse();
-    // Keep the command workflow on the heap instead of embedding its complete
-    // future in Tokio's entry future on the smaller Windows main-thread stack.
-    match Box::pin(run_command(cli)).await {
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(8 * 1024 * 1024)
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            let mut stderr = std::io::stderr().lock();
+            let _ = writeln!(stderr, "error: failed to initialize async runtime: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    // Keep the command workflow on the heap for bounded stack frames.
+    match rt.block_on(Box::pin(run_command(cli))) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             tracing::debug!(error = %err, "command failed");

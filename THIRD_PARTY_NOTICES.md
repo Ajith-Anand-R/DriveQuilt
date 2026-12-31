@@ -90,3 +90,36 @@ SOFTWARE.
 - **Crate:** https://crates.io/crates/trash (`5.4.2`)
 - **License:** MIT
 - **Usage:** Non-Windows cross-platform Recycle Bin support in `drivequilt_native_ops`
+
+---
+
+## rclone (Optional Supervised Loopback RC Engine)
+
+- **Repository:** https://github.com/rclone/rclone
+- **Pinned tag & commit:** `v1.75.2` (`be8d6044eacb843b74d335db0c5fbe09222031fe`)
+- **License:** MIT
+- **Integration:** Optional external binary built via `scripts/build_rclone.ps1` / `scripts/build_rclone.sh` and supervised over authenticated loopback HTTP (`127.0.0.1`) with `--config NUL|/dev/null` in `crates/drivequilt_storage/src/rclone/` (ADR-0010). Zero Go source or binaries committed into this repository.
+
+```text
+MIT License
+
+Copyright (C) 2012 by Nick Craig-Wood http://www.craig-wood.com/nick/
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

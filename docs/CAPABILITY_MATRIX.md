@@ -67,7 +67,7 @@ engines to its actual runtime status, desktop UI access, and verified test statu
 | Project | License | Verdict | Rationale |
 | --- | --- | --- | --- |
 | **Czkawka** | MIT | **Not vendored (redundant)** | Full `czkawka_core` pulls git deps (`audia`/`vidia`) and heavy media decoding libs. Exact duplicate detection is already covered by DriveQuilt's cross-provider `BLAKE3` **Duplicates** view (`drivequilt_metadata` + `drivequilt_transfer`) and vendored `rf-win-ops::duplicates`. |
-| **Rclone** | MIT (Go) | **Deferred** | Requires bundling an external Go binary / C-ABI sidecar (`librclone`). Current OpenDAL providers cover S3/B2/OneDrive/Dropbox/WebDAV/SFTP/FTP/HTTP natively with zero external binaries. Revisit only if niche providers (e.g., Mega, Proton, pCloud) are prioritized. |
+| **Rclone** | MIT (Go) | **Integrated (Loopback RC, ADR-0010)** | Supervised, lazy, loopback-only (`127.0.0.1`) `rclone rcd` bridge with per-session CSPRNG Basic Auth, `--config NUL|/dev/null` (zero plaintext files), `.no_proxy()`, and full `StorageProvider` contract in `drivequilt_storage::rclone`. Unlocks 70+ cloud backends + `sync/copy`, `sync/sync`, and `operations/check`. Build script pinned to `v1.75.2` (`scripts/build_rclone.{ps1,sh}`). |
 | **FreeFileSync** | GPL-3.0 | **Excluded** | License incompatible with `MIT OR Apache-2.0`. |
 | **Arke** | AGPL-3.0 | **Excluded** | License incompatible with `MIT OR Apache-2.0`. |
 | **Cryptomator** | GPL-3.0 (Java) | **Excluded** | License & runtime incompatible; DriveQuilt provides native Rust `drivequilt_crypto` (Argon2id + ChaCha20-Poly1305). |
@@ -85,3 +85,18 @@ engines to its actual runtime status, desktop UI access, and verified test statu
 | `vendor/glint-query` | 0 | **35/35 pass** | — |
 | `vendor/glint-num` | 0 | **3/3 pass** | — |
 | `vendor/rf-core-lite` | 0 | **210/210 pass** | — |
+
+## 7. Automatic Backup, Recovery & RustyFiles Community Add-on (2026-12-31)
+
+| Capability | Module / Script | Status | Notes |
+| --- | --- | --- | --- |
+| Immutable content-addressed versioned backups (`BLAKE3`) | `drivequilt_sync::recovery` | **Integrated & Proven** | Stores blobs under `<archive_prefix>/versions/<shard>/<blake3>`; unchanged files deduplicate automatically; v1/v2/v3 verified independently recoverable. |
+| Preserve previous remote version on backup push | `drivequilt_sync::engine` | **Integrated** | Archives existing remote file into immutable version store before updating live mirror path. |
+| In-process `sd-fs-watcher` → `BackupScheduler` + reconnects | `apps/desktop/src/backup_service.rs` | **Integrated** | Watches enabled pairs recursively, detects overdue schedules on startup, and queues checks on offline→online destination reconnect. |
+| Dedicated **Protection** launch mode (`--mode protection`) | `apps/desktop/src/views/protection.rs` | **Integrated (GUI Verified)** | Live Windows launch verified (`Title='DriveQuilt — Protection'`, `Responding=True`). |
+| RustyFiles `look.json` v1 live appearance follower | `apps/desktop/src/addon_look.rs` | **Integrated & Tested** | Reads `RUSTYFILES_LOOK` or `<exe>/../../look.json`, ignores unknown keys, retains last good snapshot on error. |
+| Single-instance lock & `--uninstall` cleanup | `apps/desktop/src/single_instance.rs` | **Integrated (Live Verified)** | Second launch exits `0` while primary runs; `--uninstall` stops primary cleanly and exits `0`. |
+| RustyFiles add-on ZIP packager & CI workflow | `scripts/package_addon.ps1`, `.github/workflows/addon-release.yml` | **Verified Locally** | Top-level `drivequilt.exe` ZIP (`15.28 MiB`, SHA-256 verified); public CI tag release required before catalogue PR. |
+| Live source-run dev auto-rebuild (`cargo-watch`) | `scripts/dev_watch.ps1` | **Ready** | `cargo-watch v8.5.3` installed; supports Explorer, `-Protection`, and `-Release`. |
+| Windows system tray icon | — | **Pending** | Not yet wired. |
+| GUI `rclone` account setup modal | CLI complete (`provider add-rclone`) | **Pending** | CLI stores secrets strictly in OS keyring; GUI wizard pending. |

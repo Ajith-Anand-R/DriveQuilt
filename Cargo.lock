@@ -1736,6 +1736,7 @@ name = "drivequilt_cli"
 version = "0.1.0-alpha.5"
 dependencies = [
  "assert_cmd",
+ "async-trait",
  "clap",
  "drivequilt_auth",
  "drivequilt_core",
@@ -1798,6 +1799,8 @@ dependencies = [
 name = "drivequilt_desktop"
 version = "0.1.0-alpha.5"
 dependencies = [
+ "async-trait",
+ "blake3",
  "drivequilt_archive",
  "drivequilt_auth",
  "drivequilt_core",
@@ -1827,6 +1830,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -1931,6 +1935,7 @@ version = "0.1.0-alpha.5"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.23.1",
  "blake3",
  "bytes",
  "criterion",
@@ -1993,11 +1998,13 @@ dependencies = [
 name = "drivequilt_sync"
 version = "0.1.0-alpha.5"
 dependencies = [
+ "async-trait",
  "blake3",
  "drivequilt_core",
  "drivequilt_metadata",
  "drivequilt_storage",
  "drivequilt_testkit",
+ "futures",
  "globset",
  "rusqlite",
  "serde",
