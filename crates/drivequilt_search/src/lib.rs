@@ -1,13 +1,17 @@
 //! Structured query parser and paginated `SQLite` FTS5 global search engine for `DriveQuilt`.
 
+mod content;
 mod engine;
+mod fuzzy;
 mod query;
 mod typos;
 
+pub use content::{ContentMatch, ContentSearchOptions, search_content};
 pub use engine::{
     DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, RANK_CANDIDATE_WINDOW, SearchEngine, SearchHit, SearchPage,
     execute_search_blocking, execute_search_on_conn,
 };
+pub use fuzzy::{bounded_damerau_distance, score_filename};
 pub use query::{ParsedQuery, SearchError, SearchResult, SizeFilter, SizeOp};
 pub use typos::{MAX_NEAR, typo_edit_budget};
 
