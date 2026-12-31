@@ -8,6 +8,7 @@
 
 mod placement;
 mod scheduler;
+mod source_guard;
 
 pub use placement::{
     CopyDestinationPreview, CopyDestinationState, CopyPlacementPreview, enqueue_copy_placement,

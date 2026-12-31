@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Legacy move source checks (2026-12-31)
+
+- Cross-provider moves now capture source identity/version metadata before copy,
+  then re-stat, fully re-hash and re-stat the source after durable destination
+  verification. Changed sources, read/stat failures and cancellation prevent
+  deletion. Same-size edits with restored timestamps are covered by regression.
+- This costs an extra source read and narrows concurrent-edit exposure. Atomic
+  conditional removal remains unresolved; managed placement stays copy-only.
+
 ### Reviewed copy placement (2026-12-31)
 
 - Added non-destructive Manage Copies preflight to explorer details/context menus,

@@ -171,6 +171,101 @@ async fn verified_cross_provider_move_persists_hash_and_deletes_source() {
 }
 
 #[tokio::test]
+async fn move_rechecks_source_after_durable_verification_before_removal() {
+    for scenario in ["same-size-edit", "removed", "cancelled", "read-failure"] {
+        let tmp = TempDir::new().expect("temp");
+        let root = tmp.path().join("source");
+        std::fs::create_dir(&root).expect("mkdir");
+        let source_file = root.join("important.txt");
+        let original = b"original bytes";
+        std::fs::write(&source_file, original).expect("write fixture");
+        let modified = std::fs::metadata(&source_file)
+            .expect("metadata")
+            .modified()
+            .expect("time");
+        let local = Arc::new(
+            LocalFsProvider::new(ProviderId::new("source").expect("id"), "Source", &root)
+                .expect("local"),
+        );
+        let source = Arc::new(FaultInjectingProvider::new(local.clone()));
+        let target = Arc::new(
+            MemoryProvider::new(ProviderId::new("target").expect("id"), "Target").expect("memory"),
+        );
+        let registry = Arc::new(StorageRegistry::new());
+        registry.register(source.clone()).expect("source");
+        registry.register(target.clone()).expect("target");
+        let db = MetadataDb::open(tmp.path().join("journal.db"), true).expect("db");
+        let engine = TransferEngine::new(db.clone(), registry, fast_cfg());
+        let job = engine
+            .enqueue_virtual(
+                TransferOpKind::Move,
+                &VirtualPath::parse("/source/important.txt").expect("source path"),
+                &VirtualPath::parse("/target/saved.txt").expect("target path"),
+                OverwritePolicy::Fail,
+            )
+            .await
+            .expect("enqueue");
+        let cancel = CancellationToken::new();
+        let callback_cancel = cancel.clone();
+        let callback_source = source.clone();
+        let changed_path = source_file.clone();
+        let callback: drivequilt_transfer::JobEventCallback = Arc::new(move |_, state, _, _| {
+            if state != TransferJobState::Verifying {
+                return;
+            }
+            match scenario {
+                "same-size-edit" => {
+                    std::fs::write(&changed_path, b"modified bytes").expect("edit");
+                    std::fs::File::options()
+                        .write(true)
+                        .open(&changed_path)
+                        .expect("open")
+                        .set_modified(modified)
+                        .expect("restore timestamp");
+                }
+                "removed" => std::fs::remove_file(&changed_path).expect("remove fixture"),
+                "cancelled" => callback_cancel.cancel(),
+                "read-failure" => callback_source.set_fail_reads(true),
+                _ => unreachable!(),
+            }
+        });
+        let summary = engine
+            .run_until_idle(&cancel, Some(callback))
+            .await
+            .expect("run");
+        assert_eq!(summary.completed, 0, "{scenario}");
+        assert_eq!(
+            read_all_bytes(
+                target.as_ref(),
+                &ProviderPath::parse("saved.txt").expect("path")
+            )
+            .await
+            .expect("destination"),
+            original,
+            "{scenario}"
+        );
+        if scenario != "removed" {
+            let expected: &[u8] = if scenario == "same-size-edit" {
+                b"modified bytes"
+            } else {
+                original
+            };
+            assert_eq!(
+                std::fs::read(&source_file).expect("source retained"),
+                expected,
+                "{scenario}"
+            );
+        }
+        let saved = db
+            .get_transfer_job(job.id)
+            .await
+            .expect("journal")
+            .expect("job");
+        assert_ne!(saved.state, TransferJobState::Completed, "{scenario}");
+    }
+}
+
+#[tokio::test]
 async fn failed_move_preserves_source_and_exhausts_backon_retries() {
     let tmp = TempDir::new().expect("temp");
     let source_provider =

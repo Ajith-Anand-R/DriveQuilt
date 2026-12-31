@@ -34,3 +34,19 @@ target created during the operation. Other adapters remain excluded from managed
 placement until their commit guarantees are tested. This is not certification of
 all legacy cloud writes. No duplicate cleanup, source deletion, backup removal or
 storage reclamation is performed by these APIs.
+
+## Legacy move source revalidation
+
+The transfer scheduler captures source metadata before copying. After destination
+verification and durable `verifying` journal persistence, it checks the original
+path, kind, size, modification time, file ID and ETag, re-reads the entire source
+with BLAKE3, and checks metadata again. A changed source, failed read/stat or
+cancellation prevents source deletion. The verified destination is retained.
+Even an edit preserving size and timestamp must pass the fresh content check.
+
+This adds one full source read to a successful cross-provider move. It narrows
+the concurrent-edit window but does not provide an atomic compare-and-delete:
+another process can still modify or replace the source after the final check.
+Provider-specific conditional deletion or a recoverable retention design remains
+necessary before certifying concurrent-edit safety. Managed placement remains
+copy-only, and no automated duplicate removal is enabled.

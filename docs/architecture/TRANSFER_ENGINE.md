@@ -85,6 +85,14 @@ generic cloud adapters' ordinary upload/copy paths against all concurrent writes
 
 ## Retry & Backoff Policy
 
+Legacy cross-provider moves capture source metadata before copy and revalidate
+identity/version, full content digest and metadata after destination verification
+is durably journaled, immediately before source deletion. Read/stat failures,
+changes and cancellation stop removal and retain the destination. Successful
+moves now incur an additional full source read. This is a bounded streaming
+check, not atomic conditional deletion; a final check-to-delete race remains
+tracked as DQ-029. Managed placement does not enable move/removal operations.
+
 - **Retryable:** HTTP 408, 429, 500, 502, 503, 504; transient TCP resets/timeouts. Always honor `Retry-After` header first (critical for OneDrive & Dropbox!).
 - **Non-retryable (pause/fail fast):** HTTP 401/403 (after single token refresh), 404 source missing, `InsufficientQuota`, path/validation errors, checksum mismatch.
 - **Backoff:** Decorrelated exponential backoff with cap (e.g., 1s -> 2s -> 4s ... max 5 min) and explicit max retries.

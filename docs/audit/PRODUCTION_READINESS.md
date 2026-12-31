@@ -8,8 +8,10 @@ The original 24-finding counts are historical. Follow-up review for Manage Copie
 identified additional data-safety requirements in
 [DQ-025–DQ-029](ISSUE_REGISTER.md#follow-up-findings-2026-12-31-outside-the-historical-counts-above).
 Local no-replace streaming commit, stream byte-count checks and CLI startup were
-corrected. Cloud adapter conditional-create contracts and source-version guarding
-before legacy move deletion still need remediation. Managed copy placement is
+corrected. Legacy moves now revalidate source metadata and full content after
+durable destination verification, but the final check-to-delete race remains.
+Cloud conditional-create contracts and atomic conditional removal or recoverable
+retention still need remediation. Managed copy placement is
 restricted to destination adapters exposing verified no-replace writers and never
 deletes source files. These are implementation gates, not merely missing live
 credentials; do not infer production clearance from the historical audit counts.

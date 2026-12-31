@@ -69,3 +69,38 @@ operations with other development work running, not isolated hardware reference
 results or cold-cache measurements. No performance improvement over an earlier
 implementation is claimed. Raw final output:
 `target/implementation-checks/placement-benchmark-final.log`.
+
+## Legacy move with fresh source verification
+
+Command (exit 0):
+
+```text
+cargo bench -p drivequilt_transfer --bench verified_move -- --warm-up-time 1 --measurement-time 3 --sample-size 30
+```
+
+Same Windows machine/compiler as above. The new transfer benchmark uses the
+existing workspace Criterion dependency only for development; it adds no
+production dependency, executable size or runtime memory cost. Criterion is
+already permitted by the workspace dependency/license policy and was built with
+the current toolchain; minimum-toolchain execution was not separately repeated.
+
+Two generated local roots and a temporary SQLite journal are prepared outside
+timing. Each iteration writes the generated source fixture, enqueues a real move,
+runs the scheduler through destination copy/hash verification and durable
+`verifying` persistence, performs fresh pre/post metadata and full source hash
+checks, deletes the source, journals completion, and removes the generated
+destination. Fixture reset and destination cleanup are included in timing;
+completed journal rows accumulate during the run. Any iteration failure exits
+nonzero rather than producing success measurements.
+
+| File size | Criterion mean estimate | 95% confidence interval | Estimated logical throughput |
+| ---: | ---: | ---: | ---: |
+| 1 KiB | 15.374 ms | 14.582–16.236 ms | 65.047 KiB/s |
+| 1 MiB | 28.810 ms | 27.954–29.829 ms | 34.710 MiB/s |
+
+Thirty samples per size, warm repeated local I/O. These are full workflow costs,
+not isolated hash overhead, cold-cache latency, cloud performance or a comparison
+against the old unguarded implementation. Criterion's automatic comparison to
+an earlier development run is not an old/new implementation experiment. No
+speed improvement is claimed. Raw final output:
+`target/implementation-checks/move-guard-benchmark-final.log`.

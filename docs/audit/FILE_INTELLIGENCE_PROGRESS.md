@@ -193,3 +193,43 @@ physical alias/shared-quota identity, backup protection controls, safe removal,
 offline desired placement, pagination, resumable verification, navigation,
 analytics, and full integration/release acceptance. No new production dependency
 or external source code was added for this slice.
+
+## Legacy move source revalidation — 2026-12-31
+
+Added pre-copy source metadata capture and fresh source checks after destination
+verification is durably journaled. Before deletion the scheduler compares kind,
+path, size, modification time, file ID and ETag, re-reads the entire source with
+BLAKE3, compares the verified copy digest, then checks metadata and cancellation
+again. Copy/replicate jobs do not incur these extra source reads. No provider
+capability gate was weakened and managed placement remains copy-only.
+
+The real scheduler regression mutates a generated local source from the durable
+`verifying` callback: same-size edit with restored modification time, source
+removal, cancellation and source read failure. No case completes or deletes the
+remaining source; the verified destination retains original bytes. The unchanged
+move success case still removes its generated source after verification. A unit
+regression covers changed file ID, ETag, kind, size, path and missing version.
+
+DQ-029 remains **partially remediated**. These checks detect changes before/during
+the extra verification read, but cannot atomically couple the final comparison
+to deletion. Provider-specific conditional deletion or recoverable retention,
+and destination mutation/recovery considerations, remain required for production
+concurrent-edit safety. Do not extend managed placement to move/removal on this
+basis. DQ-026 cloud conditional-create contracts also remain open.
+
+All seven required quality commands exited 0. `cargo test --workspace` reported
+**175 passed, 4 existing ignored large-file tests**; `cargo audit` retained seven
+previously allowed warnings. Raw outputs:
+`target/implementation-checks/move-guard-final-{fmt,clippy,check,test,doc,deny,audit}.log`.
+Focused transfer integration tests also passed (5/5). An initial function-length
+lint was resolved by extracting journal persistence; benchmark diagnostics were
+corrected to explicitly fail on errors without adding lint suppressions.
+
+The full local move Criterion benchmark exited 0 with generated 1 KiB/1 MiB
+fixtures, including reset, real queue/journal operations, destination verification,
+fresh source validation and cleanup. Mean estimates were 15.374 ms / 28.810 ms on
+the documented Windows machine, with no speedup or cold/cloud claim. See
+`docs/performance/CACHED_COPY_LOOKUP.md` and
+`target/implementation-checks/move-guard-benchmark-final.log`.
+Criterion is an existing workspace dev-only dependency, now used by the transfer
+benchmark too; no production dependency or third-party source was added.

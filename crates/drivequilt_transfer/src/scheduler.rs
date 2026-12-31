@@ -450,6 +450,12 @@ impl TransferEngine {
                 let (source_provider, src_rel) = self.registry.resolve(&src_vp)?;
                 let (target_provider, dst_rel) = self.registry.resolve(&dst_vp)?;
 
+                let move_source = if job.op_kind == TransferOpKind::Move {
+                    Some(source_provider.stat(&src_rel).await?)
+                } else {
+                    None
+                };
+
                 let summary = copy_between_providers_checked(
                     TransferEndpoint {
                         provider: source_provider.as_ref(),
@@ -479,25 +485,17 @@ impl TransferEngine {
                             actual: "none returned".to_owned(),
                         });
                     };
-                    self.db
-                        .update_transfer_job(
-                            job.id.clone(),
-                            TransferJobState::Verifying,
-                            Some(summary.bytes_transferred),
-                            summary.bytes_transferred,
-                            Some(hex.clone()),
-                            None,
-                            job.retry_count,
-                            None,
+                    self.journal_move_verification(job, summary.bytes_transferred, hex, on_event)
+                        .await?;
+                    if let Some(original) = move_source.as_ref() {
+                        crate::source_guard::revalidate_move_source(
+                            source_provider.as_ref(),
+                            original,
+                            hex,
+                            self.cfg.buffer_size,
+                            cancel,
                         )
                         .await?;
-                    if let Some(cb) = on_event {
-                        cb(
-                            &job.id,
-                            TransferJobState::Verifying,
-                            summary.bytes_transferred,
-                            Some(summary.bytes_transferred),
-                        );
                     }
                     source_provider.delete_file(&src_rel).await?;
                 }
@@ -538,6 +536,31 @@ impl TransferEngine {
                 Ok((summary.bytes_transferred, summary.checksum.map(|c| c.value)))
             }
         }
+    }
+
+    async fn journal_move_verification(
+        &self,
+        job: &TransferJobRecord,
+        bytes: u64,
+        hash: &str,
+        on_event: Option<&JobEventCallback>,
+    ) -> DriveQuiltResult<()> {
+        self.db
+            .update_transfer_job(
+                job.id.clone(),
+                TransferJobState::Verifying,
+                Some(bytes),
+                bytes,
+                Some(hash.to_owned()),
+                None,
+                job.retry_count,
+                None,
+            )
+            .await?;
+        if let Some(callback) = on_event {
+            callback(&job.id, TransferJobState::Verifying, bytes, Some(bytes));
+        }
+        Ok(())
     }
 
     async fn handle_job_failure(
