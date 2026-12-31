@@ -41,6 +41,13 @@ Source: "..\..\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "INSTALL.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\vendor\glint-index\LICENSE"; DestDir: "{app}\vendor-licenses"; DestName: "glint-index-LICENSE"; Flags: ignoreversion
+Source: "..\..\vendor\glint-num\LICENSE"; DestDir: "{app}\vendor-licenses"; DestName: "glint-num-LICENSE"; Flags: ignoreversion
+Source: "..\..\vendor\glint-query\LICENSE"; DestDir: "{app}\vendor-licenses"; DestName: "glint-query-LICENSE"; Flags: ignoreversion
+Source: "..\..\vendor\rf-archive\LICENSE"; DestDir: "{app}\vendor-licenses"; DestName: "rf-archive-LICENSE"; Flags: ignoreversion
+Source: "..\..\vendor\rf-core-lite\LICENSE"; DestDir: "{app}\vendor-licenses"; DestName: "rf-core-lite-LICENSE"; Flags: ignoreversion
+Source: "..\..\vendor\rf-win-ops\LICENSE"; DestDir: "{app}\vendor-licenses"; DestName: "rf-win-ops-LICENSE"; Flags: ignoreversion
+Source: "..\..\vendor\sd-fs-watcher\LICENSE"; DestDir: "{app}\vendor-licenses"; DestName: "sd-fs-watcher-LICENSE"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"

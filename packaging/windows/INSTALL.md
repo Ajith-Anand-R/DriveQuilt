@@ -5,7 +5,12 @@
 
 > **Code Signing Notice:** This release candidate binary is **not digitally signed**. Windows SmartScreen may display an "Unknown publisher" prompt on first launch. Verify the SHA-256 checksum below before running.
 
-## Option 1: Portable Usage (Zero Installation)
+## Option 1: Compiled Windows Installer (Recommended — No Admin Required)
+
+Run `DriveQuilt-0.1.0-alpha.5-x64-Setup.exe` (built with official Inno Setup 6.7.3).
+It installs per-user into `%LOCALAPPDATA%\Programs\DriveQuilt`, creates Start Menu (and optional Desktop) shortcuts, bundles all 7 vendored upstream licenses, preserves existing configuration on upgrade, and registers in **Settings → Apps → Installed apps**.
+
+## Option 2: Portable Usage (Zero Installation)
 
 1. Extract `DriveQuilt-0.1.0-alpha.5-x86_64-pc-windows-msvc-portable.zip` to any folder.
 2. Verify checksum in PowerShell:
