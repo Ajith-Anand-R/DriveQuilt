@@ -691,7 +691,10 @@ fn copy_batch_via_rf(
 
     if let Err(e) = std::fs::create_dir_all(exact(dest_dir)) {
         return BatchCopyReport {
-            failures: vec![(dest_dir.to_path_buf(), format!("create destination dir: {e}"))],
+            failures: vec![(
+                dest_dir.to_path_buf(),
+                format!("create destination dir: {e}"),
+            )],
             ..BatchCopyReport::default()
         };
     }
