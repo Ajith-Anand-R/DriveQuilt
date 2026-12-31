@@ -1,6 +1,13 @@
 [workspace]
 resolver = "2"
 members = [
+    "vendor/glint-num",
+    "vendor/glint-query",
+    "vendor/glint-index",
+    "vendor/rf-archive",
+    "vendor/rf-core-lite",
+    "vendor/rf-win-ops",
+    "vendor/sd-fs-watcher",
     "crates/drivequilt_core",
     "crates/drivequilt_native_ops",
     "crates/drivequilt_native_index",

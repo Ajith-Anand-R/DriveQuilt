@@ -1,0 +1,14 @@
+[package]
+name = "glint-query"
+description = "Vendored verbatim from shadijhade/glint (fec9eff0b8e8d724f9807c3b04ad52c514875dd5) — MIT License."
+version = "1.2.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+
+[dependencies]
+glint-num = { path = "../glint-num" }
+thiserror = "2"
+
+[lints]
