@@ -616,4 +616,11 @@ impl FileIndex {
         };
         glint_index::snapshot::save(snapshot_path, &tree, &meta).map_err(|e| e.to_string())
     }
+
+    /// Loads a persisted `glint_index::tree::Tree` snapshot via vendored `glint_index::snapshot::load`.
+    pub fn load_glint_snapshot(
+        snapshot_path: &Path,
+    ) -> Result<(glint_index::tree::Tree, glint_index::snapshot::Meta), String> {
+        glint_index::snapshot::load(snapshot_path).map_err(|e| e.to_string())
+    }
 }
