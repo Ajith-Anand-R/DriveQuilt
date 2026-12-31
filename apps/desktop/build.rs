@@ -149,11 +149,10 @@ fn build_multi_size_ico(sizes: &[u32]) -> Vec<u8> {
 }
 
 fn build_dib_frame(size: u32) -> Vec<u8> {
-    let w = size as usize;
-    let h = size as usize;
-    let mask_stride = (w.div_ceil(32)) * 4;
-    let xor_size = w * h * 4;
-    let and_size = mask_stride * h;
+    let dim = size as usize;
+    let mask_stride = (dim.div_ceil(32)) * 4;
+    let xor_size = dim * dim * 4;
+    let and_size = mask_stride * dim;
     let mut buf = Vec::with_capacity(40 + xor_size + and_size);
 
     // BITMAPINFOHEADER (40 bytes)
@@ -166,43 +165,45 @@ fn build_dib_frame(size: u32) -> Vec<u8> {
     buf.extend_from_slice(&(u32::try_from(xor_size + and_size).unwrap_or(0)).to_le_bytes());
     buf.extend_from_slice(&[0u8; 16]);
 
-    // Bottom-up BGRA pixels matching DriveQuilt's teal geometric quilt emblem.
-    let mut rgba = vec![[0u8; 4]; w * h];
-    let tiles = [
-        (0.09, 0.09, 0.45, 0.45, [0x14u8, 0xB8, 0xA6, 0xFF]),
-        (0.55, 0.09, 0.91, 0.45, [0x14, 0xB8, 0xA6, 0xCC]),
-        (0.09, 0.55, 0.45, 0.91, [0x14, 0xB8, 0xA6, 0xCC]),
-        (0.55, 0.55, 0.91, 0.91, [0x0D, 0x94, 0x88, 0xAA]),
+    // Bottom-up BGRA pixels matching DriveQuilt's teal geometric quilt emblem (integer percentages).
+    let mut rgba = vec![[0u8; 4]; dim * dim];
+    let tiles: [(usize, usize, usize, usize, [u8; 4]); 4] = [
+        (9, 9, 45, 45, [0x14u8, 0xB8, 0xA6, 0xFF]),
+        (55, 9, 91, 45, [0x14, 0xB8, 0xA6, 0xCC]),
+        (9, 55, 45, 91, [0x14, 0xB8, 0xA6, 0xCC]),
+        (55, 55, 91, 91, [0x0D, 0x94, 0x88, 0xAA]),
     ];
-    for (fx0, fy0, fx1, fy1, col) in tiles {
-        let x0 = ((w as f64) * fx0).floor() as usize;
-        let y0 = ((h as f64) * fy0).floor() as usize;
-        let x1 = ((w as f64) * fx1).ceil() as usize;
-        let y1 = ((h as f64) * fy1).ceil() as usize;
-        for y in y0..y1.min(h) {
-            for x in x0..x1.min(w) {
-                let corner = (x == x0 || x + 1 == x1) && (y == y0 || y + 1 == y1) && w >= 24;
+    for (px0, py0, px1, py1, col) in tiles {
+        let x0 = (dim * px0) / 100;
+        let y0 = (dim * py0) / 100;
+        let x1 = (dim * px1).div_ceil(100).min(dim);
+        let y1 = (dim * py1).div_ceil(100).min(dim);
+        for row in y0..y1 {
+            for col_idx in x0..x1 {
+                let corner = (col_idx == x0 || col_idx + 1 == x1)
+                    && (row == y0 || row + 1 == y1)
+                    && dim >= 24;
                 if !corner {
-                    rgba[y * w + x] = col;
+                    rgba[row * dim + col_idx] = col;
                 }
             }
         }
     }
     // Center emerald accent dot inside the lower-right tile.
-    let dx0 = ((w as f64) * 0.65).floor() as usize;
-    let dy0 = ((h as f64) * 0.65).floor() as usize;
-    let dx1 = ((w as f64) * 0.81).ceil() as usize;
-    let dy1 = ((h as f64) * 0.81).ceil() as usize;
-    for y in dy0..dy1.min(h) {
-        for x in dx0..dx1.min(w) {
-            rgba[y * w + x] = [0x5E, 0xEA, 0xD4, 0xFF];
+    let dx0 = (dim * 65) / 100;
+    let dy0 = (dim * 65) / 100;
+    let dx1 = (dim * 81).div_ceil(100).min(dim);
+    let dy1 = (dim * 81).div_ceil(100).min(dim);
+    for row in dy0..dy1 {
+        for col_idx in dx0..dx1 {
+            rgba[row * dim + col_idx] = [0x5E, 0xEA, 0xD4, 0xFF];
         }
     }
 
-    for y in (0..h).rev() {
-        for x in 0..w {
-            let [r, g, b, a] = rgba[y * w + x];
-            buf.extend_from_slice(&[b, g, r, a]);
+    for row in (0..dim).rev() {
+        for col_idx in 0..dim {
+            let [red, green, blue, alpha] = rgba[row * dim + col_idx];
+            buf.extend_from_slice(&[blue, green, red, alpha]);
         }
     }
     // AND mask (all 0s; alpha channel controls transparency).

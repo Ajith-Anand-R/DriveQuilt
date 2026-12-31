@@ -321,6 +321,7 @@ fn volume_key(p: &Path) -> String {
 }
 
 /// Copies one file using `CopyFile2` with atomic temp-swap replace and optional `BLAKE3` verify.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn copy_file(
     src: &Path,
     dst: &Path,
@@ -464,6 +465,7 @@ pub(crate) fn copy_file(
 }
 
 /// Moves a file or directory: instant same-volume rename first, otherwise verified cross-volume copy + delete.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn move_path(
     src: &Path,
     dst: &Path,

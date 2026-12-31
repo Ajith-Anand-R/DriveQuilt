@@ -364,7 +364,7 @@ fn locked_file_move_returns_error_without_losing_source() {
     std::fs::write(&src, b"held open").expect("write");
 
     // Hold exclusive handle (share_mode = 0).
-    let _guard = std::fs::OpenOptions::new()
+    let lock_guard = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .share_mode(0)
@@ -378,6 +378,6 @@ fn locked_file_move_returns_error_without_losing_source() {
         !dst.exists(),
         "destination must not be created when locked move fails: {err}"
     );
-    drop(_guard);
+    drop(lock_guard);
     assert_eq!(std::fs::read(&src).expect("source intact"), b"held open");
 }
