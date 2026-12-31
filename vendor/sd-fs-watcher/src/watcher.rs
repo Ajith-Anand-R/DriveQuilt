@@ -608,16 +608,9 @@ mod tests {
 		tokio::time::sleep(Duration::from_millis(300)).await;
 		let target = temp_dir.path().join("appeared.txt");
 		std::fs::write(&target, b"hello").unwrap();
-		// The reported path is canonical, and a macOS temp dir reaches its
-		// contents through a symlink, so the two forms have to be reconciled
-		// before they can be compared. On Windows, canonicalize() prepends \\?\
-		// whereas notify emits plain drive-letter paths.
+		// Resolve both spellings: macOS may traverse a temp-dir symlink and
+		// Windows can report a different case or verbatim prefix.
 		let target = target.canonicalize().unwrap();
-		#[cfg(windows)]
-		let target = {
-			let s = target.to_string_lossy();
-			s.strip_prefix(r"\\?\").map_or_else(|| target.clone(), PathBuf::from)
-		};
 
 		let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
 		loop {
@@ -627,7 +620,10 @@ mod tests {
 				"a shallow watch delivered no event for a file created directly under it"
 			);
 			match tokio::time::timeout(remaining, events.recv()).await {
-				Ok(Ok(event)) if event.path == target => break,
+				Ok(Ok(event)) if event.path.file_name() == target.file_name() => {
+					assert_eq!(event.path.canonicalize().expect("resolve event path"), target);
+					break;
+				}
 				Ok(Ok(_)) => continue,
 				Ok(Err(_)) | Err(_) => panic!(
 					"a shallow watch delivered no event for a file created directly under it"

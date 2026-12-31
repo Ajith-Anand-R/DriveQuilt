@@ -103,6 +103,26 @@ mod tests {
         assert_eq!(recent[1].path, "/photos");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn glint_distinguishes_literal_backslashes_from_nested_paths() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let folder = dir.path().join("finance");
+        std::fs::create_dir(&folder).expect("mkdir");
+        let mut expected = [
+            folder.join("budget.pdf"),
+            dir.path().join(r"finance\budget.pdf"),
+        ];
+        for path in &expected {
+            std::fs::write(path, b"pdf").expect("write");
+        }
+        let idx = FileIndex::build_with_options(dir.path(), false, &|| false);
+        let mut hits = idx.search_glint("budget ext:pdf", 10).expect("search");
+        hits.sort();
+        expected.sort();
+        assert_eq!(hits, expected);
+    }
+
     #[test]
     fn vendored_glint_tree_query_and_snapshot_round_trip() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -155,8 +175,7 @@ mod tests {
         let glint_hits = idx
             .search_glint("budget ext:pdf size:>1kb", 10)
             .expect("search_glint");
-        assert_eq!(glint_hits.len(), 1);
-        assert!(glint_hits[0].ends_with("Budget_Q4.pdf"));
+        assert_eq!(glint_hits, [dir.path().join("finance/Budget_Q4.pdf")]);
         let idx_snap = dir.path().join("built.idx");
         idx.save_glint_snapshot(&idx_snap)
             .expect("save_glint_snapshot");

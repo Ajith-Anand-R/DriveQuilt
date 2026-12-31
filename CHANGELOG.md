@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- Glint search now returns native paths for nested files on Linux and macOS,
+  preserving literal backslashes in Unix filenames.
+- The desktop app polls tray actions only on Windows.
+
 ### Beta Optimization, System Tray, Graphical `rclone` Onboarding & Failure Verification (2026-12-31)
 
 - **Idle Memory & CPU Fix (`tiny-skia` default):** Removed `"wgpu"` from default `iced` features

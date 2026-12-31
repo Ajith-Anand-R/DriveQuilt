@@ -42,11 +42,7 @@ pub(crate) async fn cmd_stream(
         .map_err(|e| DriveQuiltError::Internal(e.to_string()))?;
 
     let url_with_token = handle.stream_url_with_token(&vp);
-    let opened = if open_player {
-        open::that_detached(url_with_token.as_str()).is_ok()
-    } else {
-        false
-    };
+    let opened = open_player && open::that_detached(url_with_token.as_str()).is_ok();
 
     let info = StreamSessionInfo {
         virtual_path: vp.to_string(),

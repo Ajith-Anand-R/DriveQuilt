@@ -3509,34 +3509,37 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
         Message::WatcherTick => {
             let mut tasks = Vec::new();
             // 0. Poll optional system tray menu actions and update live status.
-            let paused = crate::backup_service::is_paused();
-            let bsvc_now = crate::backup_service::status_snapshot();
-            let tray_label = if paused {
-                "Status: Protection Paused".to_owned()
-            } else {
-                format!(
-                    "Status: Active ({} watched, {} overdue)",
-                    bsvc_now.watched_roots, bsvc_now.overdue_count
-                )
-            };
-            crate::tray::update_status(&tray_label, paused);
-            for act in crate::tray::poll_actions() {
-                match act {
-                    crate::tray::TrayAction::OpenExplorer => {
-                        app.active_tab = NavTab::Files;
-                    }
-                    crate::tray::TrayAction::OpenProtection => {
-                        app.active_tab = NavTab::Protection;
-                        tasks.push(Task::perform(
-                            crate::sync_backend::load_sync_pairs(),
-                            Message::SyncLoaded,
-                        ));
-                    }
-                    crate::tray::TrayAction::TogglePause => {
-                        crate::backup_service::set_paused(!crate::backup_service::is_paused());
-                    }
-                    crate::tray::TrayAction::Exit => {
-                        return iced::exit();
+            #[cfg(windows)]
+            {
+                let paused = crate::backup_service::is_paused();
+                let bsvc_now = crate::backup_service::status_snapshot();
+                let tray_label = if paused {
+                    "Status: Protection Paused".to_owned()
+                } else {
+                    format!(
+                        "Status: Active ({} watched, {} overdue)",
+                        bsvc_now.watched_roots, bsvc_now.overdue_count
+                    )
+                };
+                crate::tray::update_status(&tray_label, paused);
+                for act in crate::tray::poll_actions() {
+                    match act {
+                        crate::tray::TrayAction::OpenExplorer => {
+                            app.active_tab = NavTab::Files;
+                        }
+                        crate::tray::TrayAction::OpenProtection => {
+                            app.active_tab = NavTab::Protection;
+                            tasks.push(Task::perform(
+                                crate::sync_backend::load_sync_pairs(),
+                                Message::SyncLoaded,
+                            ));
+                        }
+                        crate::tray::TrayAction::TogglePause => {
+                            crate::backup_service::set_paused(!crate::backup_service::is_paused());
+                        }
+                        crate::tray::TrayAction::Exit => {
+                            return iced::exit();
+                        }
                     }
                 }
             }

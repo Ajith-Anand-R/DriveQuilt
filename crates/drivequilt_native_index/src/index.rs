@@ -565,7 +565,7 @@ impl FileIndex {
     /// Executes a query directly through vendored `glint_query::parse` and `glint_index::tree::Tree::search`.
     pub fn search_glint(&self, query: &str, max_results: usize) -> Result<Vec<PathBuf>, String> {
         use glint_index::query::{Excludes, NameMatcher};
-        use glint_index::tree::{ROOT, Search};
+        use glint_index::tree::{FIRST_USER_RECORD, ROOT, Search};
 
         let parsed = glint_query::parse(query).map_err(|e| e.to_string())?;
         let matcher = NameMatcher::from_terms(parsed.names);
@@ -587,15 +587,17 @@ impl FileIndex {
             hidden: true,
             excludes: &excludes,
         });
-        let mut cache = HashMap::new();
         let limit = if max_results == 0 { 200 } else { max_results };
         let mut out = Vec::with_capacity(hits.len().min(limit));
         for id in hits.into_iter().take(limit) {
-            if let Some(rel_bytes) = tree.path(id, &mut cache) {
-                let rel = String::from_utf8_lossy(&rel_bytes);
-                let trimmed = rel.trim_start_matches(['\\', '/']);
-                out.push(self.root.join(trimmed));
-            }
+            // to_glint_tree assigns consecutive records in entry order. Use the
+            // original components because Glint renders Windows paths even on Unix.
+            let entry = tree
+                .link(id)
+                .and_then(|link| link.rec.checked_sub(FIRST_USER_RECORD))
+                .and_then(|offset| self.entries.get(offset as usize))
+                .ok_or_else(|| "Glint search returned an unknown record".to_owned())?;
+            out.push(self.full_path_of(entry));
         }
         Ok(out)
     }

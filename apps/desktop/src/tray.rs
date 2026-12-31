@@ -6,6 +6,7 @@
 //! UI thread (`main` + `WatcherTick`).
 
 /// Semantic action emitted when the user clicks a tray menu item.
+#[cfg(windows)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TrayAction {
     OpenExplorer,
@@ -138,13 +139,10 @@ mod platform {
 
 #[cfg(not(windows))]
 mod platform {
-    use super::TrayAction;
     pub(crate) fn ensure_created() {}
-    pub(crate) fn update_status(_label: &str, _paused: bool) {}
-    pub(crate) fn poll_actions() -> Vec<TrayAction> {
-        Vec::new()
-    }
     pub(crate) fn destroy() {}
 }
 
-pub(crate) use platform::{destroy, ensure_created, poll_actions, update_status};
+pub(crate) use platform::{destroy, ensure_created};
+#[cfg(windows)]
+pub(crate) use platform::{poll_actions, update_status};
