@@ -147,5 +147,19 @@ mod tests {
         let (loaded_tree, loaded_meta) = glint_snapshot::load(&snap_path).expect("load snapshot");
         assert_eq!(loaded_meta.volume_serial, 0x1234);
         assert_eq!(loaded_tree.stats().files, 1);
+
+        // Verify FileIndex::build materializes & queries real glint-index Tree + snapshot at runtime.
+        std::fs::create_dir_all(dir.path().join("finance")).expect("mkdir");
+        std::fs::write(dir.path().join("finance/Budget_Q4.pdf"), vec![1u8; 2048]).expect("write");
+        let idx = FileIndex::build_with_options(dir.path(), false, &|| false);
+        let glint_hits = idx
+            .search_glint("budget ext:pdf size:>1kb", 10)
+            .expect("search_glint");
+        assert_eq!(glint_hits.len(), 1);
+        assert!(glint_hits[0].ends_with("Budget_Q4.pdf"));
+        let idx_snap = dir.path().join("built.idx");
+        idx.save_glint_snapshot(&idx_snap)
+            .expect("save_glint_snapshot");
+        assert!(idx_snap.exists());
     }
 }

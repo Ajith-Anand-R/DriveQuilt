@@ -41,6 +41,7 @@ standalone self-updaters, Windows services, GUI/shell-namespace modules, and the
 | `Czkawka` (`08fe47e9`) | MIT | Full `czkawka_core` pulls git deps (`audia`/`vidia`) & heavy media libs; `rf-win-ops::duplicates` provides native duplicate detection cleanly |
 | `Rclone` (`a57c379c`) | MIT | Go runtime sidecar; **deferred** per owner decision until primary engines stabilize |
 | `9Drive` | Apache-2.0 | Self-hosted web backend; architecture reference only |
+| `FreeFileSync` | GPL-3.0 | License incompatible — excluded (architecture reference only) |
 | `Arke` | AGPL-3.0 | License incompatible — excluded |
 | `Cryptomator` | GPL-3.0 (Java) | License & runtime incompatible — excluded |
 | `Tele2Drive` | Custom Portuguese | License incompatible — excluded |

@@ -403,54 +403,16 @@ pub struct RenameStep {
 /// Turns `(old_name, new_name)` pairs into a swap-safe ordered sequence of rename steps.
 ///
 /// Cycles (e.g., `a -> b`, `b -> a`) and case-only renames (`file -> FILE`) are routed
-/// through unique temporary names so no file is ever overwritten or collides mid-batch.
+/// through unique temporary names directly via vendored `rf_core::rename::plan`.
 #[must_use]
 pub fn plan_swaps(pairs: &[(String, String)], tag: &str) -> Vec<RenameStep> {
-    let active: Vec<(&str, &str)> = pairs
-        .iter()
-        .filter(|(a, b)| a != b)
-        .map(|(a, b)| (a.as_str(), b.as_str()))
-        .collect();
-    if active.is_empty() {
-        return Vec::new();
-    }
-
-    let mut pending: Vec<(String, String)> = active
-        .iter()
-        .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
-        .collect();
-    let mut steps = Vec::with_capacity(pending.len() + 2);
-    let mut occupied: HashSet<String> = active.iter().map(|(a, _)| fold_key(a)).collect();
-    let mut temp_idx = 0usize;
-
-    while !pending.is_empty() {
-        // Prefer any step whose destination is currently unoccupied (or case-only self-rename).
-        let ready = pending.iter().position(|(from, to)| {
-            let fk = fold_key(from);
-            let tk = fold_key(to);
-            tk == fk || !occupied.contains(&tk)
-        });
-        if let Some(pos) = ready {
-            let (from, to) = pending.remove(pos);
-            occupied.remove(&fold_key(&from));
-            occupied.insert(fold_key(&to));
-            steps.push(RenameStep { from, to });
-        } else {
-            // Break cycle by moving the first pending item to a temporary name.
-            let (from, final_to) = pending.remove(0);
-            let tmp = format!(".dq-ren-{tag}-{temp_idx}.tmp");
-            temp_idx += 1;
-            occupied.remove(&fold_key(&from));
-            occupied.insert(fold_key(&tmp));
-            steps.push(RenameStep {
-                from,
-                to: tmp.clone(),
-            });
-            pending.push((tmp, final_to));
-        }
-    }
-
-    steps
+    rf_core::rename::plan(pairs, |i| format!(".dq-ren-{tag}-{i}.tmp"))
+        .into_iter()
+        .map(|s| RenameStep {
+            from: s.from,
+            to: s.to,
+        })
+        .collect()
 }
 
 /// Executes a swap-safe bulk rename inside `dir`, returning undo pairs on success.

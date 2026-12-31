@@ -482,9 +482,21 @@ fn build_native_analysis_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, M
                 t.accent,
                 t.accent_soft
             ),
-            badge("Glint (glint-index · glint-query)", t.info, t.info_soft),
+            badge(
+                format!("Glint ({} indexed files)", res.glint_tree_files),
+                t.info,
+                t.info_soft
+            ),
             badge("OpenDAL (Cloud)", t.accent, t.accent_soft),
-            badge("Spacedrive (sd-fs-watcher)", t.info, t.info_soft),
+            badge(
+                if res.watcher_verified {
+                    "Spacedrive (Watch Verified)"
+                } else {
+                    "Spacedrive (Watch Unavailable)"
+                },
+                t.info,
+                t.info_soft
+            ),
             badge("Rclone (Deferred)", t.text_muted, t.surface_elevated),
         ]
         .spacing(6)

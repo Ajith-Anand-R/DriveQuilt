@@ -31,6 +31,10 @@ pub(crate) struct NativeAnalysisResult {
     pub(crate) fallback_reason: Option<String>,
     /// Number of entries seen during index build.
     pub(crate) indexed_entries: usize,
+    /// Number of files materialized in the live vendored `glint_index::tree::Tree`.
+    pub(crate) glint_tree_files: u64,
+    /// True when `sd_fs_watcher::FsWatcher` successfully attached to the scanned root.
+    pub(crate) watcher_verified: bool,
     /// Index build wall time in microseconds.
     pub(crate) index_elapsed_us: u64,
     /// Full disk usage breakdown, largest files, extensions, and volume utilization.
@@ -227,26 +231,48 @@ pub(crate) async fn run_native_storage_analysis(
         })?;
         PathBuf::from(&first.root_path)
     };
-    tokio::task::spawn_blocking(move || {
+    let root_for_watch = root.clone();
+    let mut result = tokio::task::spawn_blocking(move || {
         let index = FileIndex::build(&root);
         let idx_stats = index.stats();
+        let (glint_tree, _) = index.to_glint_tree();
+        let glint_tree_files = glint_tree.stats().files;
         let report = analyze_directory(&root, 15, 12);
         let treemap_tiles = layout_treemap(&report.children, Rect::new(0.0, 0.0, 960.0, 340.0), 18);
         let backend_label = match idx_stats.backend {
             IndexBackend::NtfsUsn => "NTFS USN/MFT",
             IndexBackend::NativeWalk => "Fast Native Walk",
         };
-        Ok(NativeAnalysisResult {
+        Ok::<NativeAnalysisResult, String>(NativeAnalysisResult {
             index_backend: backend_label,
             fallback_reason: idx_stats.fallback_reason,
             indexed_entries: idx_stats.entry_count,
+            glint_tree_files,
+            watcher_verified: false,
             index_elapsed_us: idx_stats.elapsed_us,
             report,
             treemap_tiles,
         })
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+
+    // Probe Spacedrive `sd-fs-watcher` directly against the scanned local root.
+    let watcher = drivequilt_native_index::sd_fs_watcher::FsWatcher::new(
+        drivequilt_native_index::sd_fs_watcher::WatcherConfig::default(),
+    );
+    let attached = watcher
+        .watch(
+            &root_for_watch,
+            drivequilt_native_index::sd_fs_watcher::WatchConfig::shallow(),
+        )
+        .await
+        .is_ok();
+    if attached {
+        let _ = watcher.unwatch(&root_for_watch).await;
+    }
+    result.watcher_verified = attached;
+    Ok(result)
 }
 
 /// Runs pure-Rust content search across all configured local provider roots (no `rg` needed).

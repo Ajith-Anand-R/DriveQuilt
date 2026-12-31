@@ -517,3 +517,103 @@ impl FolderHistory {
         self.items.iter().take(limit).cloned().collect()
     }
 }
+
+impl FileIndex {
+    /// Materializes this index into a real vendored `glint_index::tree::Tree`.
+    #[must_use]
+    pub fn to_glint_tree(&self) -> (glint_index::tree::Tree, HashMap<u64, u32>) {
+        use glint_index::tree::{FIRST_USER_RECORD, ROOT, ROOT_SEQ, RecordState, Tree, make_ref};
+
+        let mut tree = Tree::default();
+        let mut id_map: HashMap<u64, u32> = HashMap::with_capacity(self.entries.len() + 1);
+        id_map.insert(0, ROOT);
+        let mut next_rec = FIRST_USER_RECORD;
+
+        for e in &self.entries {
+            if let Some(slot) = next_rec.checked_add(1) {
+                id_map.insert(e.id, next_rec);
+                next_rec = slot;
+            }
+        }
+
+        for e in &self.entries {
+            let Some(&rec_num) = id_map.get(&e.id) else {
+                continue;
+            };
+            let parent_num = id_map.get(&e.parent_id).copied().unwrap_or(ROOT);
+            let parent_seq = if parent_num == ROOT { ROOT_SEQ } else { 1 };
+            let modified_ft = e.modified_ms.map_or(0, |ms| {
+                ms.saturating_add(11_644_473_600_000).saturating_mul(10_000)
+            });
+            tree.set_record(
+                rec_num,
+                &RecordState {
+                    seq: 1,
+                    dir: e.is_dir,
+                    attrs: if e.is_dir { 0x10 } else { 0x20 },
+                    modified: modified_ft,
+                    size: e.size_bytes,
+                    names: vec![(make_ref(parent_num, parent_seq), e.name.as_str().into())],
+                    ..Default::default()
+                },
+            );
+        }
+        tree.recompute_totals();
+        (tree, id_map)
+    }
+
+    /// Executes a query directly through vendored `glint_query::parse` and `glint_index::tree::Tree::search`.
+    pub fn search_glint(&self, query: &str, max_results: usize) -> Result<Vec<PathBuf>, String> {
+        use glint_index::query::{Excludes, NameMatcher};
+        use glint_index::tree::{ROOT, Search};
+
+        let parsed = glint_query::parse(query).map_err(|e| e.to_string())?;
+        let matcher = NameMatcher::from_terms(parsed.names);
+        let excludes = Excludes::default();
+        let (tree, _) = self.to_glint_tree();
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_millis()).ok())
+            .unwrap_or(0);
+        let now_ft = now_ms
+            .saturating_add(11_644_473_600_000)
+            .saturating_mul(10_000);
+        let hits = tree.search(&Search {
+            matcher: &matcher,
+            filters: &parsed.filters,
+            now: now_ft,
+            scopes: &[ROOT],
+            hidden: true,
+            excludes: &excludes,
+        });
+        let mut cache = HashMap::new();
+        let limit = if max_results == 0 { 200 } else { max_results };
+        let mut out = Vec::with_capacity(hits.len().min(limit));
+        for id in hits.into_iter().take(limit) {
+            if let Some(rel_bytes) = tree.path(id, &mut cache) {
+                let rel = String::from_utf8_lossy(&rel_bytes);
+                let trimmed = rel.trim_start_matches(['\\', '/']);
+                out.push(self.root.join(trimmed));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Persists this index's `glint_index::tree::Tree` using vendored `glint_index::snapshot::save`.
+    pub fn save_glint_snapshot(&self, snapshot_path: &Path) -> Result<(), String> {
+        let (tree, _) = self.to_glint_tree();
+        let meta = glint_index::snapshot::Meta {
+            volume_serial: 0,
+            journal_id: self.usn_cursor.map_or(0, |c| c.journal_id),
+            next_usn: self.usn_cursor.map_or(0, |c| c.next_usn),
+            saved_at: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .ok()
+                .and_then(|d| i64::try_from(d.as_millis()).ok())
+                .unwrap_or(0),
+            lossy_names: false,
+        };
+        glint_index::snapshot::save(snapshot_path, &tree, &meta).map_err(|e| e.to_string())
+    }
+}
