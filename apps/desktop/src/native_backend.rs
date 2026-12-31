@@ -492,7 +492,9 @@ fn snapshots_dir() -> PathBuf {
             || std::env::temp_dir().join("drivequilt_glint_snapshots"),
             |p| p.join("DriveQuilt").join("glint_snapshots"),
         );
-    let _ = std::fs::create_dir_all(&base);
+    if let Err(err) = std::fs::create_dir_all(&base) {
+        tracing::warn!(dir = %base.display(), error = %err, "Failed to create Glint snapshot directory");
+    }
     base
 }
 
@@ -554,8 +556,10 @@ fn record_growth_point(
         history.drain(..drop_n);
     }
     let root_points = history.iter().filter(|p| p.root == root_key).count();
-    if let Ok(encoded) = toml::to_string(&GrowthHistoryFile { points: history }) {
-        let _ = std::fs::write(&path, encoded);
+    if let Ok(encoded) = toml::to_string(&GrowthHistoryFile { points: history })
+        && let Err(err) = std::fs::write(&path, encoded)
+    {
+        tracing::warn!(path = %path.display(), error = %err, "Failed to persist storage growth history");
     }
     (delta, root_points)
 }
@@ -629,7 +633,8 @@ pub(crate) async fn load_startup_glint_snapshots() -> GlintStartupSummary {
             } else {
                 let rebuilt = FileIndex::build(&root);
                 if rebuilt.save_glint_snapshot(&snap_path).is_ok() {
-                    total_files = total_files.saturating_add(rebuilt.len() as u64);
+                    let file_only = rebuilt.entries().iter().filter(|e| !e.is_dir).count() as u64;
+                    total_files = total_files.saturating_add(file_only);
                     reconciled += 1;
                 }
             }

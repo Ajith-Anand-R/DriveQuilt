@@ -889,6 +889,10 @@ pub(crate) enum Message {
     ClipboardCopy(Vec<String>),
     ClipboardCut(Vec<String>),
     ClipboardPaste,
+    TransferBatchQueued {
+        result: Result<String, String>,
+        clear_clipboard: bool,
+    },
     NewExplorerTab,
     SwitchExplorerTab(usize),
     CloseExplorerTab(usize),
@@ -2409,18 +2413,21 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
                 TransferOpKind::Copy
             };
             let dst_base = dst_dir.trim_end_matches('/');
-            let mut tasks = Vec::with_capacity(sources.len());
-            for src in sources {
-                let name = basename(&src);
-                let dst = format!("{dst_base}/{name}");
-                tasks.push(Task::perform(
-                    backend::enqueue_transfer(op, src, dst),
-                    Message::ActionDone,
-                ));
-            }
+            let pairs: Vec<(String, String)> = sources
+                .into_iter()
+                .map(|src| {
+                    let dst = format!("{dst_base}/{}", basename(&src));
+                    (src, dst)
+                })
+                .collect();
             let verb = if move_op { "moving" } else { "copying" };
-            set_status(app, format!("Queued cross-pane {verb}…"), false, true);
-            Task::batch(tasks)
+            set_status(app, format!("Queueing cross-pane {verb}…"), false, true);
+            Task::perform(backend::enqueue_transfer_batch(op, pairs), |result| {
+                Message::TransferBatchQueued {
+                    result,
+                    clear_clipboard: false,
+                }
+            })
         }
         Message::OpenRecycleBin => {
             app.recycle_bin = crate::views::recycle_bin::RecycleBinState {
@@ -2557,28 +2564,47 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
                     "Open an online storage folder to paste items.".to_owned(),
                 );
             }
-            if is_cut {
-                app.clipboard = None;
-            }
             let dst_dir = app.current_path.trim_end_matches('/').to_owned();
             let op = if is_cut {
                 TransferOpKind::Move
             } else {
                 TransferOpKind::Copy
             };
-            let mut tasks = Vec::with_capacity(sources.len());
-            for src in sources {
-                let leaf = src.rsplit('/').next().unwrap_or("item");
-                let dst = format!("{dst_dir}/{leaf}");
-                tasks.push(Task::perform(
-                    backend::enqueue_transfer(op, src, dst),
-                    Message::ActionDone,
-                ));
-            }
+            let pairs: Vec<(String, String)> = sources
+                .into_iter()
+                .map(|src| {
+                    let dst = format!("{dst_dir}/{}", src.rsplit('/').next().unwrap_or("item"));
+                    (src, dst)
+                })
+                .collect();
             let verb = if is_cut { "moving" } else { "copying" };
-            set_status(app, format!("Queued paste ({verb})…"), false, true);
-            Task::batch(tasks)
+            set_status(app, format!("Queueing paste ({verb})…"), false, true);
+            Task::perform(backend::enqueue_transfer_batch(op, pairs), move |result| {
+                Message::TransferBatchQueued {
+                    result,
+                    clear_clipboard: is_cut,
+                }
+            })
         }
+        Message::TransferBatchQueued {
+            result,
+            clear_clipboard,
+        } => match result {
+            Ok(msg) => {
+                if clear_clipboard {
+                    app.clipboard = None;
+                }
+                set_status(app, msg.clone(), false, true);
+                let notice = push_notice(app, NoticeSeverity::Info, msg);
+                let list = Task::perform(backend::list_transfers(), Message::TransfersLoaded);
+                let run = update(app, Message::RunTransferQueue);
+                Task::batch([notice, list, run])
+            }
+            Err(err) => {
+                set_status(app, err.clone(), true, false);
+                push_notice(app, NoticeSeverity::Error, err)
+            }
+        },
         Message::NewExplorerTab => {
             if let Some(cur) = app.explorer_tabs.get_mut(app.active_explorer_tab) {
                 cur.path.clone_from(&app.current_path);
@@ -2984,6 +3010,14 @@ fn handle_action_done(app: &mut DriveQuiltApp, res: Result<String, String>) -> T
             } else {
                 Task::none()
             };
+            let refresh_secondary = if app.dual_pane_enabled {
+                Task::perform(
+                    backend::list_virtual_dir(app.secondary_pane.current_path.clone()),
+                    Message::SecondaryListingLoaded,
+                )
+            } else {
+                Task::none()
+            };
             Task::batch([
                 toast_task,
                 Task::perform(backend::load_dashboard(), Message::DashboardLoaded),
@@ -2991,6 +3025,7 @@ fn handle_action_done(app: &mut DriveQuiltApp, res: Result<String, String>) -> T
                     backend::list_virtual_dir(app.current_path.clone()),
                     Message::ListingLoaded,
                 ),
+                refresh_secondary,
                 Task::perform(backend::list_transfers(), Message::TransfersLoaded),
                 refresh_analytics,
                 refresh_recent,

@@ -1611,8 +1611,26 @@ fn build_secondary_pane(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message>
             .width(Length::Fill)
             .into()
     } else {
+        const SEC_ROW_H: f32 = 30.0;
+        let total = sp.entries.len();
+        let viewport_h = (app.window_height - 230.0).max(260.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let first_idx = ((sp.scroll_y / SEC_ROW_H).floor().max(0.0) as usize)
+            .saturating_sub(OVERSCAN_ROWS)
+            .min(total);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let visible_count = ((viewport_h / SEC_ROW_H).ceil() as usize) + OVERSCAN_ROWS * 2;
+        let end_idx = (first_idx + visible_count).min(total);
+        #[allow(clippy::cast_precision_loss)]
+        let top_spacer_h = (first_idx as f32) * SEC_ROW_H;
+        #[allow(clippy::cast_precision_loss)]
+        let bot_spacer_h = ((total.saturating_sub(end_idx)) as f32) * SEC_ROW_H;
+
         let mut rows = Column::new().width(Length::Fill);
-        for entry in sp.entries.iter().take(400) {
+        if top_spacer_h > 0.0 {
+            rows = rows.push(space().height(top_spacer_h));
+        }
+        for entry in &sp.entries[first_idx..end_idx] {
             let selected = sp.selected_paths.contains(&entry.virtual_path);
             let e_toggle = entry.clone();
             let e_click = entry.clone();
@@ -1657,8 +1675,12 @@ fn build_secondary_pane(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message>
                     .spacing(6)
                     .align_y(Alignment::Center),
                 )
+                .height(SEC_ROW_H)
                 .padding([1, 8]),
             );
+        }
+        if bot_spacer_h > 0.0 {
+            rows = rows.push(space().height(bot_spacer_h));
         }
         scrollable(rows)
             .height(Length::Fill)

@@ -1252,6 +1252,66 @@ pub(crate) async fn enqueue_transfer(
     Ok(format!("Queued {} job {}", op_kind.as_str(), job.id))
 }
 
+/// Enqueues a durable batch of `copy` or `move` jobs sequentially on a single DB connection
+/// so SQLite write contention and early-queue-start races cannot occur.
+pub(crate) async fn enqueue_transfer_batch(
+    op_kind: TransferOpKind,
+    pairs: Vec<(String, String)>,
+) -> Result<String, String> {
+    if pairs.is_empty() {
+        return Err("No items selected for transfer.".to_owned());
+    }
+    let (_cfg, registry, _) = load_runtime()?;
+    let registry = Arc::new(registry);
+    let db = open_metadata_db(true)?;
+    let engine = TransferEngine::new(db.clone(), registry, TransferEngineConfig::default());
+    let mut queued = 0usize;
+    let mut errors = Vec::new();
+    for (src, dst) in pairs {
+        let src_vp = match VirtualPath::parse(&src) {
+            Ok(p) => p,
+            Err(e) => {
+                errors.push(format!("{src}: {e}"));
+                continue;
+            }
+        };
+        let dst_vp = match VirtualPath::parse(&dst) {
+            Ok(p) => p,
+            Err(e) => {
+                errors.push(format!("{dst}: {e}"));
+                continue;
+            }
+        };
+        match engine
+            .enqueue_virtual(op_kind, &src_vp, &dst_vp, OverwritePolicy::Fail)
+            .await
+        {
+            Ok(_) => queued += 1,
+            Err(e) => errors.push(format!("{src} -> {dst}: {e}")),
+        }
+    }
+    let _ = db.close().await;
+    if errors.is_empty() {
+        Ok(format!(
+            "Queued {queued} {} job(s) and started transfer queue.",
+            op_kind.as_str()
+        ))
+    } else if queued > 0 {
+        Ok(format!(
+            "Queued {queued} {} job(s) ({} failed: {}).",
+            op_kind.as_str(),
+            errors.len(),
+            errors.join("; ")
+        ))
+    } else {
+        Err(format!(
+            "Could not queue any {} job: {}",
+            op_kind.as_str(),
+            errors.join("; ")
+        ))
+    }
+}
+
 /// Enqueues a durable local OS file upload into a virtual destination path.
 pub(crate) async fn enqueue_upload(
     local_path: PathBuf,
