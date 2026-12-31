@@ -8,7 +8,7 @@
 //! - Destination health & external-drive reconnection status
 //! - Seamless switch to the full standalone Explorer view or back to Protection Mode
 
-use iced::widget::{column, container, row, space, text};
+use iced::widget::{button, column, container, row, space, text, text_input};
 use iced::{Alignment, Element, Length};
 
 use crate::components::{self, badge, card, h_divider};
@@ -55,6 +55,20 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
         .width(Length::Fill),
         badge(&app.rclone_status_label, t.info, t.info_soft),
         components::secondary_btn(
+            if crate::backup_service::is_paused() {
+                Icon::Play
+            } else {
+                Icon::Pause
+            },
+            if crate::backup_service::is_paused() {
+                "Resume Protection"
+            } else {
+                "Pause Protection"
+            },
+            dark,
+            Some(Message::ToggleProtectionPause),
+        ),
+        components::secondary_btn(
             Icon::FolderOpen,
             "Open Explorer",
             dark,
@@ -72,10 +86,38 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
     .align_y(Alignment::Center);
 
     let kpis = row![
-        kpi_card("Backup Jobs", &format!("{active_jobs}/{total_jobs}"), "active / total", t.accent, dark),
-        kpi_card("Recovery Snapshots", &total_snaps.to_string(), &format!("{verified_snaps} verified"), t.success, dark),
-        kpi_card("Watcher Events", &svc.forwarded_events.to_string(), &format!("{} root(s) live", svc.watched_roots), t.info, dark),
-        kpi_card("Overdue / Conflicts", &format!("{} / {open_conflicts}", svc.overdue_count), "missed / open", if svc.overdue_count + open_conflicts > 0 { t.warning } else { t.success }, dark),
+        kpi_card(
+            "Backup Jobs",
+            &format!("{active_jobs}/{total_jobs}"),
+            "active / total",
+            t.accent,
+            dark
+        ),
+        kpi_card(
+            "Recovery Snapshots",
+            &total_snaps.to_string(),
+            &format!("{verified_snaps} verified"),
+            t.success,
+            dark
+        ),
+        kpi_card(
+            "Watcher Events",
+            &svc.forwarded_events.to_string(),
+            &format!("{} root(s) live", svc.watched_roots),
+            t.info,
+            dark
+        ),
+        kpi_card(
+            "Overdue / Conflicts",
+            &format!("{} / {open_conflicts}", svc.overdue_count),
+            "missed / open",
+            if svc.overdue_count + open_conflicts > 0 {
+                t.warning
+            } else {
+                t.success
+            },
+            dark
+        ),
     ]
     .spacing(SP_MD)
     .width(Length::Fill);
@@ -136,7 +178,11 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
                         .color(t.text_primary)
                         .width(Length::Fill),
                     badge(
-                        if d.online { "Online" } else { "Offline / Waiting" },
+                        if d.online {
+                            "Online"
+                        } else {
+                            "Offline / Waiting"
+                        },
                         if d.online { t.success } else { t.warning },
                         if d.online {
                             t.success_soft
@@ -309,9 +355,76 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
         jcol.into()
     };
 
-    let content = column![header, kpis, status_banner, dest_section, jobs_section]
-        .spacing(SP_LG)
-        .width(Length::Fill);
+    // 60-Second Quick Protect Wizard — configure an automatic versioned backup in 3 steps!
+    let quick_wizard = card(
+        column![
+            row![
+                icons::icon(Icon::Sparkles, 16.0, t.accent),
+                text("Quick Protect — Set up an automatic backup in under 60 seconds")
+                    .size(FS_BODY)
+                    .color(t.text_primary),
+            ]
+            .spacing(SP_SM)
+            .align_y(Alignment::Center),
+            row![
+                text_input("1. Choose local folder to protect…", &app.quick_backup_folder)
+                    .size(FS_SMALL)
+                    .padding([8, 10])
+                    .width(Length::FillPortion(3))
+                    .style(theme::styled_input(dark, R_MD))
+                    .on_input(|_| Message::QuickBackupBrowseFolder),
+                components::secondary_btn(
+                    Icon::FolderOpen,
+                    "Browse…",
+                    dark,
+                    Some(Message::QuickBackupBrowseFolder),
+                ),
+                text_input("2. Destination provider ID (e.g. backup)", &app.quick_backup_dest)
+                    .size(FS_SMALL)
+                    .padding([8, 10])
+                    .width(Length::FillPortion(2))
+                    .style(theme::styled_input(dark, R_MD))
+                    .on_input(Message::QuickBackupDestInput),
+                button(text("15m").size(FS_MICRO))
+                    .padding([6, 10])
+                    .style(theme::btn_chip(dark, app.quick_backup_interval_secs == 900))
+                    .on_press(Message::QuickBackupIntervalSelect(900)),
+                button(text("Hourly").size(FS_MICRO))
+                    .padding([6, 10])
+                    .style(theme::btn_chip(dark, app.quick_backup_interval_secs == 3600))
+                    .on_press(Message::QuickBackupIntervalSelect(3600)),
+                button(text("Daily").size(FS_MICRO))
+                    .padding([6, 10])
+                    .style(theme::btn_chip(dark, app.quick_backup_interval_secs == 86400))
+                    .on_press(Message::QuickBackupIntervalSelect(86400)),
+                components::primary_btn(
+                    Icon::Shield,
+                    "Protect Now",
+                    dark,
+                    Some(Message::QuickBackupSubmit),
+                ),
+            ]
+            .spacing(SP_SM)
+            .align_y(Alignment::Center),
+            text("Creates an immutable BLAKE3-verified backup, enables change watching, keeps 7 versions, and runs your first snapshot immediately.")
+                .size(FS_MICRO)
+                .color(t.text_muted),
+        ]
+        .spacing(SP_SM),
+        dark,
+    )
+    .width(Length::Fill);
+
+    let content = column![
+        header,
+        quick_wizard,
+        kpis,
+        status_banner,
+        dest_section,
+        jobs_section
+    ]
+    .spacing(SP_LG)
+    .width(Length::Fill);
     components::slim_scroll(
         container(content).padding([20, 24]).width(Length::Fill),
         dark,

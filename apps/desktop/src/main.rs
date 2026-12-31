@@ -21,10 +21,12 @@ mod icons;
 mod local_devices;
 mod native_backend;
 mod pool_backend;
+mod rclone_backend;
 mod single_instance;
 mod state;
 mod sync_backend;
 mod theme;
+mod tray;
 mod vault_backend;
 mod views;
 mod watcher;
@@ -112,6 +114,7 @@ fn main() -> iced::Result {
     }
 
     backup_service::ensure_started();
+    tray::ensure_created();
 
     let boot_opts = launch_opts.clone();
     let res = iced::application(
@@ -128,9 +131,11 @@ fn main() -> iced::Result {
         min_size: Some(Size::new(920.0, 600.0)),
         position: window::Position::Centered,
         icon: build_app_icon(),
+        exit_on_close_request: false,
         ..window::Settings::default()
     })
     .run();
+    tray::destroy();
     backup_service::shutdown();
     watcher::shutdown();
     single_instance::cleanup_lock();

@@ -7,8 +7,8 @@
     "files":  {
                   "x64":  {
                               "url":  "https://github.com/Ajith-Anand-R/DriveQuilt/releases/download/v0.1.0/drivequilt-0.1.0-x64.zip",
-                              "sha256":  "9839ac82c9e2b446467e675fc836403f60ed0cee54dfd3a092b1622f922f7f1e",
-                              "size":  16021741
+                              "sha256":  "781c65cd79195cad83d9e8a2949fd63c0d71e99f0425fa9d759b7a4312919582",
+                              "size":  14119907
                           }
               },
     "source":  "https://github.com/Ajith-Anand-R/DriveQuilt",

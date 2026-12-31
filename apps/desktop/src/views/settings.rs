@@ -143,6 +143,12 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
                 .text_size(FS_SMALL)
                 .style(theme::styled_checkbox(dark))
                 .on_toggle(Message::SetIndexContentMode),
+            checkbox(app.close_to_tray)
+                .label("Keep scheduled backups running in the system tray when closing the window")
+                .size(15)
+                .text_size(FS_SMALL)
+                .style(theme::styled_checkbox(dark))
+                .on_toggle(Message::ToggleCloseToTray),
         ]
         .spacing(SP_SM),
         dark,

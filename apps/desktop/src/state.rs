@@ -173,6 +173,8 @@ pub(crate) enum ConnectProviderKind {
     AlphaCloud,
     /// Generic `WebDAV` server.
     WebDav,
+    /// Any of 70+ cloud backends via supervised loopback `rclone` RC.
+    Rclone,
 }
 
 /// Confirmation dialog payload preventing accidental destructive operations.
@@ -527,6 +529,38 @@ pub(crate) struct DriveQuiltApp {
     pub(crate) look_last_seq: u64,
     /// Last observed `backup_service` change sequence number.
     pub(crate) backup_svc_last_seq: u64,
+    /// Keep running in the system tray when closing the window.
+    pub(crate) close_to_tray: bool,
+    /// Discovered `rclone` backend catalogue for graphical onboarding.
+    pub(crate) rclone_catalog: Option<crate::rclone_backend::RcloneBackendCatalog>,
+    /// Last `rclone` discovery error message if missing/invalid.
+    pub(crate) rclone_catalog_error: Option<String>,
+    /// Search filter inside the `rclone` onboarding modal.
+    pub(crate) rclone_filter: String,
+    /// New `rclone` provider slug ID.
+    pub(crate) add_rclone_id: String,
+    /// New `rclone` provider display name.
+    pub(crate) add_rclone_name: String,
+    /// Selected `rclone` backend name (e.g., `mega`, `pcloud`, `s3`).
+    pub(crate) add_rclone_backend: String,
+    /// Remote root prefix.
+    pub(crate) add_rclone_root: String,
+    /// Non-secret backend options (`key=value` lines).
+    pub(crate) add_rclone_options: String,
+    /// Optional secret option key name (stored in OS keyring).
+    pub(crate) add_rclone_secret_key: String,
+    /// Optional secret option value (cleared on submit).
+    pub(crate) add_rclone_secret_val: String,
+    /// Obscure password fields inside `rclone` memory.
+    pub(crate) add_rclone_obscure: bool,
+    /// Target `rclone` provider ID when updating credentials via the Reconnect modal.
+    pub(crate) rclone_reconnect_target: Option<String>,
+    /// 60-second Quick Protect wizard source folder.
+    pub(crate) quick_backup_folder: String,
+    /// 60-second Quick Protect wizard destination provider slug.
+    pub(crate) quick_backup_dest: String,
+    /// 60-second Quick Protect wizard interval in seconds.
+    pub(crate) quick_backup_interval_secs: u64,
 
     // Encryption Vault state
     /// Vault directory path input.
@@ -687,6 +721,7 @@ impl DriveQuiltApp {
             },
             favorites: self.favorites.clone(),
             dual_pane_enabled: self.dual_pane_enabled,
+            close_to_tray: self.close_to_tray,
         }
     }
 
@@ -825,6 +860,22 @@ impl Default for DriveQuiltApp {
             follow_host_look: crate::addon_look::resolve_look_path().is_some(),
             look_last_seq: 0,
             backup_svc_last_seq: 0,
+            close_to_tray: prefs.close_to_tray,
+            rclone_catalog: None,
+            rclone_catalog_error: None,
+            rclone_filter: String::new(),
+            add_rclone_id: String::new(),
+            add_rclone_name: String::new(),
+            add_rclone_backend: String::new(),
+            add_rclone_root: String::new(),
+            add_rclone_options: String::new(),
+            add_rclone_secret_key: String::new(),
+            add_rclone_secret_val: String::new(),
+            add_rclone_obscure: true,
+            rclone_reconnect_target: None,
+            quick_backup_folder: String::new(),
+            quick_backup_dest: String::new(),
+            quick_backup_interval_secs: 3600,
             vault_dir_input: String::new(),
             vault_secret_input: String::new(),
             vault_old_passphrase: String::new(),
@@ -1183,6 +1234,29 @@ pub(crate) enum Message {
     RestoreConflictInput(String),
     RestorePreviewSubmit,
     RestoreExecuteSubmit,
+    WindowCloseRequested(window::Id),
+    ToggleCloseToTray(bool),
+    ToggleProtectionPause,
+    DiscoverRcloneBackends,
+    RcloneBackendsLoaded(Result<crate::rclone_backend::RcloneBackendCatalog, String>),
+    RcloneFilterInput(String),
+    RcloneIdInput(String),
+    RcloneNameInput(String),
+    RcloneBackendSelect(String),
+    RcloneRootInput(String),
+    RcloneOptionsInput(String),
+    RcloneSecretKeyInput(String),
+    RcloneSecretValInput(String),
+    RcloneObscureToggled(bool),
+    AddRcloneProvider,
+    OpenRcloneReconnect(String),
+    CloseRcloneReconnect,
+    SubmitRcloneReconnect,
+    QuickBackupBrowseFolder,
+    QuickBackupFolderPicked(Option<PathBuf>),
+    QuickBackupDestInput(String),
+    QuickBackupIntervalSelect(u64),
+    QuickBackupSubmit,
 
     // Encryption Vault messages
     VaultDirInput(String),
@@ -1308,6 +1382,7 @@ pub(crate) fn subscription(app: &DriveQuiltApp) -> iced::Subscription<Message> {
     let mut subs = vec![
         iced::system::theme_changes().map(Message::SystemThemeChanged),
         window::resize_events().map(|(_id, size)| Message::WindowResized(size)),
+        window::close_requests().map(Message::WindowCloseRequested),
         window::events().filter_map(|(_id, ev)| match ev {
             window::Event::FileDropped(path) => Some(Message::FileDropped(path)),
             _ => None,
@@ -2044,6 +2119,228 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
                 Message::SyncActionDone,
             )
         }
+        Message::WindowCloseRequested(id) => {
+            if app.close_to_tray {
+                crate::tray::ensure_created();
+                window::minimize(id, true)
+            } else {
+                iced::exit()
+            }
+        }
+        Message::ToggleCloseToTray(on) => {
+            app.close_to_tray = on;
+            if on {
+                crate::tray::ensure_created();
+            }
+            save_prefs_task(app)
+        }
+        Message::ToggleProtectionPause => {
+            let next = !crate::backup_service::is_paused();
+            crate::backup_service::set_paused(next);
+            set_status(
+                app,
+                if next {
+                    "Automatic protection paused.".to_owned()
+                } else {
+                    "Automatic protection resumed.".to_owned()
+                },
+                false,
+                false,
+            );
+            Task::none()
+        }
+        Message::DiscoverRcloneBackends => {
+            app.rclone_catalog_error = None;
+            set_status(app, "Discovering rclone backends…".to_owned(), false, true);
+            Task::perform(
+                crate::rclone_backend::discover_backends(),
+                Message::RcloneBackendsLoaded,
+            )
+        }
+        Message::RcloneBackendsLoaded(Ok(catalog)) => {
+            app.rclone_catalog_error = None;
+            if app.add_rclone_backend.is_empty()
+                && let Some(first) = catalog.backends.first()
+            {
+                app.add_rclone_backend.clone_from(&first.name);
+            }
+            app.rclone_catalog = Some(catalog);
+            set_status(
+                app,
+                "rclone backend catalogue loaded.".to_owned(),
+                false,
+                false,
+            );
+            Task::none()
+        }
+        Message::RcloneBackendsLoaded(Err(err)) => {
+            app.rclone_catalog_error = Some(err.clone());
+            push_notice(app, NoticeSeverity::Warning, err)
+        }
+        Message::RcloneFilterInput(s) => {
+            app.rclone_filter = s;
+            Task::none()
+        }
+        Message::RcloneIdInput(s) => {
+            app.add_rclone_id = s;
+            Task::none()
+        }
+        Message::RcloneNameInput(s) => {
+            app.add_rclone_name = s;
+            Task::none()
+        }
+        Message::RcloneBackendSelect(s) => {
+            app.add_rclone_backend = s;
+            Task::none()
+        }
+        Message::RcloneRootInput(s) => {
+            app.add_rclone_root = s;
+            Task::none()
+        }
+        Message::RcloneOptionsInput(s) => {
+            app.add_rclone_options = s;
+            Task::none()
+        }
+        Message::RcloneSecretKeyInput(s) => {
+            app.add_rclone_secret_key = s;
+            Task::none()
+        }
+        Message::RcloneSecretValInput(s) => {
+            app.add_rclone_secret_val = s;
+            Task::none()
+        }
+        Message::RcloneObscureToggled(on) => {
+            app.add_rclone_obscure = on;
+            Task::none()
+        }
+        Message::AddRcloneProvider => {
+            let req = crate::rclone_backend::AddRcloneRequest {
+                id: app.add_rclone_id.clone(),
+                display_name: app.add_rclone_name.clone(),
+                backend: app.add_rclone_backend.clone(),
+                root: app.add_rclone_root.clone(),
+                public_options_raw: app.add_rclone_options.clone(),
+                secret_key_name: app.add_rclone_secret_key.clone(),
+                secret_value: std::mem::take(&mut app.add_rclone_secret_val),
+                obscure_passwords: app.add_rclone_obscure,
+            };
+            app.connect_modal = None;
+            set_status(app, "Connecting rclone provider…".to_owned(), false, true);
+            Task::perform(
+                crate::rclone_backend::add_provider(req),
+                Message::ActionDone,
+            )
+        }
+        Message::OpenRcloneReconnect(id) => {
+            app.rclone_reconnect_target = Some(id);
+            app.add_rclone_secret_key.clear();
+            app.add_rclone_secret_val.clear();
+            Task::none()
+        }
+        Message::CloseRcloneReconnect => {
+            app.rclone_reconnect_target = None;
+            app.add_rclone_secret_val.clear();
+            Task::none()
+        }
+        Message::SubmitRcloneReconnect => {
+            let Some(target) = app.rclone_reconnect_target.clone() else {
+                return Task::none();
+            };
+            let key = app.add_rclone_secret_key.clone();
+            let val = std::mem::take(&mut app.add_rclone_secret_val);
+            match crate::rclone_backend::reconnect_provider(&target, &key, val) {
+                Ok(msg) => {
+                    app.rclone_reconnect_target = None;
+                    app.add_rclone_secret_key.clear();
+                    Task::done(Message::ActionDone(Ok(msg)))
+                }
+                Err(err) => push_notice(app, NoticeSeverity::Warning, err),
+            }
+        }
+        Message::QuickBackupBrowseFolder => Task::perform(
+            async {
+                rfd::AsyncFileDialog::new()
+                    .set_title("Choose Folder to Protect")
+                    .pick_folder()
+                    .await
+                    .map(|h| h.path().to_path_buf())
+            },
+            Message::QuickBackupFolderPicked,
+        ),
+        Message::QuickBackupFolderPicked(Some(p)) => {
+            app.quick_backup_folder = p.display().to_string();
+            Task::none()
+        }
+        Message::QuickBackupDestInput(s) => {
+            app.quick_backup_dest = s;
+            Task::none()
+        }
+        Message::QuickBackupIntervalSelect(secs) => {
+            app.quick_backup_interval_secs = secs;
+            Task::none()
+        }
+        Message::QuickBackupSubmit => {
+            let folder = app.quick_backup_folder.trim().to_owned();
+            let dest = app.quick_backup_dest.trim().to_owned();
+            let interval = app.quick_backup_interval_secs;
+            if folder.is_empty() || dest.is_empty() {
+                return push_notice(
+                    app,
+                    NoticeSeverity::Warning,
+                    "Pick both a local folder and a destination provider ID.".to_owned(),
+                );
+            }
+            let slug = format!(
+                "protect-{}",
+                slugify_id(basename(&folder))
+                    .chars()
+                    .take(24)
+                    .collect::<String>()
+            );
+            let name = format!("Protect {}", basename(&folder));
+            set_status(
+                app,
+                format!("Creating automatic backup '{slug}'…"),
+                false,
+                true,
+            );
+            Task::perform(
+                async move {
+                    let msg = crate::sync_backend::create_sync_pair(
+                        slug.clone(),
+                        name,
+                        PathBuf::from(folder),
+                        dest,
+                        "drivequilt-backups".to_owned(),
+                        false,
+                        "*.tmp, .git/".to_owned(),
+                        "preserve".to_owned(),
+                        20,
+                    )
+                    .await?;
+                    let sched = crate::sync_backend::save_backup_schedule(
+                        slug.clone(),
+                        interval,
+                        true,
+                        30,
+                        false,
+                        7,
+                        30,
+                        true,
+                    )
+                    .await?;
+                    let run = crate::sync_backend::run_sync_pair(
+                        slug.clone(),
+                        false,
+                        tokio_util::sync::CancellationToken::new(),
+                    )
+                    .await?;
+                    let snap = crate::sync_backend::create_pair_snapshot(slug).await?;
+                    Ok::<String, String>(format!("{msg} {sched} {} {snap}", run.message))
+                },
+                Message::SyncActionDone,
+            )
+        }
         Message::SyncLoaded(Ok(pairs)) => {
             app.sync_pairs = pairs;
             Task::none()
@@ -2089,7 +2386,8 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
         }
         Message::SyncLocalRootPicked(None)
         | Message::VaultDirPicked(None)
-        | Message::RestoreTargetPicked(None) => Task::none(),
+        | Message::RestoreTargetPicked(None)
+        | Message::QuickBackupFolderPicked(None) => Task::none(),
         Message::SyncRemoteAccountInput(s) => {
             app.new_sync_remote_account = s;
             Task::none()
@@ -3210,6 +3508,38 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
         }
         Message::WatcherTick => {
             let mut tasks = Vec::new();
+            // 0. Poll optional system tray menu actions and update live status.
+            let paused = crate::backup_service::is_paused();
+            let bsvc_now = crate::backup_service::status_snapshot();
+            let tray_label = if paused {
+                "Status: Protection Paused".to_owned()
+            } else {
+                format!(
+                    "Status: Active ({} watched, {} overdue)",
+                    bsvc_now.watched_roots, bsvc_now.overdue_count
+                )
+            };
+            crate::tray::update_status(&tray_label, paused);
+            for act in crate::tray::poll_actions() {
+                match act {
+                    crate::tray::TrayAction::OpenExplorer => {
+                        app.active_tab = NavTab::Files;
+                    }
+                    crate::tray::TrayAction::OpenProtection => {
+                        app.active_tab = NavTab::Protection;
+                        tasks.push(Task::perform(
+                            crate::sync_backend::load_sync_pairs(),
+                            Message::SyncLoaded,
+                        ));
+                    }
+                    crate::tray::TrayAction::TogglePause => {
+                        crate::backup_service::set_paused(!crate::backup_service::is_paused());
+                    }
+                    crate::tray::TrayAction::Exit => {
+                        return iced::exit();
+                    }
+                }
+            }
             // 1. Drain single-instance commands forwarded by secondary launches or --uninstall.
             for cmd in crate::single_instance::drain_commands() {
                 if cmd.kind == "quit" {

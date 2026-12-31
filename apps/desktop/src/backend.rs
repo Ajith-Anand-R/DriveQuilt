@@ -280,6 +280,9 @@ pub(crate) struct UiPreferences {
     /// Whether dual-pane browsing is enabled in Explorer.
     #[serde(default)]
     pub(crate) dual_pane_enabled: bool,
+    /// Keep running in the system tray for background backups when the window is closed.
+    #[serde(default)]
+    pub(crate) close_to_tray: bool,
 }
 
 fn default_theme_pref() -> String {
@@ -301,6 +304,7 @@ impl Default for UiPreferences {
             index_mode: default_index_pref(),
             favorites: Vec::new(),
             dual_pane_enabled: false,
+            close_to_tray: false,
         }
     }
 }

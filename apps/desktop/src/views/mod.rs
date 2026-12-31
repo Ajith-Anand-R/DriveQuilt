@@ -152,6 +152,10 @@ pub(crate) fn view(app: &DriveQuiltApp) -> Element<'_, Message> {
         layers.push(storage::connect_modal_overlay(app, kind, dark));
     }
 
+    if let Some(ref pid) = app.rclone_reconnect_target {
+        layers.push(storage::rclone_reconnect_overlay(app, pid, dark));
+    }
+
     if let Some(dialog) = &app.confirm_dialog {
         layers.push(build_confirm_modal(dialog, dark));
     }

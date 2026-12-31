@@ -1,0 +1,29 @@
+{
+    "addons":  [
+                   {
+                       "id":  "drivequilt",
+                       "license":  "MIT OR Apache-2.0",
+                       "experimental":  true,
+                       "name":  "DriveQuilt",
+                       "files":  {
+                                     "x64":  {
+                                                 "url":  "C:\\Users\\ajith\\Desktop\\DriveQuilt\\dist\\addon-beta-full\\drivequilt-0.1.0-x64.zip",
+                                                 "sha256":  "1475e5764c19fb289cf859d8349da020bc0ec129e1d09f2648848e51e1425da2",
+                                                 "size":  68857211
+                                             }
+                                 },
+                       "source":  "https://github.com/Ajith-Anand-R/DriveQuilt",
+                       "description":  "Protects local folders with immutable BLAKE3-verified versioned backups, point-in-time recovery, and optional loopback rclone support for 70+ cloud providers. Zero plaintext token files on disk (OS keyring only). Network requests happen strictly to user-configured cloud providers. Settings and metadata remain in %APPDATA%\\\\drivequilt and %LOCALAPPDATA%\\\\DriveQuilt after removal; user backups and files are never deleted.",
+                       "version":  "0.1.0",
+                       "summary":  "Independent native Rust storage protection, versioned backups, and universal cloud explorer.",
+                       "by":  "community",
+                       "author":  "Alpha Innovations",
+                       "icon":  "https://raw.githubusercontent.com/Ajith-Anand-R/DriveQuilt/main/apps/desktop/assets/drivequilt-logo-dark.png",
+                       "usage":  "Open DriveQuilt directly or with --mode protection for the Protection dashboard. Settings live inside the app under Settings. Run with --uninstall to stop the running copy and remove any optional startup entry.",
+                       "screenshots":  [
+
+                                       ],
+                       "uninstall":  "--uninstall"
+                   }
+               ]
+}

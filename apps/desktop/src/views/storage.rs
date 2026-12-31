@@ -68,6 +68,13 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
             ConnectProviderKind::WebDav,
             dark,
         ),
+        add_provider_tile(
+            "rclone",
+            "rclone (70+ Clouds)",
+            "Mega, pCloud, Proton, Box, S3…",
+            ConnectProviderKind::Rclone,
+            dark,
+        ),
     ]
     .spacing(SP_MD);
 
@@ -244,6 +251,13 @@ fn account_card(p: &ProviderSummary, is_testing: bool, dark: bool) -> Element<'_
             dark,
             Some(Message::LoginGdrive(p.id.clone())),
         ));
+    } else if p.kind == "rclone" {
+        actions = actions.push(components::primary_btn(
+            Icon::Key,
+            "Reconnect",
+            dark,
+            Some(Message::OpenRcloneReconnect(p.id.clone())),
+        ));
     }
     actions = actions.push(components::secondary_btn(
         Icon::FolderOpen,
@@ -338,6 +352,7 @@ pub(crate) fn connect_modal_overlay(
         ConnectProviderKind::GoogleDrive => gdrive_modal_body(app, dark),
         ConnectProviderKind::AlphaCloud => webdav_modal_body(app, true, dark),
         ConnectProviderKind::WebDav => webdav_modal_body(app, false, dark),
+        ConnectProviderKind::Rclone => rclone_modal_body(app, dark),
     };
     components::modal_overlay(dialog, 560.0, Message::CloseConnectModal, dark)
 }
@@ -672,4 +687,250 @@ fn webdav_modal_body(app: &DriveQuiltApp, is_alpha: bool, dark: bool) -> Element
 fn field_label<'a>(label: &'static str, dark: bool) -> Element<'a, Message> {
     let t = theme::tokens(dark);
     text(label).size(FS_CAPTION).color(t.text_secondary).into()
+}
+
+#[allow(clippy::too_many_lines)]
+fn rclone_modal_body(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
+    let t = theme::tokens(dark);
+    let catalog_summary: Element<'_, Message> = if let Some(ref cat) = app.rclone_catalog {
+        let q = app.rclone_filter.trim().to_ascii_lowercase();
+        let matches: Vec<&str> = cat
+            .backends
+            .iter()
+            .filter(|b| {
+                q.is_empty()
+                    || b.name.to_ascii_lowercase().contains(&q)
+                    || b.description.to_ascii_lowercase().contains(&q)
+            })
+            .take(8)
+            .map(|b| b.name.as_str())
+            .collect();
+        let mut chip_row = row![].spacing(6);
+        for name in matches {
+            let active = app.add_rclone_backend == name;
+            chip_row = chip_row.push(
+                button(text(name.to_owned()).size(FS_MICRO))
+                    .padding([4, 8])
+                    .style(theme::btn_chip(dark, active))
+                    .on_press(Message::RcloneBackendSelect(name.to_owned())),
+            );
+        }
+        column![
+            text(format!(
+                "Detected rclone {} ({} backends compiled) — {}",
+                cat.version,
+                cat.backends.len(),
+                cat.binary_path
+            ))
+            .size(FS_MICRO)
+            .color(t.success),
+            text_input(
+                "Filter backends (e.g. mega, pcloud, proton, s3…)",
+                &app.rclone_filter
+            )
+            .size(FS_SMALL)
+            .padding([6, 10])
+            .style(theme::styled_input(dark, R_MD))
+            .on_input(Message::RcloneFilterInput),
+            chip_row,
+        ]
+        .spacing(6)
+        .into()
+    } else if let Some(ref err) = app.rclone_catalog_error {
+        components::callout_banner(Icon::AlertTriangle, err, t.warning, t.warning_soft)
+    } else {
+        row![
+            text("Click Discover Backends to enumerate installed rclone providers dynamically.")
+                .size(FS_MICRO)
+                .color(t.text_muted)
+                .width(Length::Fill),
+            components::secondary_btn(
+                Icon::Search,
+                "Discover Backends",
+                dark,
+                Some(Message::DiscoverRcloneBackends),
+            ),
+        ]
+        .spacing(SP_SM)
+        .align_y(Alignment::Center)
+        .into()
+    };
+
+    column![
+        components::modal_header(
+            Icon::Cloud,
+            "Connect rclone Cloud Provider",
+            "Supports 70+ cloud backends over authenticated loopback RC with zero plaintext config files.",
+            Message::CloseConnectModal,
+            dark,
+        ),
+        h_divider(dark),
+        catalog_summary,
+        row![
+            column![
+                field_label("Account Slug ID", dark),
+                text_input("e.g. mega-backup", &app.add_rclone_id)
+                    .size(FS_SMALL)
+                    .padding([8, 10])
+                    .style(theme::styled_input(dark, R_MD))
+                    .on_input(Message::RcloneIdInput),
+            ]
+            .spacing(4)
+            .width(Length::FillPortion(2)),
+            column![
+                field_label("Display Name", dark),
+                text_input("e.g. Mega Backup", &app.add_rclone_name)
+                    .size(FS_SMALL)
+                    .padding([8, 10])
+                    .style(theme::styled_input(dark, R_MD))
+                    .on_input(Message::RcloneNameInput),
+            ]
+            .spacing(4)
+            .width(Length::FillPortion(3)),
+        ]
+        .spacing(SP_MD),
+        row![
+            column![
+                field_label("Backend Type", dark),
+                text_input("e.g. mega, pcloud, s3, local", &app.add_rclone_backend)
+                    .size(FS_SMALL)
+                    .padding([8, 10])
+                    .style(theme::styled_input(dark, R_MD))
+                    .on_input(Message::RcloneBackendSelect),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+            column![
+                field_label("Remote Root Path", dark),
+                text_input("optional subfolder", &app.add_rclone_root)
+                    .size(FS_SMALL)
+                    .padding([8, 10])
+                    .style(theme::styled_input(dark, R_MD))
+                    .on_input(Message::RcloneRootInput),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+        ]
+        .spacing(SP_MD),
+        field_label("Non-Secret Options (key=value; key=value)", dark),
+        text_input("e.g. user=you@example.com; region=auto", &app.add_rclone_options)
+            .size(FS_SMALL)
+            .padding([8, 10])
+            .style(theme::styled_input(dark, R_MD))
+            .on_input(Message::RcloneOptionsInput),
+        row![
+            column![
+                field_label("Secret Option Key (optional)", dark),
+                text_input("e.g. pass or token", &app.add_rclone_secret_key)
+                    .size(FS_SMALL)
+                    .padding([8, 10])
+                    .style(theme::styled_input(dark, R_MD))
+                    .on_input(Message::RcloneSecretKeyInput),
+            ]
+            .spacing(4)
+            .width(Length::FillPortion(2)),
+            column![
+                field_label("Secret Value (OS Keyring Only)", dark),
+                text_input("Never written to config.toml", &app.add_rclone_secret_val)
+                    .secure(true)
+                    .size(FS_SMALL)
+                    .padding([8, 10])
+                    .style(theme::styled_input(dark, R_MD))
+                    .on_input(Message::RcloneSecretValInput),
+            ]
+            .spacing(4)
+            .width(Length::FillPortion(3)),
+        ]
+        .spacing(SP_MD),
+        checkbox(app.add_rclone_obscure)
+            .label("Obscure password fields in rclone memory")
+            .size(15)
+            .text_size(FS_CAPTION)
+            .style(theme::styled_checkbox(dark))
+            .on_toggle(Message::RcloneObscureToggled),
+        row![
+            space().width(Length::Fill),
+            components::secondary_btn(Icon::Close, "Cancel", dark, Some(Message::CloseConnectModal)),
+            components::primary_btn(
+                Icon::Check,
+                "Connect rclone Provider",
+                dark,
+                Some(Message::AddRcloneProvider),
+            ),
+        ]
+        .spacing(SP_SM),
+    ]
+    .spacing(SP_SM)
+    .into()
+}
+
+/// Modal overlay to update an existing `rclone` provider's secret in the OS keyring.
+#[must_use]
+pub(crate) fn rclone_reconnect_overlay<'a>(
+    app: &'a DriveQuiltApp,
+    provider_id: &'a str,
+    dark: bool,
+) -> Element<'a, Message> {
+    let t = theme::tokens(dark);
+    let dialog = column![
+        components::modal_header(
+            Icon::Key,
+            "Reconnect rclone Provider",
+            "Update credentials in the OS keyring without removing your provider ID or backup pairs.",
+            Message::CloseRcloneReconnect,
+            dark,
+        ),
+        h_divider(dark),
+        text(format!("Account ID: {provider_id}"))
+            .size(FS_SMALL)
+            .color(t.text_primary),
+        row![
+            column![
+                field_label("Secret Option Key", dark),
+                text_input("e.g. pass or token", &app.add_rclone_secret_key)
+                    .size(FS_SMALL)
+                    .padding([8, 10])
+                    .style(theme::styled_input(dark, R_MD))
+                    .on_input(Message::RcloneSecretKeyInput),
+            ]
+            .spacing(4)
+            .width(Length::FillPortion(2)),
+            column![
+                field_label("New Secret Value (OS Keyring Only)", dark),
+                text_input("Never written to config.toml", &app.add_rclone_secret_val)
+                    .secure(true)
+                    .size(FS_SMALL)
+                    .padding([8, 10])
+                    .style(theme::styled_input(dark, R_MD))
+                    .on_input(Message::RcloneSecretValInput),
+            ]
+            .spacing(4)
+            .width(Length::FillPortion(3)),
+        ]
+        .spacing(SP_MD),
+        components::callout_banner(
+            Icon::Lock,
+            "The new secret is cleared from memory on submit and saved exclusively inside your OS credential vault.",
+            t.text_secondary,
+            t.surface_subtle,
+        ),
+        row![
+            space().width(Length::Fill),
+            components::secondary_btn(
+                Icon::Close,
+                "Cancel",
+                dark,
+                Some(Message::CloseRcloneReconnect),
+            ),
+            components::primary_btn(
+                Icon::Check,
+                "Save Credentials",
+                dark,
+                Some(Message::SubmitRcloneReconnect),
+            ),
+        ]
+        .spacing(SP_SM),
+    ]
+    .spacing(SP_MD);
+    components::modal_overlay(dialog.into(), 520.0, Message::CloseRcloneReconnect, dark)
 }

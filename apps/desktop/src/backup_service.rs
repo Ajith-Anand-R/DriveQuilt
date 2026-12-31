@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -63,6 +64,28 @@ struct ServiceHandle {
 }
 
 static HANDLE: OnceLock<ServiceHandle> = OnceLock::new();
+static PAUSED: AtomicBool = AtomicBool::new(false);
+
+/// Pauses or resumes automatic scheduled and watcher-triggered backups live.
+pub(crate) fn set_paused(paused: bool) {
+    PAUSED.store(paused, Ordering::Relaxed);
+    if let Some(h) = HANDLE.get()
+        && let Ok(mut guard) = h.status.lock()
+    {
+        guard.last_event = Some(if paused {
+            "Automatic protection paused by user.".to_owned()
+        } else {
+            "Automatic protection resumed.".to_owned()
+        });
+        guard.change_seq = guard.change_seq.saturating_add(1);
+    }
+}
+
+/// Returns `true` when automatic background backups are currently paused by the user.
+#[must_use]
+pub(crate) fn is_paused() -> bool {
+    PAUSED.load(Ordering::Relaxed)
+}
 
 /// Ensures the background persistent `BackupScheduler` + watcher service is started once.
 pub(crate) fn ensure_started() {
@@ -268,7 +291,9 @@ async fn run_backup_service(status: Arc<Mutex<BackupServiceStatus>>, cancel: Can
             _ = tick.tick() => {
                 // Reconcile watched directories + destination reachability (external drive reconnect).
                 sync_watches_and_health(&rec_store, &fs_watcher, watcher_ok, &mut active_watches, &mut last_online, &scheduler, &status).await;
-                let _ = scheduler.run_due_once(&cancel).await;
+                if !is_paused() {
+                    let _ = scheduler.run_due_once(&cancel).await;
+                }
             }
             ev_res = rx.recv(), if watcher_ok => {
                 if let Ok(ev) = ev_res {

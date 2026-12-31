@@ -140,7 +140,8 @@ fn pair_card<'a>(
             sched_text.push_str(" · watch=on");
         }
         if let Some(ref err) = sched.last_error {
-            let _ = std::fmt::Write::write_fmt(&mut sched_text, format_args!(" · last error: {err}"));
+            let _ =
+                std::fmt::Write::write_fmt(&mut sched_text, format_args!(" · last error: {err}"));
         }
         details = details.push(text(sched_text).size(FS_MICRO).color(t.info));
     }
