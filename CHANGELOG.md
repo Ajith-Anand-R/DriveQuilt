@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Selective MIT engine integration from RustyFiles & Glint (2026-12-31)
+
+- Adapted **RustyFiles** (`rf-core/src/sort.rs`, `MIT`, commit `03ba0a3b`) into
+  `drivequilt_core::natural_cmp` and wired it into Desktop Explorer name sorting
+  (`file2.txt < file10.txt`, version numbers, stem-before-extension, dotfiles,
+  zero allocations on ASCII filenames).
+- Adapted **Glint** (`glint-query/src/typos.rs`, `MIT`, commit `fec9eff0`) into
+  `drivequilt_search::{MAX_NEAR, typo_edit_budget}`.
+- Added root `THIRD_PARTY_NOTICES.md` with exact source paths, pinned commits,
+  and verbatim MIT notices. Documented why `rf-win` (`windows 0.62`, `unsafe`),
+  `glint-index`/`glint-win` (`windows 0.101`, `unsafe`), and `rf-archive`
+  (git-pinned `rarchive` + 10+ codecs) cannot be dropped directly into the
+  `unsafe_code = "forbid"` core workspace without isolated crates/ADRs.
+
 ### Verified Duplicates view, backup protection, safe copy removal & upload warnings (2026-12-31)
 
 - Added SQLite migration `0005_backup_protection.sql` (`protected_copies` table

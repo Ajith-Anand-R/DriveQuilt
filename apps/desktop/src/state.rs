@@ -2476,7 +2476,7 @@ fn sort_entries(entries: &mut [ExplorerEntry], col: SortColumn, dir: SortDir) {
             _ => {}
         }
         let ord = match col {
-            SortColumn::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            SortColumn::Name => drivequilt_core::natural_cmp(&a.name, &b.name),
             SortColumn::Size => a.size_bytes.unwrap_or(0).cmp(&b.size_bytes.unwrap_or(0)),
             SortColumn::Modified => a.modified_at.unwrap_or(0).cmp(&b.modified_at.unwrap_or(0)),
             SortColumn::Type => a.kind_label.cmp(&b.kind_label),

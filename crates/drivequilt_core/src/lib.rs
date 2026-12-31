@@ -6,6 +6,7 @@
 pub mod error;
 pub mod ids;
 pub mod metadata;
+pub mod natural_sort;
 pub mod path;
 pub mod transfer;
 
@@ -15,6 +16,7 @@ pub use metadata::{
     Checksum, ChecksumAlgorithm, EntryKind, EntryMetadata, FailureDomain, ProviderCapabilities,
     ProviderDescriptor, ProviderHealth, QuotaInfo, QuotaStatus,
 };
+pub use natural_sort::natural_cmp;
 pub use path::{ProviderPath, VirtualPath, is_windows_unsafe_segment};
 pub use transfer::{
     DEFAULT_BUFFER_SIZE, MAX_BUFFER_SIZE, MIN_BUFFER_SIZE, OverwritePolicy, PoolMode,
