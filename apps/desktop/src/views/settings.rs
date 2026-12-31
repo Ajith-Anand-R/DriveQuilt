@@ -407,8 +407,8 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
         container(
             column![
                 header,
-                storage_tools_card,
                 appearance,
+                storage_tools_card,
                 workspace,
                 data_card,
                 shortcuts_card,
