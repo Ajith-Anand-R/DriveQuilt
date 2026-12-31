@@ -9,4 +9,5 @@ pub(crate) mod fastcopy;
 pub(crate) mod fastdelete;
 pub(crate) mod listing;
 pub(crate) mod recycle;
+pub(crate) mod volumes;
 pub(crate) mod wide;

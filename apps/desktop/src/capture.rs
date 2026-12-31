@@ -37,6 +37,9 @@ enum Action {
     ConnectModal(Option<ConnectProviderKind>),
     ToggleDualPane,
     RunNativeAnalysis,
+    OpenContextFirstFile,
+    OpenPropertiesFirstFile,
+    CloseOverlays,
 }
 
 /// Active screenshot script state.
@@ -252,10 +255,36 @@ fn populated_explorer_shots() -> Vec<Shot> {
             actions: vec![Action::Theme(ThemeMode::Light)],
         },
         Shot {
+            name: "explorer_compact_dark",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 400,
+            actions: vec![
+                Action::CloseOverlays,
+                Action::Theme(ThemeMode::Dark),
+                Action::ViewMode(ExplorerViewMode::Compact),
+            ],
+        },
+        Shot {
+            name: "context_menu_dark",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 350,
+            actions: vec![
+                Action::ViewMode(ExplorerViewMode::List),
+                Action::OpenContextFirstFile,
+            ],
+        },
+        Shot {
+            name: "properties_modal_dark",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 350,
+            actions: vec![Action::OpenPropertiesFirstFile],
+        },
+        Shot {
             name: "explorer_grid_dark",
             size: Some(Size::new(1280.0, 720.0)),
             delay_ms: 350,
             actions: vec![
+                Action::CloseOverlays,
                 Action::Theme(ThemeMode::Dark),
                 Action::ViewMode(ExplorerViewMode::Grid),
             ],
@@ -497,6 +526,8 @@ fn apply_action(app: &mut DriveQuiltApp, action: &Action) -> Task<Message> {
         }
         Action::Sidebar(c) => {
             app.sidebar_collapsed = *c;
+            app.sidebar_anim = if *c { 0.0 } else { 1.0 };
+            app.anim_active = false;
             Task::none()
         }
         Action::Search(q) => {
@@ -552,6 +583,26 @@ fn apply_action(app: &mut DriveQuiltApp, action: &Action) -> Task<Message> {
         }
         Action::ToggleDualPane => state::update(app, Message::ToggleDualPane),
         Action::RunNativeAnalysis => state::update(app, Message::RunNativeAnalysis),
+        Action::OpenContextFirstFile => {
+            if let Some(e) = app.explorer_entries.iter().find(|e| !e.is_dir).cloned() {
+                state::update(app, Message::OpenContextMenu(e))
+            } else {
+                Task::none()
+            }
+        }
+        Action::OpenPropertiesFirstFile => {
+            if let Some(e) = app.explorer_entries.iter().find(|e| !e.is_dir).cloned() {
+                state::update(app, Message::OpenProperties(e))
+            } else {
+                Task::none()
+            }
+        }
+        Action::CloseOverlays => {
+            app.context_menu_entry = None;
+            app.properties_entry = None;
+            app.details_panel_open = false;
+            Task::none()
+        }
     }
 }
 

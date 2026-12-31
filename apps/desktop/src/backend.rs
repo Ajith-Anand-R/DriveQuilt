@@ -887,8 +887,11 @@ pub(crate) async fn load_analytics() -> Result<AnalyticsSnapshot, String> {
     })
 }
 
-/// Lists `/` or a virtual directory, transparently falling back to offline `SQLite` metadata.
+/// Lists `/`, a direct OS path (`C:\...`), or a virtual directory, falling back to offline `SQLite` metadata.
 pub(crate) async fn list_virtual_dir(path: String) -> Result<ExplorerListing, String> {
+    if crate::local_devices::is_os_path(&path) {
+        return crate::local_devices::list_os_dir(path, false).await;
+    }
     let vp = VirtualPath::parse(&path).map_err(|e| e.to_string())?;
     let (cfg, registry, _) = load_runtime()?;
 
@@ -1090,8 +1093,11 @@ async fn list_offline_fallback(vp: &VirtualPath) -> Result<ExplorerListing, Stri
     })
 }
 
-/// Safely reads up to 16 KiB of UTF-8 text preview from a local provider file.
+/// Safely reads up to 16 KiB of UTF-8 text preview from a local OS or provider file.
 pub(crate) async fn preview_file_content(virtual_path: String) -> Result<FilePreview, String> {
+    if crate::local_devices::is_os_path(&virtual_path) {
+        return crate::local_devices::read_os_preview(virtual_path).await;
+    }
     let (provider, rel) = tokio::task::spawn_blocking({
         let virtual_path = virtual_path.clone();
         move || {
@@ -1482,8 +1488,22 @@ pub(crate) async fn clear_finished_transfers() -> Result<String, String> {
     Ok(format!("Cleared {n} finished job(s)."))
 }
 
-/// Creates a directory inside a provider.
+/// Creates a directory inside a direct OS path or configured provider.
 pub(crate) async fn create_virtual_dir(path: String) -> Result<String, String> {
+    if crate::local_devices::is_os_path(&path) {
+        let p = std::path::PathBuf::from(crate::local_devices::normalize_os_path(&path));
+        let parent = p
+            .parent()
+            .map(|x| x.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let name = p
+            .file_name()
+            .map(|x| x.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        return crate::local_devices::create_os_dir(parent, name)
+            .await
+            .map(|created| format!("Created folder {created}"));
+    }
     let vp = VirtualPath::parse(&path).map_err(|e| e.to_string())?;
     let (_cfg, registry, _) = load_runtime()?;
     let (provider, rel) = registry.resolve(&vp).map_err(|e| e.to_string())?;
@@ -1916,14 +1936,31 @@ pub(crate) async fn stop_media_stream(stream: ActiveStream) -> Result<String, St
     Ok(format!("Stopped streaming '{}'.", stream.virtual_path))
 }
 
-/// Renames a file or directory within the same provider without overwriting existing targets.
+/// Renames a file or directory within the same OS folder or provider without overwriting existing targets.
 pub(crate) async fn rename_virtual_entry(
     src_virtual_path: String,
     new_name: String,
 ) -> Result<String, String> {
-    let trimmed = new_name.trim();
+    let trimmed = new_name.trim().to_owned();
     if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains('\\') {
         return Err("Enter a valid filename without path separators.".to_owned());
+    }
+    if crate::local_devices::is_os_path(&src_virtual_path) {
+        let src_path =
+            std::path::PathBuf::from(crate::local_devices::normalize_os_path(&src_virtual_path));
+        let Some(parent) = src_path.parent() else {
+            return Err("Cannot rename a drive root.".to_owned());
+        };
+        let dst_path = parent.join(&trimmed);
+        return tokio::task::spawn_blocking(move || {
+            if dst_path.exists() {
+                return Err(format!("'{}' already exists.", dst_path.display()));
+            }
+            std::fs::rename(&src_path, &dst_path).map_err(|e| e.to_string())?;
+            Ok(format!("Renamed to '{trimmed}'."))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
     }
     let src_vp = VirtualPath::parse(&src_virtual_path).map_err(|e| e.to_string())?;
     let (pid, src_rel) = src_vp

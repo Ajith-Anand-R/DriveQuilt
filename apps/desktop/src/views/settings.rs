@@ -7,10 +7,10 @@ use iced::{Alignment, Element, Length};
 use crate::components::{self, badge, card, h_divider, kv_row};
 use crate::format::format_bytes;
 use crate::icons::{self, Icon};
-use crate::state::{DriveQuiltApp, ExplorerViewMode, Message};
+use crate::state::{DriveQuiltApp, ExplorerViewMode, Message, NavTab};
 use crate::theme::{
-    self, FS_BODY, FS_CAPTION, FS_HEADING, FS_MICRO, FS_SMALL, FS_TITLE, ICON_SM, R_MD, SP_LG,
-    SP_MD, SP_SM, ThemeMode,
+    self, FS_BODY, FS_CAPTION, FS_HEADING, FS_MICRO, FS_SMALL, FS_TITLE, ICON_SM, R_LG, R_MD,
+    SP_LG, SP_MD, SP_SM, ThemeMode,
 };
 
 const SHORTCUTS: [(&str, &str); 14] = [
@@ -81,12 +81,16 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
             row![
                 column![
                     text("Default Explorer View").size(FS_SMALL).color(t.text_primary),
-                    text("Switch between dense sortable table and visual tile grid.")
+                    text("Switch between compact list, comfortable table, and visual tile grid.")
                         .size(FS_MICRO)
                         .color(t.text_muted),
                 ]
                 .spacing(2)
                 .width(Length::Fill),
+                button(text("Compact").size(FS_CAPTION))
+                    .padding([6, 12])
+                    .style(theme::btn_chip(dark, app.explorer_view_mode == ExplorerViewMode::Compact))
+                    .on_press(Message::SetExplorerViewMode(ExplorerViewMode::Compact)),
                 button(text("List").size(FS_CAPTION))
                     .padding([6, 12])
                     .style(theme::btn_chip(dark, app.explorer_view_mode == ExplorerViewMode::List))
@@ -228,20 +232,20 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
     // About DriveQuilt
     let about_card = card(
         row![
-            container(icons::icon(Icon::BrandLogo, 28.0, t.accent))
-                .width(46)
-                .height(46)
+            container(icons::brand_logo(32.0, dark))
+                .width(52)
+                .height(52)
                 .align_x(Alignment::Center)
                 .align_y(Alignment::Center)
-                .style(theme::flat_surface(t.accent_soft, iced::Color::TRANSPARENT, R_MD)),
+                .style(theme::flat_surface(t.surface_elevated, t.border_subtle, R_LG)),
             column![
                 text(format!("DriveQuilt {}", env!("CARGO_PKG_VERSION")))
                     .size(FS_BODY)
                     .color(t.text_primary),
-                text("Native Rust desktop storage manager powered by Iced 0.14, Apache OpenDAL, and SQLite FTS5.")
+                text("Unified Storage. Engineered in Rust.")
                     .size(FS_CAPTION)
-                    .color(t.text_muted),
-                text("License: MIT OR Apache-2.0 · Zero Electron, zero telemetry.")
+                    .color(t.text_secondary),
+                text("Native desktop storage manager powered by Iced 0.14, Apache OpenDAL, and SQLite FTS5. MIT OR Apache-2.0 · Zero Electron, zero telemetry.")
                     .size(FS_MICRO)
                     .color(t.text_muted),
             ]
@@ -254,10 +258,117 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
     )
     .width(Length::Fill);
 
+    // Storage Tools launcher (keeps advanced features out of the main Explorer sidebar)
+    let storage_tools_card = card(
+        column![
+            row![
+                text("Storage Tools")
+                    .size(FS_HEADING)
+                    .color(t.text_primary)
+                    .width(Length::Fill),
+                badge("All tools ready", t.accent, t.accent_soft),
+            ]
+            .align_y(Alignment::Center),
+            text("Launch full-featured storage utilities without cluttering normal file browsing.")
+                .size(FS_MICRO)
+                .color(t.text_muted),
+            h_divider(dark),
+            row![
+                tool_launcher_tile(
+                    Icon::BarChart,
+                    "Storage Analytics",
+                    "Usage, treemap & history",
+                    Message::SwitchTab(NavTab::Analytics),
+                    dark,
+                ),
+                tool_launcher_tile(
+                    Icon::Copy,
+                    "Duplicate Manager",
+                    "Verified BLAKE3 dedup",
+                    Message::SwitchTab(NavTab::Duplicates),
+                    dark,
+                ),
+            ]
+            .spacing(SP_SM),
+            row![
+                tool_launcher_tile(
+                    Icon::Layers,
+                    "Storage Pools",
+                    "Multi-account pooling",
+                    Message::SwitchTab(NavTab::Pools),
+                    dark,
+                ),
+                tool_launcher_tile(
+                    Icon::Refresh,
+                    "Sync & Backup",
+                    "Mirror & scheduled jobs",
+                    Message::SwitchTab(NavTab::Sync),
+                    dark,
+                ),
+            ]
+            .spacing(SP_SM),
+            row![
+                tool_launcher_tile(
+                    Icon::Lock,
+                    "Encryption Vault",
+                    "XChaCha20-Poly1305",
+                    Message::SwitchTab(NavTab::Vault),
+                    dark,
+                ),
+                tool_launcher_tile(
+                    Icon::HardDrive,
+                    "Connected Storage",
+                    "Cloud & provider setup",
+                    Message::SwitchTab(NavTab::Storage),
+                    dark,
+                ),
+            ]
+            .spacing(SP_SM),
+            row![
+                tool_launcher_tile(
+                    Icon::Transfer,
+                    "Transfers",
+                    "Queue & speed controls",
+                    Message::SwitchTab(NavTab::Transfers),
+                    dark,
+                ),
+                tool_launcher_tile(
+                    Icon::Search,
+                    "Global Search",
+                    "SQLite FTS5 & content",
+                    Message::SwitchTab(NavTab::Search),
+                    dark,
+                ),
+            ]
+            .spacing(SP_SM),
+            row![
+                tool_launcher_tile(
+                    Icon::Clock,
+                    "Recent Files",
+                    "Full activity timeline",
+                    Message::SwitchTab(NavTab::Recent),
+                    dark,
+                ),
+                tool_launcher_tile(
+                    Icon::Database,
+                    "Index All Now",
+                    "Rebuild FTS5 index",
+                    Message::IndexAll,
+                    dark,
+                ),
+            ]
+            .spacing(SP_SM),
+        ]
+        .spacing(SP_SM),
+        dark,
+    )
+    .width(Length::Fill);
+
     components::slim_scroll(
         container(
             column![
                 header,
+                storage_tools_card,
                 appearance,
                 workspace,
                 data_card,
@@ -273,6 +384,44 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
         dark,
     )
     .height(Length::Fill)
+    .into()
+}
+
+fn tool_launcher_tile(
+    ic: Icon,
+    title: &'static str,
+    subtitle: &'static str,
+    msg: Message,
+    dark: bool,
+) -> Element<'static, Message> {
+    let t = theme::tokens(dark);
+    button(
+        row![
+            container(icons::icon(ic, ICON_SM, t.accent))
+                .width(32)
+                .height(32)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(theme::flat_surface(
+                    t.accent_soft,
+                    iced::Color::TRANSPARENT,
+                    R_MD,
+                )),
+            column![
+                text(title).size(FS_SMALL).color(t.text_primary),
+                text(subtitle).size(FS_MICRO).color(t.text_muted),
+            ]
+            .spacing(1)
+            .width(Length::Fill),
+            icons::icon(Icon::ChevronRight, 13.0, t.text_disabled),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([9, 12])
+    .style(theme::btn_card(dark, false))
+    .on_press(msg)
     .into()
 }
 

@@ -5,7 +5,34 @@
 //! paired with a distinctive Teal/Emerald accent and crisp accessible contrast.
 
 use iced::widget::{button, checkbox, container, progress_bar, rule, scrollable, text_input};
-use iced::{Background, Border, Color, Shadow, Theme, Vector, theme::Palette};
+use iced::{Background, Border, Color, Font, Shadow, Theme, theme::Palette};
+
+/// Crisp geometric sans-serif UI font matching modern dark desktop shells.
+#[must_use]
+pub(crate) const fn ui_font() -> Font {
+    #[cfg(windows)]
+    {
+        Font::with_name("Segoe UI Variable Text")
+    }
+    #[cfg(not(windows))]
+    {
+        Font::DEFAULT
+    }
+}
+
+/// Crisp monospace font for hashes, file sizes, paths, and keyboard shortcuts.
+#[must_use]
+#[allow(dead_code)]
+pub(crate) const fn mono_font() -> Font {
+    #[cfg(windows)]
+    {
+        Font::with_name("Cascadia Mono")
+    }
+    #[cfg(not(windows))]
+    {
+        Font::MONOSPACE
+    }
+}
 
 /// User-selectable appearance preference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -129,14 +156,6 @@ pub(crate) struct Tokens {
     pub(crate) border_strong: Color,
     /// Keyboard focus ring tint.
     pub(crate) focus_ring: Color,
-
-    // Shadows
-    /// Subtle elevation shadow for primary cards.
-    pub(crate) shadow_card: Shadow,
-    /// Floating shadow for popovers, dropdowns, and toasts.
-    pub(crate) shadow_popover: Shadow,
-    /// Deep shadow for centered modal dialogs.
-    pub(crate) shadow_modal: Shadow,
 }
 
 // Spacing tokens (4 px base grid)
@@ -146,12 +165,12 @@ pub(crate) const SP_MD: f32 = 12.0;
 pub(crate) const SP_LG: f32 = 16.0;
 pub(crate) const SP_XL: f32 = 20.0;
 
-// Corner radii tokens
-pub(crate) const R_XS: f32 = 4.0;
-pub(crate) const R_SM: f32 = 6.0;
-pub(crate) const R_MD: f32 = 8.0;
-pub(crate) const R_LG: f32 = 12.0;
-pub(crate) const R_XL: f32 = 16.0;
+// Corner radii tokens (smooth curved corners across every surface and control)
+pub(crate) const R_XS: f32 = 6.0;
+pub(crate) const R_SM: f32 = 10.0;
+pub(crate) const R_MD: f32 = 12.0;
+pub(crate) const R_LG: f32 = 16.0;
+pub(crate) const R_XL: f32 = 20.0;
 pub(crate) const R_PILL: f32 = 999.0;
 
 // Typography scale tokens
@@ -169,14 +188,17 @@ pub(crate) const ICON_SM: f32 = 14.0;
 pub(crate) const ICON_MD: f32 = 16.0;
 pub(crate) const ICON_LG: f32 = 20.0;
 
-// Layout dimension tokens
-pub(crate) const SIDEBAR_WIDTH: f32 = 244.0;
-pub(crate) const SIDEBAR_COLLAPSED_WIDTH: f32 = 62.0;
-pub(crate) const TOPBAR_HEIGHT: f32 = 56.0;
-pub(crate) const DETAILS_WIDTH: f32 = 300.0;
-pub(crate) const STATUSBAR_HEIGHT: f32 = 28.0;
-pub(crate) const EXPLORER_ROW_HEIGHT: f32 = 38.0;
-pub(crate) const EXPLORER_GRID_ROW_HEIGHT: f32 = 122.0;
+// Layout dimension tokens (native desktop density)
+pub(crate) const SIDEBAR_WIDTH: f32 = 228.0;
+pub(crate) const SIDEBAR_COLLAPSED_WIDTH: f32 = 54.0;
+pub(crate) const TABBAR_HEIGHT: f32 = 34.0;
+pub(crate) const TOPBAR_HEIGHT: f32 = 42.0;
+pub(crate) const TOOLBAR_HEIGHT: f32 = 38.0;
+pub(crate) const DETAILS_WIDTH: f32 = 290.0;
+pub(crate) const STATUSBAR_HEIGHT: f32 = 26.0;
+pub(crate) const EXPLORER_COMPACT_ROW_HEIGHT: f32 = 28.0;
+pub(crate) const EXPLORER_ROW_HEIGHT: f32 = 36.0;
+pub(crate) const EXPLORER_GRID_ROW_HEIGHT: f32 = 112.0;
 
 // Lightweight timing constants (milliseconds)
 pub(crate) const TOAST_AUTO_DISMISS_MS: u64 = 4_500;
@@ -187,128 +209,99 @@ pub(crate) const fn tokens(dark: bool) -> Tokens {
     if dark { DARK_TOKENS } else { LIGHT_TOKENS }
 }
 
-/// Calm deep neutral charcoal dark palette with crisp Teal 500 accent.
+/// True AMOLED black default palette paired with `DriveQuilt`'s official Rust orange accent.
+///
+/// Pure `#000000` canvas, `#09090B` obsidian sidebar, soft curved hairline borders,
+/// restrained Rust orange (`#C84D19` / `#D65A28`) interactive highlights, and zero SDF shadows.
 const DARK_TOKENS: Tokens = Tokens {
-    window_bg: Color::from_rgb(0.051, 0.063, 0.075), // #0D1013
-    sidebar_bg: Color::from_rgb(0.071, 0.086, 0.106), // #12161B
-    topbar_bg: Color::from_rgb(0.063, 0.078, 0.094), // #101418
-    surface: Color::from_rgb(0.086, 0.106, 0.133),   // #161B22
-    surface_elevated: Color::from_rgb(0.110, 0.133, 0.165), // #1C222A
-    surface_hover: Color::from_rgb(0.133, 0.161, 0.200), // #222933
-    surface_active: Color::from_rgb(0.082, 0.180, 0.180), // subtle teal-tinted active #152E2E
-    surface_subtle: Color::from_rgb(0.125, 0.149, 0.184), // #20262F
-    input_bg: Color::from_rgb(0.063, 0.078, 0.098),  // #101419
-    overlay_scrim: Color::from_rgba(0.02, 0.03, 0.04, 0.64),
+    window_bg: Color::from_rgb(0.0, 0.0, 0.0), // #000000 true AMOLED black
+    sidebar_bg: Color::from_rgb(0.035, 0.035, 0.043), // #09090B ultra-deep obsidian
+    topbar_bg: Color::from_rgb(0.020, 0.020, 0.027), // #050507 near-black chrome
+    surface: Color::from_rgb(0.059, 0.063, 0.075), // #0F1013 subtle dark surface
+    surface_elevated: Color::from_rgb(0.086, 0.090, 0.110), // #16171C modals & menus
+    surface_hover: Color::from_rgb(0.118, 0.122, 0.145), // #1E1F25 smooth hover pill
+    surface_active: Color::from_rgb(0.180, 0.090, 0.051), // #2E170D warm rust-tinted active
+    surface_subtle: Color::from_rgb(0.075, 0.078, 0.094), // #131418 tracks & headers
+    input_bg: Color::from_rgb(0.047, 0.051, 0.063), // #0C0D10 recessed pill input
+    overlay_scrim: Color::from_rgba(0.0, 0.0, 0.0, 0.78),
 
-    accent: Color::from_rgb(0.078, 0.722, 0.651), // #14B8A6 Teal 500
-    accent_hover: Color::from_rgb(0.176, 0.831, 0.749), // #2DD4BF Teal 400
-    accent_pressed: Color::from_rgb(0.051, 0.580, 0.533), // #0D9488 Teal 600
-    accent_soft: Color::from_rgba(0.078, 0.722, 0.651, 0.14),
-    accent_text: Color::from_rgb(0.020, 0.145, 0.133), // #052522 (>8:1 contrast on #14B8A6)
-    emerald: Color::from_rgb(0.063, 0.725, 0.506),     // #10B981 Emerald 500
+    accent: Color::from_rgb(0.839, 0.353, 0.157), // #D65A28 DriveQuilt Rust orange
+    accent_hover: Color::from_rgb(0.902, 0.431, 0.227), // #E66E3A
+    accent_pressed: Color::from_rgb(0.698, 0.267, 0.094), // #B24418
+    accent_soft: Color::from_rgba(0.839, 0.353, 0.157, 0.16),
+    accent_text: Color::WHITE,
+    emerald: Color::from_rgb(0.165, 0.788, 0.569), // #2AC991
 
-    text_primary: Color::from_rgb(0.925, 0.945, 0.961), // #ECF1F5
-    text_secondary: Color::from_rgb(0.663, 0.710, 0.769), // #A9B5C4
-    text_muted: Color::from_rgb(0.478, 0.533, 0.600),   // #7A8899
-    text_disabled: Color::from_rgb(0.322, 0.369, 0.427), // #525E6D
+    text_primary: Color::from_rgb(0.957, 0.961, 0.969), // #F4F5F7 crisp white
+    text_secondary: Color::from_rgb(0.714, 0.729, 0.761), // #B6BAC2
+    text_muted: Color::from_rgb(0.478, 0.498, 0.541),   // #7A7F8A
+    text_disabled: Color::from_rgb(0.306, 0.322, 0.357), // #4E525B
 
     success: Color::from_rgb(0.204, 0.827, 0.600), // #34D399
-    success_soft: Color::from_rgba(0.204, 0.827, 0.600, 0.13),
-    warning: Color::from_rgb(0.961, 0.620, 0.043), // #F59E0B
-    warning_soft: Color::from_rgba(0.961, 0.620, 0.043, 0.14),
-    danger: Color::from_rgb(0.973, 0.443, 0.443), // #F87171
-    danger_soft: Color::from_rgba(0.973, 0.443, 0.443, 0.14),
-    info: Color::from_rgb(0.376, 0.647, 0.980), // #60A5FA
-    info_soft: Color::from_rgba(0.376, 0.647, 0.980, 0.14),
+    success_soft: Color::from_rgba(0.204, 0.827, 0.600, 0.14),
+    warning: Color::from_rgb(0.949, 0.663, 0.212), // #F2A936
+    warning_soft: Color::from_rgba(0.949, 0.663, 0.212, 0.14),
+    danger: Color::from_rgb(0.957, 0.427, 0.427), // #F46D6D
+    danger_soft: Color::from_rgba(0.957, 0.427, 0.427, 0.14),
+    info: Color::from_rgb(0.396, 0.647, 0.969), // #65A5F7
+    info_soft: Color::from_rgba(0.396, 0.647, 0.969, 0.15),
 
-    prov_local: Color::from_rgb(0.078, 0.722, 0.651), // Teal
-    prov_gdrive: Color::from_rgb(0.231, 0.510, 0.965), // Calm Blue
-    prov_alpha: Color::from_rgb(0.063, 0.725, 0.506), // Emerald
-    prov_webdav: Color::from_rgb(0.922, 0.608, 0.145), // Warm Amber
-    prov_planned: Color::from_rgb(0.420, 0.470, 0.535), // Slate
+    prov_local: Color::from_rgb(0.839, 0.353, 0.157), // Rust orange
+    prov_gdrive: Color::from_rgb(0.376, 0.647, 0.980), // Sky blue
+    prov_alpha: Color::from_rgb(0.204, 0.827, 0.600), // Emerald
+    prov_webdav: Color::from_rgb(0.949, 0.663, 0.212), // Warm amber
+    prov_planned: Color::from_rgb(0.451, 0.478, 0.525), // Slate
 
-    border_subtle: Color::from_rgb(0.125, 0.153, 0.188), // #202730
-    border_default: Color::from_rgb(0.165, 0.204, 0.251), // #2A3440
-    border_strong: Color::from_rgb(0.243, 0.298, 0.365), // #3E4C5D
-    focus_ring: Color::from_rgb(0.176, 0.831, 0.749),    // Teal 400
-
-    shadow_card: Shadow {
-        color: Color::from_rgba(0.0, 0.0, 0.0, 0.22),
-        offset: Vector::new(0.0, 2.0),
-        blur_radius: 8.0,
-    },
-    shadow_popover: Shadow {
-        color: Color::from_rgba(0.0, 0.0, 0.0, 0.44),
-        offset: Vector::new(0.0, 8.0),
-        blur_radius: 24.0,
-    },
-    shadow_modal: Shadow {
-        color: Color::from_rgba(0.0, 0.0, 0.0, 0.58),
-        offset: Vector::new(0.0, 14.0),
-        blur_radius: 36.0,
-    },
+    border_subtle: Color::from_rgb(0.114, 0.118, 0.137), // #1D1E23 hairline
+    border_default: Color::from_rgb(0.157, 0.165, 0.192), // #282A31
+    border_strong: Color::from_rgb(0.224, 0.235, 0.275), // #393C46
+    focus_ring: Color::from_rgb(0.902, 0.431, 0.227),
 };
 
-/// Crisp light neutral palette inspired by Fluent Light + Linear Light with deep Teal 600 accent.
+/// Crisp neutral light palette paired with `DriveQuilt`'s official Rust orange accent.
 const LIGHT_TOKENS: Tokens = Tokens {
-    window_bg: Color::from_rgb(0.961, 0.969, 0.976), // #F5F7F9
-    sidebar_bg: Color::from_rgb(0.929, 0.941, 0.953), // #EDF0F3
-    topbar_bg: Color::from_rgb(1.0, 1.0, 1.0),       // #FFFFFF
+    window_bg: Color::from_rgb(0.965, 0.961, 0.957), // #F6F5F4 subtle warm neutral
+    sidebar_bg: Color::from_rgb(0.937, 0.933, 0.925), // #EFEEEC
+    topbar_bg: Color::from_rgb(0.996, 0.992, 0.988), // #FEFDFC
     surface: Color::from_rgb(1.0, 1.0, 1.0),         // #FFFFFF
     surface_elevated: Color::from_rgb(1.0, 1.0, 1.0), // #FFFFFF
-    surface_hover: Color::from_rgb(0.941, 0.953, 0.965), // #F0F3F6
-    surface_active: Color::from_rgb(0.878, 0.949, 0.941), // soft teal tint #E0F2F0
-    surface_subtle: Color::from_rgb(0.933, 0.945, 0.957), // #EEF1F4
-    input_bg: Color::from_rgb(0.969, 0.976, 0.984),  // #F7F9FB
-    overlay_scrim: Color::from_rgba(0.06, 0.09, 0.13, 0.36),
+    surface_hover: Color::from_rgb(0.949, 0.941, 0.933), // #F2F0EE
+    surface_active: Color::from_rgb(0.984, 0.918, 0.886), // #FBEAE2 warm rust tint
+    surface_subtle: Color::from_rgb(0.941, 0.937, 0.929), // #F0EFED
+    input_bg: Color::from_rgb(1.0, 1.0, 1.0),        // #FFFFFF
+    overlay_scrim: Color::from_rgba(0.05, 0.04, 0.04, 0.48),
 
-    accent: Color::from_rgb(0.051, 0.580, 0.533), // #0D9488 Teal 600
-    accent_hover: Color::from_rgb(0.059, 0.463, 0.431), // #0F766E Teal 700
-    accent_pressed: Color::from_rgb(0.067, 0.369, 0.349), // #115E59 Teal 800
-    accent_soft: Color::from_rgba(0.051, 0.580, 0.533, 0.10),
-    accent_text: Color::WHITE, // >3.7–5.4:1 crisp white on deep teal
-    emerald: Color::from_rgb(0.020, 0.588, 0.412), // #059669 Emerald 600
+    accent: Color::from_rgb(0.769, 0.282, 0.086), // #C44816 DriveQuilt Rust orange
+    accent_hover: Color::from_rgb(0.663, 0.227, 0.059), // #A93A0F
+    accent_pressed: Color::from_rgb(0.557, 0.184, 0.043), // #8E2F0B
+    accent_soft: Color::from_rgba(0.769, 0.282, 0.086, 0.11),
+    accent_text: Color::WHITE,
+    emerald: Color::from_rgb(0.020, 0.549, 0.384),
 
-    text_primary: Color::from_rgb(0.067, 0.094, 0.125), // #111820
-    text_secondary: Color::from_rgb(0.278, 0.333, 0.412), // #475569
-    text_muted: Color::from_rgb(0.392, 0.455, 0.545),   // #64748B
-    text_disabled: Color::from_rgb(0.580, 0.639, 0.722), // #94A3B8
+    text_primary: Color::from_rgb(0.090, 0.094, 0.110), // #17181C
+    text_secondary: Color::from_rgb(0.306, 0.314, 0.349), // #4E5059
+    text_muted: Color::from_rgb(0.431, 0.443, 0.482),   // #6E717B
+    text_disabled: Color::from_rgb(0.620, 0.631, 0.663),
 
-    success: Color::from_rgb(0.016, 0.471, 0.341), // #047857
+    success: Color::from_rgb(0.016, 0.471, 0.341),
     success_soft: Color::from_rgba(0.020, 0.588, 0.412, 0.11),
-    warning: Color::from_rgb(0.706, 0.325, 0.035), // #B45309
+    warning: Color::from_rgb(0.706, 0.325, 0.035),
     warning_soft: Color::from_rgba(0.851, 0.467, 0.024, 0.12),
-    danger: Color::from_rgb(0.780, 0.149, 0.149), // #C72626
+    danger: Color::from_rgb(0.761, 0.149, 0.149),
     danger_soft: Color::from_rgba(0.863, 0.149, 0.149, 0.10),
-    info: Color::from_rgb(0.114, 0.306, 0.847), // #1D4ED8
+    info: Color::from_rgb(0.145, 0.388, 0.922),
     info_soft: Color::from_rgba(0.145, 0.388, 0.922, 0.10),
 
-    prov_local: Color::from_rgb(0.051, 0.580, 0.533), // Teal 600
-    prov_gdrive: Color::from_rgb(0.145, 0.388, 0.922), // Blue 600
-    prov_alpha: Color::from_rgb(0.020, 0.588, 0.412), // Emerald 600
-    prov_webdav: Color::from_rgb(0.851, 0.467, 0.024), // Amber 600
-    prov_planned: Color::from_rgb(0.478, 0.533, 0.600), // Slate 500
+    prov_local: Color::from_rgb(0.769, 0.282, 0.086),
+    prov_gdrive: Color::from_rgb(0.145, 0.388, 0.922),
+    prov_alpha: Color::from_rgb(0.020, 0.549, 0.384),
+    prov_webdav: Color::from_rgb(0.820, 0.451, 0.024),
+    prov_planned: Color::from_rgb(0.478, 0.533, 0.600),
 
-    border_subtle: Color::from_rgb(0.898, 0.918, 0.937), // #E5EAEF
-    border_default: Color::from_rgb(0.831, 0.859, 0.890), // #D4DBE3
-    border_strong: Color::from_rgb(0.718, 0.761, 0.812), // #B7C2CF
-    focus_ring: Color::from_rgb(0.051, 0.580, 0.533),    // Teal 600
-
-    shadow_card: Shadow {
-        color: Color::from_rgba(0.06, 0.09, 0.13, 0.06),
-        offset: Vector::new(0.0, 1.0),
-        blur_radius: 4.0,
-    },
-    shadow_popover: Shadow {
-        color: Color::from_rgba(0.06, 0.09, 0.13, 0.14),
-        offset: Vector::new(0.0, 8.0),
-        blur_radius: 22.0,
-    },
-    shadow_modal: Shadow {
-        color: Color::from_rgba(0.06, 0.09, 0.13, 0.22),
-        offset: Vector::new(0.0, 14.0),
-        blur_radius: 36.0,
-    },
+    border_subtle: Color::from_rgb(0.882, 0.902, 0.925), // #E1E6EC
+    border_default: Color::from_rgb(0.816, 0.847, 0.878), // #D0D8E0
+    border_strong: Color::from_rgb(0.686, 0.729, 0.784), // #AFBAC8
+    focus_ring: Color::from_rgb(0.051, 0.506, 0.463),
 };
 
 /// Builds the global Iced [`Theme`] aligned with `DriveQuilt` tokens.
@@ -378,7 +371,7 @@ pub(crate) const fn provider_color(kind: &str, dark: bool) -> Color {
 // Container Styles
 // ---------------------------------------------------------------------------
 
-/// Primary bordered card container.
+/// Primary bordered card container with smooth curved corners (zero SDF blur shadow).
 pub(crate) fn card_style(dark: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| {
         let t = tokens(dark);
@@ -389,47 +382,64 @@ pub(crate) fn card_style(dark: bool) -> impl Fn(&Theme) -> container::Style {
                 width: 1.0,
                 radius: R_LG.into(),
             },
-            shadow: t.shadow_card,
+            shadow: Shadow::default(),
             ..container::Style::default()
         }
     }
 }
 
-/// Elevated floating panel style (popovers, context menus, inspector).
+/// Elevated floating panel style (popovers, context menus, inspector) with curved corners.
 pub(crate) fn elevated_style(dark: bool, radius: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| {
         let t = tokens(dark);
         container::Style {
             background: Some(Background::Color(t.surface_elevated)),
             border: Border {
-                color: t.border_default,
+                color: t.border_strong,
                 width: 1.0,
                 radius: radius.into(),
             },
-            shadow: t.shadow_popover,
+            shadow: Shadow::default(),
             ..container::Style::default()
         }
     }
 }
 
-/// Modal dialog surface style.
+/// Modal dialog surface style with strong hairline border and curved corners.
 pub(crate) fn modal_style(dark: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| {
         let t = tokens(dark);
         container::Style {
             background: Some(Background::Color(t.surface_elevated)),
             border: Border {
-                color: t.border_default,
+                color: t.border_strong,
                 width: 1.0,
                 radius: R_XL.into(),
             },
-            shadow: t.shadow_modal,
+            shadow: Shadow::default(),
             ..container::Style::default()
         }
     }
 }
 
-/// Solid flat surface style with optional single-side border simulated cleanly.
+/// Bordered flat surface helper with explicit border width and curved corners.
+pub(crate) fn pane_style(dark: bool, focused: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        let t = tokens(dark);
+        container::Style {
+            background: Some(Background::Color(t.surface)),
+            border: Border {
+                color: if focused { t.accent } else { t.border_subtle },
+                width: 1.0,
+                radius: R_LG.into(),
+            },
+            shadow: Shadow::default(),
+            ..container::Style::default()
+        }
+    }
+}
+
+/// Solid flat surface style with crisp optional border.
 pub(crate) fn flat_surface(
     bg: Color,
     border_color: Color,
@@ -439,9 +449,10 @@ pub(crate) fn flat_surface(
         background: Some(Background::Color(bg)),
         border: Border {
             color: border_color,
-            width: if radius > 0.0 { 1.0 } else { 0.0 },
+            width: if border_color.a > 0.0 { 1.0 } else { 0.0 },
             radius: radius.into(),
         },
+        shadow: Shadow::default(),
         ..container::Style::default()
     }
 }
@@ -644,7 +655,7 @@ pub(crate) fn btn_row(
     }
 }
 
-/// Interactive card button with subtle border & hover lift.
+/// Interactive card button with crisp border & hover state (zero shadow halo).
 pub(crate) fn btn_card(
     dark: bool,
     selected: bool,
@@ -664,7 +675,7 @@ pub(crate) fn btn_card(
                 width: 1.0,
                 radius: R_LG.into(),
             },
-            shadow: t.shadow_card,
+            shadow: Shadow::default(),
             snap: true,
         }
     }
@@ -762,6 +773,34 @@ pub(crate) fn styled_input(
     }
 }
 
+/// Explorer tab item style inside the unified top window tab strip.
+pub(crate) fn btn_tab(
+    dark: bool,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let t = tokens(dark);
+        let (bg, fg, border_c) = match (active, status) {
+            (true, _) => (t.topbar_bg, t.text_primary, t.border_default),
+            (false, button::Status::Hovered) => {
+                (t.surface_hover, t.text_primary, Color::TRANSPARENT)
+            }
+            _ => (Color::TRANSPARENT, t.text_muted, Color::TRANSPARENT),
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: fg,
+            border: Border {
+                color: border_c,
+                width: if active { 1.0 } else { 0.0 },
+                radius: R_SM.into(),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
 /// Restrained slim scrollbar matching the active theme.
 pub(crate) fn styled_scrollable(
     dark: bool,
@@ -770,10 +809,10 @@ pub(crate) fn styled_scrollable(
         let t = tokens(dark);
         let scroller_color = match status {
             scrollable::Status::Active { .. } => {
-                Color::from_rgba(t.text_muted.r, t.text_muted.g, t.text_muted.b, 0.28)
+                Color::from_rgba(t.text_muted.r, t.text_muted.g, t.text_muted.b, 0.24)
             }
             scrollable::Status::Hovered { .. } => {
-                Color::from_rgba(t.text_muted.r, t.text_muted.g, t.text_muted.b, 0.50)
+                Color::from_rgba(t.text_muted.r, t.text_muted.g, t.text_muted.b, 0.48)
             }
             scrollable::Status::Dragged { .. } => t.accent,
         };
@@ -796,8 +835,12 @@ pub(crate) fn styled_scrollable(
             gap: None,
             auto_scroll: scrollable::AutoScroll {
                 background: Background::Color(t.surface_elevated),
-                border: Border::default(),
-                shadow: t.shadow_popover,
+                border: Border {
+                    color: t.border_default,
+                    width: 1.0,
+                    radius: R_SM.into(),
+                },
+                shadow: Shadow::default(),
                 icon: t.text_secondary,
             },
         }

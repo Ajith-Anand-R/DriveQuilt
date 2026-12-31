@@ -16,14 +16,23 @@ pub(crate) enum Icon {
     // Navigation
     Home,
     Folder,
+    FolderFilled,
     FolderOpen,
     Clock,
     Search,
     Transfer,
     HardDrive,
+    Usb,
+    Network,
     BarChart,
     Settings,
     SidebarToggle,
+    Pin,
+    Wrench,
+    Desktop,
+    Downloads,
+    Music,
+    Videos,
     // Chevrons & Arrows
     ChevronRight,
     ChevronLeft,
@@ -54,8 +63,12 @@ pub(crate) enum Icon {
     MoreVertical,
     FolderPlus,
     ListView,
+    CompactList,
     GridView,
+    DualPane,
     InspectorPanel,
+    Edit,
+    Scissors,
     ExternalLink,
     // Status & Security
     CheckCircle,
@@ -91,19 +104,57 @@ pub(crate) enum Icon {
 fn raw_svg(icon: Icon) -> &'static str {
     match icon {
         Icon::BrandLogo => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
-                <rect x="2.5" y="2.5" width="9" height="9" rx="2.4" fill="currentColor" opacity="0.98"/>
-                <rect x="12.5" y="2.5" width="9" height="9" rx="2.4" fill="currentColor" opacity="0.58"/>
-                <rect x="2.5" y="12.5" width="9" height="9" rx="2.4" fill="currentColor" opacity="0.58"/>
-                <rect x="12.5" y="12.5" width="9" height="9" rx="2.4" fill="currentColor" opacity="0.32"/>
-                <circle cx="17" cy="17" r="2.2" fill="currentColor" opacity="0.98"/>
-            </svg>"#
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">
+                <path d="M10 17C10 10.9 14.9 6 21 6H35.5C39.2 6 42.7 7.8 44.8 10.9L47.1 14.2C48.8 16.7 51.6 18.2 54.6 18.2H60.5C67.4 18.2 73.7 19.7 78.8 22.3L54.2 44.2C51.5 41.9 48 40.6 44.2 40.6H10V17Z" fill="#C44816"/>
+                <rect x="10" y="45" width="26.5" height="23.5" fill="#C44816"/>
+                <path d="M10 73H44.2C48 73 51.5 71.7 54.2 69.4L73.5 91.5C67.1 95.3 59.3 97.4 50.8 97.4H21C14.9 97.4 10 92.5 10 86.4V73Z" fill="#C44816"/>
+                <path d="M82.4 24.8C91.5 31.8 97 42.4 97 54.5C97 70.6 88.2 83.4 77.1 89.6L57.7 67.3C62.2 64.1 65 59.5 65 54.5C65 49.5 62.2 45 57.7 42.1L82.4 24.8Z" fill="#ECEFF4"/>
+            </svg>"##
         }
         Icon::Home => {
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V19a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9.5"/><path d="M9.5 21v-6h5v6"/></svg>"#
         }
         Icon::Folder => {
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>"#
+        }
+        Icon::FolderFilled => {
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M2 6.75A2.75 2.75 0 0 1 4.75 4h4.1c.66 0 1.3.24 1.8.68l1.23 1.07c.19.16.43.25.68.25h6.69A2.75 2.75 0 0 1 22 8.75v8.5A2.75 2.75 0 0 1 19.25 20H4.75A2.75 2.75 0 0 1 2 17.25v-10.5Z" opacity="0.95"/></svg>"#
+        }
+        Icon::Usb => {
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="7" r="1"/><circle cx="4" cy="20" r="1"/><path d="M4.7 19.3 19 5"/><path d="m21 3-3 1 2 2Z"/><path d="M9.26 7.68 5 12l2 5"/><path d="m10 14 5 2 3.5-3.5"/><path d="m18 12 1-1 1 1-1 1Z"/></svg>"#
+        }
+        Icon::Network => {
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></svg>"#
+        }
+        Icon::Pin => {
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>"#
+        }
+        Icon::Wrench => {
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>"#
+        }
+        Icon::Desktop => {
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>"#
+        }
+        Icon::Downloads => {
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 19h14"/></svg>"#
+        }
+        Icon::Music | Icon::FileAudio => {
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>"#
+        }
+        Icon::Videos => {
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="15" height="14" rx="2"/><path d="m17 10 5-3v10l-5-3"/></svg>"#
+        }
+        Icon::CompactList => {
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="10" x2="20" y2="10"/><line x1="4" y1="14" x2="20" y2="14"/><line x1="4" y1="18" x2="20" y2="18"/></svg>"#
+        }
+        Icon::DualPane => {
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg>"#
+        }
+        Icon::Edit => {
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>"#
+        }
+        Icon::Scissors => {
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>"#
         }
         Icon::FolderOpen => {
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-4.5A2 2 0 0 1 9.4 8H20a2 2 0 0 1 1.9 2.6l-1.6 5.4a2 2 0 0 1-1.9 1.4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4l2 2h5"/></svg>"#
@@ -273,9 +324,6 @@ fn raw_svg(icon: Icon) -> &'static str {
         Icon::FileVideo => {
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="14" height="14" rx="2"/><path d="m17 10 4-2.5v9L17 14"/></svg>"#
         }
-        Icon::FileAudio => {
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>"#
-        }
         Icon::FileArchive => {
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16M9 8h3M12 11h3M9 14h3"/></svg>"#
         }
@@ -308,14 +356,23 @@ fn cached_handle(icon: Icon) -> Handle {
             Icon::BrandLogo,
             Icon::Home,
             Icon::Folder,
+            Icon::FolderFilled,
             Icon::FolderOpen,
             Icon::Clock,
             Icon::Search,
             Icon::Transfer,
             Icon::HardDrive,
+            Icon::Usb,
+            Icon::Network,
             Icon::BarChart,
             Icon::Settings,
             Icon::SidebarToggle,
+            Icon::Pin,
+            Icon::Wrench,
+            Icon::Desktop,
+            Icon::Downloads,
+            Icon::Music,
+            Icon::Videos,
             Icon::ChevronRight,
             Icon::ChevronLeft,
             Icon::ChevronDown,
@@ -344,8 +401,12 @@ fn cached_handle(icon: Icon) -> Handle {
             Icon::MoreVertical,
             Icon::FolderPlus,
             Icon::ListView,
+            Icon::CompactList,
             Icon::GridView,
+            Icon::DualPane,
             Icon::InspectorPanel,
+            Icon::Edit,
+            Icon::Scissors,
             Icon::ExternalLink,
             Icon::CheckCircle,
             Icon::AlertTriangle,
@@ -382,6 +443,51 @@ fn cached_handle(icon: Icon) -> Handle {
         .unwrap_or_else(|| Handle::from_memory(raw_svg(icon).as_bytes()))
 }
 
+/// Renders the official multi-color `DriveQuilt` quilted `D`-folder brand mark.
+///
+/// Uses Rust burnt-orange (`#C44816`) on the left folder-tabbed `D` and an adaptive
+/// right arc (`#ECEFF4` on AMOLED dark, `#1D2126` on light) with zero old teal tiles.
+#[must_use]
+pub(crate) fn brand_logo<'a, M: 'a>(size: f32, dark: bool) -> Element<'a, M> {
+    static DARK_HANDLE: OnceLock<Handle> = OnceLock::new();
+    static LIGHT_HANDLE: OnceLock<Handle> = OnceLock::new();
+    let handle = if dark {
+        DARK_HANDLE
+            .get_or_init(|| {
+                Handle::from_memory(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">
+                        <path d="M10 17C10 10.9 14.9 6 21 6H35.5C39.2 6 42.7 7.8 44.8 10.9L47.1 14.2C48.8 16.7 51.6 18.2 54.6 18.2H60.5C67.4 18.2 73.7 19.7 78.8 22.3L54.2 44.2C51.5 41.9 48 40.6 44.2 40.6H10V17Z" fill="#C44816"/>
+                        <rect x="10" y="45" width="26.5" height="23.5" fill="#C44816"/>
+                        <path d="M10 73H44.2C48 73 51.5 71.7 54.2 69.4L73.5 91.5C67.1 95.3 59.3 97.4 50.8 97.4H21C14.9 97.4 10 92.5 10 86.4V73Z" fill="#C44816"/>
+                        <path d="M82.4 24.8C91.5 31.8 97 42.4 97 54.5C97 70.6 88.2 83.4 77.1 89.6L57.7 67.3C62.2 64.1 65 59.5 65 54.5C65 49.5 62.2 45 57.7 42.1L82.4 24.8Z" fill="#ECEFF4"/>
+                    </svg>"##
+                        .as_bytes(),
+                )
+            })
+            .clone()
+    } else {
+        LIGHT_HANDLE
+            .get_or_init(|| {
+                Handle::from_memory(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">
+                        <path d="M10 17C10 10.9 14.9 6 21 6H35.5C39.2 6 42.7 7.8 44.8 10.9L47.1 14.2C48.8 16.7 51.6 18.2 54.6 18.2H60.5C67.4 18.2 73.7 19.7 78.8 22.3L54.2 44.2C51.5 41.9 48 40.6 44.2 40.6H10V17Z" fill="#C44816"/>
+                        <rect x="10" y="45" width="26.5" height="23.5" fill="#C44816"/>
+                        <path d="M10 73H44.2C48 73 51.5 71.7 54.2 69.4L73.5 91.5C67.1 95.3 59.3 97.4 50.8 97.4H21C14.9 97.4 10 92.5 10 86.4V73Z" fill="#C44816"/>
+                        <path d="M82.4 24.8C91.5 31.8 97 42.4 97 54.5C97 70.6 88.2 83.4 77.1 89.6L57.7 67.3C62.2 64.1 65 59.5 65 54.5C65 49.5 62.2 45 57.7 42.1L82.4 24.8Z" fill="#1D2126"/>
+                    </svg>"##
+                        .as_bytes(),
+                )
+            })
+            .clone()
+    };
+    iced::widget::svg(handle)
+        .width(size)
+        .height(size)
+        .content_fit(ContentFit::Contain)
+        .style(|_theme: &Theme, _status| svg::Style { color: None })
+        .into()
+}
+
 /// Renders a crisp tinted SVG icon at `size × size` logical pixels.
 #[must_use]
 pub(crate) fn icon<'a, M: 'a>(ic: Icon, size: f32, color: Color) -> Element<'a, M> {
@@ -398,11 +504,13 @@ pub(crate) fn icon<'a, M: 'a>(ic: Icon, size: f32, color: Color) -> Element<'a, 
 pub(crate) fn icon_for_file(name: &str, is_dir: bool, kind_label: &str) -> Icon {
     if is_dir {
         return match kind_label {
-            "local_fs" | "local" => Icon::Laptop,
+            "local_fs" | "local" | "fixed" => Icon::HardDrive,
+            "removable" => Icon::Usb,
+            "remote" => Icon::Network,
             "google_drive" | "gdrive" => Icon::Cloud,
             "alpha_cloud" => Icon::Layers,
             "webdav" => Icon::Globe,
-            _ => Icon::Folder,
+            _ => Icon::FolderFilled,
         };
     }
     if kind_label == "link" || kind_label == "symlink" {

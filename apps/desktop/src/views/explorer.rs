@@ -11,17 +11,19 @@ use iced::{Alignment, Color, Element, Length, Padding};
 
 use crate::backend::ExplorerEntry;
 use crate::components::{
-    self, badge, card_compact, file_icon_tile, gap_v, h_divider, icon_btn, kv_row, provider_pill,
-    v_divider,
+    self, badge, card_compact, file_icon_plain, file_icon_tile, gap_v, h_divider, icon_btn, kv_row,
+    provider_pill, v_divider,
 };
 use crate::format::{
     basename, format_epoch_ms, format_opt_bytes, is_previewable_text, provider_kind_label,
 };
 use crate::icons::{self, Icon};
+use crate::local_devices::explorer_tab_label;
 use crate::state::{DriveQuiltApp, ExplorerViewMode, Message, SortColumn, SortDir};
 use crate::theme::{
-    self, DETAILS_WIDTH, EXPLORER_GRID_ROW_HEIGHT, EXPLORER_ROW_HEIGHT, FS_BODY, FS_CAPTION,
-    FS_HEADING, FS_MICRO, FS_SMALL, ICON_SM, R_LG, R_MD, R_SM, SP_MD, SP_SM,
+    self, DETAILS_WIDTH, EXPLORER_COMPACT_ROW_HEIGHT, EXPLORER_GRID_ROW_HEIGHT,
+    EXPLORER_ROW_HEIGHT, FS_BODY, FS_CAPTION, FS_HEADING, FS_MICRO, FS_SMALL, ICON_SM, R_LG, R_MD,
+    R_SM, SP_MD, SP_SM, TOOLBAR_HEIGHT,
 };
 
 /// Overscan rows rendered above and below the visible scroll viewport.
@@ -34,57 +36,6 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
     let t = theme::tokens(dark);
 
     let toolbar = build_action_toolbar(app, dark);
-
-    let tab_bar: Element<'_, Message> = if app.explorer_tabs.len() > 1 {
-        let mut r = row![].spacing(4).align_y(Alignment::Center);
-        for (i, tab) in app.explorer_tabs.iter().enumerate() {
-            let active = i == app.active_explorer_tab;
-            let label = tab
-                .path
-                .rsplit('/')
-                .find(|s| !s.is_empty())
-                .unwrap_or("All Files")
-                .to_owned();
-            r = r.push(
-                container(
-                    row![
-                        button(text(label).size(FS_MICRO).color(if active {
-                            t.accent
-                        } else {
-                            t.text_secondary
-                        }))
-                        .padding([3, 8])
-                        .style(theme::btn_ghost(dark, active))
-                        .on_press(Message::SwitchExplorerTab(i)),
-                        button(icons::icon(Icon::Close, 11.0, t.text_muted))
-                            .padding([2, 4])
-                            .style(theme::btn_ghost(dark, false))
-                            .on_press(Message::CloseExplorerTab(i)),
-                    ]
-                    .align_y(Alignment::Center),
-                )
-                .style(theme::flat_surface(
-                    if active {
-                        t.accent_soft
-                    } else {
-                        t.surface_elevated
-                    },
-                    t.border_subtle,
-                    R_SM,
-                )),
-            );
-        }
-        r = r.push(icon_btn(
-            Icon::Plus,
-            "New Tab (Ctrl+T)",
-            dark,
-            false,
-            Some(Message::NewExplorerTab),
-        ));
-        r.into()
-    } else {
-        space().height(0).into()
-    };
 
     let new_folder_bar: Element<'_, Message> = if app.new_folder_open {
         card_compact(
@@ -169,16 +120,23 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
         )
     } else {
         match app.explorer_view_mode {
-            ExplorerViewMode::List => build_virtual_list(app, dark),
+            ExplorerViewMode::Compact => build_virtual_list(app, true, dark),
+            ExplorerViewMode::List => build_virtual_list(app, false, dark),
             ExplorerViewMode::Grid => build_virtual_grid(app, dark),
         }
     };
 
     let pane_view: Element<'_, Message> = if app.dual_pane_enabled {
-        let left_pane = container(main_listing)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(theme::card_style(dark));
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let left_portion = (app.dual_pane_split * 100.0).round() as u16;
+        let right_portion = 100u16.saturating_sub(left_portion).max(1);
+        let left_pane = mouse_area(
+            container(main_listing)
+                .width(Length::FillPortion(left_portion.max(1)))
+                .height(Length::Fill)
+                .style(theme::pane_style(dark, app.active_pane == 0)),
+        )
+        .on_press(Message::FocusPane(0));
         let transfer_strip = column![
             space().height(Length::Fill),
             icon_btn(
@@ -226,14 +184,31 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
                     },
                 ),
             ),
+            h_divider(dark),
+            icon_btn(
+                Icon::ChevronLeft,
+                "Widen right pane",
+                dark,
+                false,
+                Some(Message::AdjustDualPaneSplit(-0.06)),
+            ),
+            icon_btn(
+                Icon::ChevronRight,
+                "Widen left pane",
+                dark,
+                false,
+                Some(Message::AdjustDualPaneSplit(0.06)),
+            ),
             space().height(Length::Fill),
         ]
-        .width(38)
-        .spacing(4)
+        .width(34)
+        .spacing(2)
         .align_x(Alignment::Center);
-        let right_pane = build_secondary_pane(app, dark);
+        let right_pane = container(build_secondary_pane(app, dark))
+            .width(Length::FillPortion(right_portion))
+            .height(Length::Fill);
         row![left_pane, transfer_strip, right_pane]
-            .spacing(SP_SM)
+            .spacing(6)
             .width(Length::Fill)
             .height(Length::Fill)
             .into()
@@ -241,17 +216,28 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
         container(main_listing)
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(theme::card_style(dark))
+            .style(theme::pane_style(dark, false))
             .into()
     };
 
-    let content_area: Element<'_, Message> = container(
-        column![tab_bar, toolbar, new_folder_bar, offline_banner, pane_view,]
-            .spacing(SP_SM)
+    let content_area: Element<'_, Message> = column![
+        container(toolbar)
+            .height(TOOLBAR_HEIGHT)
             .width(Length::Fill)
-            .height(Length::Fill),
-    )
-    .padding([16, 20])
+            .padding([0, 10])
+            .align_y(Alignment::Center)
+            .style(theme::flat_surface(t.topbar_bg, Color::TRANSPARENT, 0.0)),
+        h_divider(dark),
+        container(
+            column![new_folder_bar, offline_banner, pane_view]
+                .spacing(6)
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .padding([8, 10])
+        .width(Length::Fill)
+        .height(Length::Fill),
+    ]
     .width(Length::Fill)
     .height(Length::Fill)
     .into();
@@ -276,257 +262,265 @@ fn build_action_toolbar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message>
     let can_modify = app.current_path != "/" && !app.explorer_offline;
     let sel_count = app.selected_paths.len();
 
-    let nav_group = row![
-        icon_btn(
-            Icon::ArrowLeft,
-            "Back",
-            dark,
-            false,
-            (!app.nav_back.is_empty()).then_some(Message::NavigateBack),
-        ),
-        icon_btn(
-            Icon::ArrowRight,
-            "Forward",
-            dark,
-            false,
-            (!app.nav_forward.is_empty()).then_some(Message::NavigateForward),
-        ),
-        icon_btn(
-            Icon::ArrowUp,
-            "Parent Folder",
-            dark,
-            false,
-            (app.current_path != "/").then_some(Message::NavigateUp),
-        ),
-        icon_btn(
-            Icon::Plus,
-            "New Tab (Ctrl+T)",
-            dark,
-            false,
-            Some(Message::NewExplorerTab),
-        ),
-        if app.current_path == "/" {
-            space().width(0).into()
-        } else {
-            let pinned = app.favorites.contains(&app.current_path);
-            icon_btn(
-                Icon::Sparkles,
-                if pinned {
-                    "Unpin Favorite"
-                } else {
-                    "Pin Folder to Favorites"
-                },
-                dark,
-                pinned,
-                Some(Message::ToggleFavorite(app.current_path.clone())),
-            )
-        },
-    ]
-    .spacing(2)
-    .align_y(Alignment::Center);
-
-    let sel_badge: Element<'_, Message> = if sel_count > 0 {
+    let left_actions: Element<'_, Message> = if sel_count > 0 {
         let selected_entries: Vec<ExplorerEntry> = app
             .explorer_entries
             .iter()
             .filter(|e| app.selected_paths.contains(&e.virtual_path))
             .cloned()
             .collect();
-        let batch_actions: Element<'_, Message> = if can_modify {
-            row![
-                components::secondary_btn(
-                    Icon::Folder,
-                    "Bulk Rename",
-                    dark,
-                    Some(Message::OpenBulkRename(selected_entries.clone())),
-                ),
-                components::secondary_btn(
-                    Icon::FileArchive,
-                    "Zip",
-                    dark,
-                    Some(Message::CompressSelectedZip(selected_entries.clone())),
-                ),
-                components::secondary_btn(
-                    Icon::FileArchive,
-                    "7z",
-                    dark,
-                    Some(Message::CompressSelectedFormat(
-                        selected_entries.clone(),
-                        drivequilt_archive::ArchiveFormat::SevenZ,
-                    )),
-                ),
-                components::secondary_btn(
-                    Icon::FileArchive,
-                    "tar.zst",
-                    dark,
-                    Some(Message::CompressSelectedFormat(
-                        selected_entries.clone(),
-                        drivequilt_archive::ArchiveFormat::TarZst,
-                    )),
-                ),
-                components::danger_btn(
-                    Icon::Trash,
-                    "Delete",
-                    dark,
-                    false,
-                    Some(Message::RequestDelete(selected_entries)),
-                ),
-            ]
-            .spacing(6)
-            .into()
-        } else {
-            space().width(0).into()
-        };
-        row![
+        let selected_paths: Vec<String> = app.selected_paths.iter().cloned().collect();
+        let mut r = row![
             badge(format!("{sel_count} selected"), t.accent, t.accent_soft),
-            batch_actions,
             icon_btn(
-                Icon::Close,
-                "Clear Selection",
+                Icon::Copy,
+                "Copy (Ctrl+C)",
                 dark,
                 false,
-                Some(Message::ClearSelection),
+                Some(Message::ClipboardCopy(selected_paths.clone())),
             ),
         ]
-        .spacing(6)
-        .align_y(Alignment::Center)
-        .into()
-    } else {
-        text(format!("{} item(s)", app.explorer_entries.len()))
-            .size(FS_CAPTION)
-            .color(t.text_muted)
-            .into()
-    };
+        .spacing(3)
+        .align_y(Alignment::Center);
 
-    let ctx_actions: Element<'_, Message> = if can_modify {
-        row![
-            if app.last_rename_undo.is_some() {
-                components::secondary_btn(
-                    Icon::Retry,
-                    "Undo Rename",
+        if can_modify {
+            r = r
+                .push(icon_btn(
+                    Icon::Scissors,
+                    "Cut (Ctrl+X)",
                     dark,
-                    Some(Message::UndoBulkRename),
+                    false,
+                    Some(Message::ClipboardCut(selected_paths)),
+                ))
+                .push(
+                    button(
+                        row![
+                            icons::icon(Icon::Edit, 12.0, t.text_secondary),
+                            text("Rename").size(FS_MICRO).color(t.text_primary),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([4, 8])
+                    .style(theme::btn_ghost(dark, false))
+                    .on_press(Message::OpenBulkRename(selected_entries.clone())),
                 )
-            } else {
-                space().width(0).into()
-            },
-            if let Some((ref items, is_cut)) = app.clipboard {
-                components::secondary_btn(
-                    Icon::Copy,
-                    if is_cut {
-                        "Paste Move"
-                    } else if items.len() > 1 {
-                        "Paste Copy"
-                    } else {
-                        "Paste"
-                    },
-                    dark,
-                    Some(Message::ClipboardPaste),
+                .push(
+                    button(
+                        row![
+                            icons::icon(Icon::FileArchive, 12.0, t.text_secondary),
+                            text("Zip").size(FS_MICRO).color(t.text_primary),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([4, 8])
+                    .style(theme::btn_ghost(dark, false))
+                    .on_press(Message::CompressSelectedZip(selected_entries.clone())),
                 )
-            } else {
-                space().width(0).into()
-            },
-            components::secondary_btn(
-                Icon::Trash,
-                "Recycle Bin",
+                .push(
+                    button(
+                        row![
+                            icons::icon(Icon::Trash, 12.0, t.danger),
+                            text("Delete").size(FS_MICRO).color(t.danger),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([4, 8])
+                    .style(theme::btn_ghost(dark, false))
+                    .on_press(Message::RequestDelete(selected_entries.clone())),
+                );
+        }
+        if let Some(first) = selected_entries.first()
+            && selected_entries.len() == 1
+        {
+            r = r.push(icon_btn(
+                Icon::Info,
+                "Properties",
                 dark,
-                Some(Message::OpenRecycleBin),
-            ),
-            components::secondary_btn(
-                Icon::FolderPlus,
-                "New Folder",
-                dark,
-                Some(Message::ToggleNewFolderBar),
-            ),
-            components::primary_btn(
-                Icon::Upload,
-                "Upload",
-                dark,
-                Some(Message::QueueUploadDialog),
-            ),
+                false,
+                Some(Message::OpenProperties(first.clone())),
+            ));
+        }
+        r = r.push(icon_btn(
+            Icon::Close,
+            "Clear selection",
+            dark,
+            false,
+            Some(Message::ClearSelection),
+        ));
+        r.into()
+    } else if can_modify {
+        let mut r = row![
+            button(
+                row![
+                    icons::icon(Icon::FolderPlus, 14.0, t.accent),
+                    text("New folder").size(FS_CAPTION).color(t.text_primary),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 9])
+            .style(theme::btn_ghost(dark, false))
+            .on_press(Message::ToggleNewFolderBar),
+            button(
+                row![
+                    icons::icon(Icon::Upload, 13.0, t.text_secondary),
+                    text("Upload").size(FS_CAPTION).color(t.text_secondary),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 9])
+            .style(theme::btn_ghost(dark, false))
+            .on_press(Message::QueueUploadDialog),
         ]
-        .spacing(SP_SM)
+        .spacing(2)
+        .align_y(Alignment::Center);
+
+        if let Some((ref items, is_cut)) = app.clipboard {
+            r = r.push(
+                button(
+                    row![
+                        icons::icon(Icon::Copy, 13.0, t.accent),
+                        text(if is_cut {
+                            format!("Paste move ({})", items.len())
+                        } else {
+                            format!("Paste ({})", items.len())
+                        })
+                        .size(FS_CAPTION)
+                        .color(t.accent),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .padding([4, 9])
+                .style(theme::btn_ghost(dark, true))
+                .on_press(Message::ClipboardPaste),
+            );
+        }
+        if app.last_rename_undo.is_some() {
+            r = r.push(icon_btn(
+                Icon::Retry,
+                "Undo Rename (Ctrl+Z)",
+                dark,
+                false,
+                Some(Message::UndoBulkRename),
+            ));
+        }
+        let pinned = app.favorites.contains(&app.current_path);
+        r = r.push(icon_btn(
+            Icon::Pin,
+            if pinned {
+                "Unpin from Favorites"
+            } else {
+                "Pin to Favorites"
+            },
+            dark,
+            pinned,
+            Some(Message::ToggleFavorite(app.current_path.clone())),
+        ));
+        r.into()
+    } else {
+        row![
+            text("Connected storage roots")
+                .size(FS_CAPTION)
+                .color(t.text_muted),
+        ]
         .align_y(Alignment::Center)
         .into()
-    } else {
-        space().width(0).into()
     };
 
     let view_toggle = container(
         row![
             icon_btn(
+                Icon::CompactList,
+                "Compact list",
+                dark,
+                app.explorer_view_mode == ExplorerViewMode::Compact,
+                Some(Message::SetExplorerViewMode(ExplorerViewMode::Compact)),
+            ),
+            icon_btn(
                 Icon::ListView,
-                "List View",
+                "Comfortable list",
                 dark,
                 app.explorer_view_mode == ExplorerViewMode::List,
                 Some(Message::SetExplorerViewMode(ExplorerViewMode::List)),
             ),
             icon_btn(
                 Icon::GridView,
-                "Grid View",
+                "Grid view",
                 dark,
                 app.explorer_view_mode == ExplorerViewMode::Grid,
                 Some(Message::SetExplorerViewMode(ExplorerViewMode::Grid)),
             ),
         ]
-        .spacing(2),
+        .spacing(1),
     )
-    .padding(2)
-    .style(theme::flat_surface(t.surface_subtle, t.border_subtle, R_MD));
+    .padding(1)
+    .style(theme::flat_surface(t.surface_subtle, t.border_subtle, R_SM));
 
     row![
-        nav_group,
-        space().width(6),
-        sel_badge,
+        left_actions,
         space().width(Length::Fill),
-        ctx_actions,
         view_toggle,
         icon_btn(
-            Icon::Layers,
-            "Toggle Dual-Pane Mode (Ctrl+Shift+D)",
+            Icon::DualPane,
+            "Dual-Pane Explorer (Ctrl+Shift+D)",
             dark,
             app.dual_pane_enabled,
             Some(Message::ToggleDualPane),
         ),
         icon_btn(
             Icon::InspectorPanel,
-            "Toggle Details Panel",
+            "Details & Preview Panel",
             dark,
             app.details_panel_open,
             Some(Message::ToggleDetailsPanel),
         ),
     ]
-    .spacing(SP_SM)
+    .spacing(6)
     .align_y(Alignment::Center)
-    .wrap()
     .into()
 }
 
-fn build_virtual_list(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
+#[allow(clippy::too_many_lines)]
+fn build_virtual_list(app: &DriveQuiltApp, compact_rows: bool, dark: bool) -> Element<'_, Message> {
     let t = theme::tokens(dark);
-    let total = app.explorer_entries.len();
-    let all_selected = total > 0 && app.selected_paths.len() == total;
-
-    // Sortable column headers (compact layout in dual-pane so Name never collapses to 0 px)
-    let narrow = app.dual_pane_enabled;
-    let compact = app.details_panel_open;
-    let prov_w = if compact { 92.0 } else { 104.0 };
-    let size_w = if narrow {
-        72.0
-    } else if compact {
-        76.0
+    let q = app.quick_search.trim().to_ascii_lowercase();
+    let visible_entries: Vec<&ExplorerEntry> = if q.is_empty() {
+        app.explorer_entries.iter().collect()
     } else {
-        88.0
+        app.explorer_entries
+            .iter()
+            .filter(|e| e.name.to_ascii_lowercase().contains(&q))
+            .collect()
     };
-    let mod_w = if compact { 118.0 } else { 132.0 };
-    let type_w = if compact { 58.0 } else { 78.0 };
+    let total = visible_entries.len();
+    let all_selected = total > 0 && app.selected_paths.len() == total;
+    let row_h = if compact_rows {
+        EXPLORER_COMPACT_ROW_HEIGHT
+    } else {
+        EXPLORER_ROW_HEIGHT
+    };
+
+    // Guaranteed Name column width: collapse secondary columns cleanly in narrow / dual-pane layouts.
+    let at_virtual_root = app.current_path == "/";
+    let show_provider = at_virtual_root && !app.dual_pane_enabled;
+    let show_modified = !app.dual_pane_enabled && app.window_width >= 960.0;
+    let show_type = !app.dual_pane_enabled && !app.details_panel_open && app.window_width >= 1060.0;
+    let size_w = if app.dual_pane_enabled { 72.0 } else { 84.0 };
+    let mod_w = if app.details_panel_open { 118.0 } else { 132.0 };
+    let type_w = 72.0;
+    let prov_w = 100.0;
 
     let mut hdr_row = row![
         checkbox(all_selected)
-            .size(15)
+            .size(14)
             .style(theme::styled_checkbox(dark))
             .on_toggle(|_| Message::SelectAllEntries),
-        space().width(32),
+        space().width(if compact_rows { 20 } else { 24 }),
         sort_header(
             "Name",
             SortColumn::Name,
@@ -538,71 +532,81 @@ fn build_virtual_list(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
     ]
     .spacing(SP_SM)
     .align_y(Alignment::Center);
-    if !narrow {
+    if show_provider {
         hdr_row = hdr_row
             .push(container(text("Provider").size(FS_MICRO).color(t.text_muted)).width(prov_w));
     }
-    hdr_row = hdr_row.push(sort_header(
-        "Size",
-        SortColumn::Size,
-        app.sort_col,
-        app.sort_dir,
-        Length::Fixed(size_w),
-        dark,
-    ));
-    if !narrow {
-        hdr_row = hdr_row
-            .push(sort_header(
-                "Modified",
-                SortColumn::Modified,
-                app.sort_col,
-                app.sort_dir,
-                Length::Fixed(mod_w),
-                dark,
-            ))
-            .push(sort_header(
-                "Type",
-                SortColumn::Type,
-                app.sort_col,
-                app.sort_dir,
-                Length::Fixed(type_w),
-                dark,
-            ));
+    if show_modified {
+        hdr_row = hdr_row.push(sort_header(
+            "Date modified",
+            SortColumn::Modified,
+            app.sort_col,
+            app.sort_dir,
+            Length::Fixed(mod_w),
+            dark,
+        ));
     }
-    hdr_row = hdr_row.push(space().width(34));
+    if show_type {
+        hdr_row = hdr_row.push(sort_header(
+            "Type",
+            SortColumn::Type,
+            app.sort_col,
+            app.sort_dir,
+            Length::Fixed(type_w),
+            dark,
+        ));
+    }
+    hdr_row = hdr_row
+        .push(sort_header(
+            "Size",
+            SortColumn::Size,
+            app.sort_col,
+            app.sort_dir,
+            Length::Fixed(size_w),
+            dark,
+        ))
+        .push(space().width(28));
 
     let header_bar = container(hdr_row)
-        .padding([9, 14])
+        .padding([8, 12])
         .style(theme::flat_surface(
-            t.surface_subtle,
+            Color::TRANSPARENT,
             Color::TRANSPARENT,
             0.0,
         ));
 
     // Windowed virtualization slice based on real scroll offset & window height
-    let viewport_h = (app.window_height - 200.0).max(320.0);
+    let viewport_h = (app.window_height - 170.0).max(320.0);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let first_idx = ((app.explorer_scroll_y / EXPLORER_ROW_HEIGHT)
-        .floor()
-        .max(0.0) as usize)
+    let first_idx = ((app.explorer_scroll_y / row_h).floor().max(0.0) as usize)
         .saturating_sub(OVERSCAN_ROWS)
         .min(total);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let visible_count = ((viewport_h / EXPLORER_ROW_HEIGHT).ceil() as usize) + OVERSCAN_ROWS * 2;
+    let visible_count = ((viewport_h / row_h).ceil() as usize) + OVERSCAN_ROWS * 2;
     let end_idx = (first_idx + visible_count).min(total);
 
     #[allow(clippy::cast_precision_loss)]
-    let top_spacer_h = (first_idx as f32) * EXPLORER_ROW_HEIGHT;
+    let top_spacer_h = (first_idx as f32) * row_h;
     #[allow(clippy::cast_precision_loss)]
-    let bot_spacer_h = ((total.saturating_sub(end_idx)) as f32) * EXPLORER_ROW_HEIGHT;
+    let bot_spacer_h = ((total.saturating_sub(end_idx)) as f32) * row_h;
 
     let mut rows = Column::new().width(Length::Fill);
     if top_spacer_h > 0.0 {
         rows = rows.push(space().height(top_spacer_h));
     }
 
-    for entry in &app.explorer_entries[first_idx..end_idx] {
-        rows = rows.push(list_row(entry, app, dark));
+    let cols = ListColumns {
+        compact_rows,
+        show_provider,
+        show_modified,
+        show_type,
+        prov_w,
+        mod_w,
+        type_w,
+        size_w,
+    };
+    for entry in &visible_entries[first_idx..end_idx] {
+        rows = rows.push(list_row(entry, app, cols, dark));
     }
 
     if bot_spacer_h > 0.0 {
@@ -656,13 +660,42 @@ fn sort_header<'a>(
     .into()
 }
 
+#[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)]
+struct ListColumns {
+    compact_rows: bool,
+    show_provider: bool,
+    show_modified: bool,
+    show_type: bool,
+    prov_w: f32,
+    mod_w: f32,
+    type_w: f32,
+    size_w: f32,
+}
+
 fn list_row<'a>(
     entry: &'a ExplorerEntry,
     app: &'a DriveQuiltApp,
+    cols: ListColumns,
     dark: bool,
 ) -> Element<'a, Message> {
+    let ListColumns {
+        compact_rows,
+        show_provider,
+        show_modified,
+        show_type,
+        prov_w,
+        mod_w,
+        type_w,
+        size_w,
+    } = cols;
     let t = theme::tokens(dark);
     let selected = app.selected_paths.contains(&entry.virtual_path);
+    let row_h = if compact_rows {
+        EXPLORER_COMPACT_ROW_HEIGHT
+    } else {
+        EXPLORER_ROW_HEIGHT
+    };
     let prov_kind = app
         .find_provider(&entry.provider_id)
         .map_or(entry.kind_label.as_str(), |p| p.kind.as_str());
@@ -675,32 +708,41 @@ fn list_row<'a>(
             .map_or_else(|| "File".to_owned(), |e| e.to_ascii_uppercase())
     };
 
-    let narrow = app.dual_pane_enabled;
-    let compact = app.details_panel_open;
-    let prov_w = if compact { 92.0 } else { 104.0 };
-    let size_w = if narrow {
-        72.0
-    } else if compact {
-        76.0
-    } else {
-        88.0
-    };
-    let mod_w = if compact { 118.0 } else { 132.0 };
-    let type_w = if compact { 58.0 } else { 78.0 };
-
     let mut inner_row = row![
-        file_icon_tile(&entry.name, entry.is_dir, &entry.kind_label, 24.0, dark),
+        file_icon_plain(
+            &entry.name,
+            entry.is_dir,
+            &entry.kind_label,
+            if compact_rows { 16.0 } else { 18.0 },
+            dark
+        ),
         text(&entry.name)
-            .size(FS_SMALL)
+            .size(if compact_rows { FS_CAPTION } else { FS_SMALL })
             .wrapping(text::Wrapping::None)
             .color(if selected { t.accent } else { t.text_primary })
             .width(Length::Fill),
     ]
     .spacing(SP_SM)
     .align_y(Alignment::Center);
-    if !narrow {
+    if show_provider {
         inner_row = inner_row
             .push(container(provider_pill(&entry.provider_id, prov_kind, dark)).width(prov_w));
+    }
+    if show_modified {
+        inner_row = inner_row.push(
+            text(format_epoch_ms(entry.modified_at))
+                .size(FS_MICRO)
+                .color(t.text_muted)
+                .width(mod_w),
+        );
+    }
+    if show_type {
+        inner_row = inner_row.push(
+            text(type_text)
+                .size(FS_MICRO)
+                .color(t.text_muted)
+                .width(type_w),
+        );
     }
     inner_row = inner_row.push(
         text(if entry.is_dir {
@@ -708,29 +750,14 @@ fn list_row<'a>(
         } else {
             format_opt_bytes(entry.size_bytes)
         })
-        .size(FS_CAPTION)
+        .size(FS_MICRO)
         .color(t.text_secondary)
         .width(size_w),
     );
-    if !narrow {
-        inner_row = inner_row
-            .push(
-                text(format_epoch_ms(entry.modified_at))
-                    .size(FS_CAPTION)
-                    .color(t.text_muted)
-                    .width(mod_w),
-            )
-            .push(
-                text(type_text)
-                    .size(FS_MICRO)
-                    .color(t.text_muted)
-                    .width(type_w),
-            );
-    }
 
     let row_content = row![
         checkbox(selected)
-            .size(15)
+            .size(14)
             .style(theme::styled_checkbox(dark))
             .on_toggle({
                 let e = entry.clone();
@@ -738,7 +765,7 @@ fn list_row<'a>(
             }),
         button(inner_row)
             .width(Length::Fill)
-            .padding([5, 4])
+            .padding([if compact_rows { 2 } else { 4 }, 4])
             .style(theme::btn_row(dark, false, R_SM))
             .on_press(Message::ClickEntry(entry.clone())),
         icon_btn(
@@ -754,8 +781,8 @@ fn list_row<'a>(
 
     let wrapped = mouse_area(
         container(row_content)
-            .height(EXPLORER_ROW_HEIGHT)
-            .padding([0, 14])
+            .height(row_h)
+            .padding([0, 12])
             .align_y(Alignment::Center)
             .style(move |_| container::Style {
                 background: Some(iced::Background::Color(if selected {
@@ -763,21 +790,16 @@ fn list_row<'a>(
                 } else {
                     Color::TRANSPARENT
                 })),
-                border: iced::Border {
-                    color: if selected {
-                        t.accent_soft
-                    } else {
-                        t.border_subtle
-                    },
-                    width: 0.0,
-                    radius: 0.0.into(),
-                },
                 ..container::Style::default()
             }),
     )
     .on_right_press(Message::OpenContextMenu(entry.clone()));
 
-    column![wrapped, h_divider(dark)].width(Length::Fill).into()
+    if compact_rows {
+        wrapped.into()
+    } else {
+        column![wrapped, h_divider(dark)].width(Length::Fill).into()
+    }
 }
 
 fn build_virtual_grid(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
@@ -1341,11 +1363,12 @@ fn known_copy_row(copy: &drivequilt_metadata::ContentCopy, dark: bool) -> Elemen
 /// Floating context menu overlay shown when right-clicking or clicking `⋮` on an entry.
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub(crate) fn context_menu_overlay(
-    entry: &ExplorerEntry,
+pub(crate) fn context_menu_overlay<'a>(
+    entry: &'a ExplorerEntry,
+    archive_targets: &[ExplorerEntry],
     can_modify: bool,
     dark: bool,
-) -> Element<'_, Message> {
+) -> Element<'a, Message> {
     let t = theme::tokens(dark);
     let mut items = column![
         container(
@@ -1388,7 +1411,25 @@ pub(crate) fn context_menu_overlay(
             Message::NavigateTo(entry.virtual_path.clone()),
             false,
         ));
+        items = items.push(menu_btn(
+            Icon::Plus,
+            "Open in New Tab",
+            Message::OpenEntryInNewTab(entry.virtual_path.clone()),
+            false,
+        ));
+        items = items.push(menu_btn(
+            Icon::Pin,
+            "Pin / Unpin Favorite",
+            Message::ToggleFavorite(entry.virtual_path.clone()),
+            false,
+        ));
     } else {
+        items = items.push(menu_btn(
+            Icon::ExternalLink,
+            "Open with Default App",
+            Message::OpenInSystem(entry.virtual_path.clone()),
+            false,
+        ));
         items = items.push(menu_btn(
             Icon::Eye,
             "Inspect / Preview",
@@ -1448,8 +1489,15 @@ pub(crate) fn context_menu_overlay(
     if entry.is_dir && can_modify {
         items = items.push(menu_btn(
             Icon::BarChart,
-            "Analyze Folder Size",
+            "Calculate Folder Size",
             Message::AnalyzeFolderVirtual(entry.virtual_path.clone()),
+            false,
+        ));
+    } else if !entry.is_dir {
+        items = items.push(menu_btn(
+            Icon::Shield,
+            "Verify Checksum (BLAKE3)",
+            Message::ComputeEntryHash(entry.virtual_path.clone()),
             false,
         ));
     }
@@ -1467,14 +1515,39 @@ pub(crate) fn context_menu_overlay(
             Message::ClipboardCut(vec![entry.virtual_path.clone()]),
             false,
         ));
+        items = items.push(menu_btn(
+            Icon::FileArchive,
+            "Compress to 7z",
+            Message::CompressSelectedFormat(
+                archive_targets.to_vec(),
+                drivequilt_archive::ArchiveFormat::SevenZ,
+            ),
+            false,
+        ));
+        items = items.push(menu_btn(
+            Icon::FileArchive,
+            "Compress to tar.zst",
+            Message::CompressSelectedFormat(
+                archive_targets.to_vec(),
+                drivequilt_archive::ArchiveFormat::TarZst,
+            ),
+            false,
+        ));
     }
+
+    items = items.push(menu_btn(
+        Icon::Info,
+        "Properties",
+        Message::OpenProperties(entry.clone()),
+        false,
+    ));
 
     if can_modify {
         items = items.push(h_divider(dark));
         items = items.push(menu_btn(
             Icon::Trash,
             if entry.is_dir {
-                "Delete Empty Folder"
+                "Delete Folder"
             } else {
                 "Delete File"
             },
@@ -1517,12 +1590,7 @@ fn build_secondary_pane(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message>
     let mut tab_row = row![].spacing(4).align_y(Alignment::Center);
     for (i, tab) in sp.tabs.iter().enumerate() {
         let active = i == sp.active_tab;
-        let label = tab
-            .path
-            .rsplit('/')
-            .find(|s| !s.is_empty())
-            .unwrap_or("All Files")
-            .to_owned();
+        let label = explorer_tab_label(&tab.path);
         tab_row = tab_row.push(
             container(
                 row![
@@ -1628,7 +1696,7 @@ fn build_secondary_pane(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message>
     )
     .padding([6, 10])
     .style(theme::flat_surface(
-        t.surface_subtle,
+        Color::TRANSPARENT,
         Color::TRANSPARENT,
         0.0,
     ));
@@ -1676,11 +1744,11 @@ fn build_secondary_pane(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message>
                             .on_toggle(move |_| Message::SecondaryToggleSelect(e_toggle.clone())),
                         button(
                             row![
-                                file_icon_tile(
+                                file_icon_plain(
                                     &entry.name,
                                     entry.is_dir,
                                     &entry.kind_label,
-                                    20.0,
+                                    16.0,
                                     dark,
                                 ),
                                 text(&entry.name)
@@ -1726,20 +1794,20 @@ fn build_secondary_pane(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message>
     mouse_area(
         container(
             column![
-                container(tab_row).padding([6, 8]),
+                container(tab_row).padding([5, 8]),
                 container(nav_bar).padding([0, 8]),
                 h_divider(dark),
                 header,
                 h_divider(dark),
                 listing,
             ]
-            .spacing(4)
+            .spacing(2)
             .width(Length::Fill)
             .height(Length::Fill),
         )
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(theme::card_style(dark)),
+        .style(theme::pane_style(dark, is_focused)),
     )
     .on_press(Message::FocusPane(1))
     .into()

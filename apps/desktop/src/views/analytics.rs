@@ -547,10 +547,13 @@ fn build_native_analysis_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, M
 
     content = content.push(
         row![
-            text(format!("Root: {}", res.report.root.display()))
-                .size(FS_CAPTION)
-                .color(t.text_secondary)
-                .width(Length::Fill),
+            text(format!(
+                "Root: {}",
+                crate::format::display_location(&res.report.root.display().to_string())
+            ))
+            .size(FS_CAPTION)
+            .color(t.text_secondary)
+            .width(Length::Fill),
             text(format!(
                 "{} entries · {} ({analysis_ms:.1} ms scan) · {growth_label}",
                 res.indexed_entries,
@@ -590,29 +593,43 @@ fn build_native_analysis_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, M
         );
     }
 
-    // Squarified treemap strip (proportional visual blocks using RustyFiles `squarify`)
+    // Squarified treemap strip (proportional visual blocks using RustyFiles `squarify`).
+    // Labels are rendered only inside tiles wide enough to hold them cleanly (zero overlap).
     if !res.treemap_tiles.is_empty() {
         let total = res.report.total_bytes.max(1);
         let mut tiles_row = row![].spacing(4).width(Length::Fill);
+        let mut legend = row![].spacing(10).align_y(Alignment::Center);
         for (i, tile) in res.treemap_tiles.iter().take(8).enumerate() {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let weight = ((tile.bytes.saturating_mul(100)) / total).max(4) as u16;
+            let raw_pct = (tile.bytes.saturating_mul(100)) / total;
+            #[allow(clippy::cast_possible_truncation)]
+            let weight = raw_pct.max(3) as u16;
             let color = CAT_COLORS[i % CAT_COLORS.len()];
-            let inner = column![
-                text(&tile.name)
+            let inner: Element<'_, Message> = if raw_pct >= 18 {
+                column![
+                    text(&tile.name)
+                        .size(FS_MICRO)
+                        .wrapping(text::Wrapping::None)
+                        .color(Color::WHITE),
+                    text(format_bytes(tile.bytes))
+                        .size(FS_MICRO)
+                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.88)),
+                ]
+                .spacing(1)
+                .into()
+            } else if raw_pct >= 9 {
+                text(format!("{raw_pct}%"))
                     .size(FS_MICRO)
-                    .wrapping(text::Wrapping::None)
-                    .color(Color::WHITE),
-                text(format_bytes(tile.bytes))
-                    .size(FS_MICRO)
-                    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.85)),
-            ]
-            .spacing(1);
+                    .color(Color::WHITE)
+                    .into()
+            } else {
+                space().width(0).into()
+            };
             let tile_el: Element<'_, Message> = if tile.is_dir
                 && let Some(ref p) = tile.path
             {
                 container(
-                    iced::widget::button(inner)
+                    iced::widget::button(container(inner).clip(true))
                         .width(Length::Fill)
                         .height(Length::Fill)
                         .padding([6, 8])
@@ -625,21 +642,32 @@ fn build_native_analysis_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, M
                         .on_press(Message::AnalyzePath(p.clone())),
                 )
                 .width(Length::FillPortion(weight))
-                .height(64)
+                .height(58)
                 .clip(true)
                 .into()
             } else {
                 container(inner)
                     .width(Length::FillPortion(weight))
-                    .height(64)
+                    .height(58)
                     .padding([6, 8])
                     .clip(true)
                     .style(theme::flat_surface(color, Color::TRANSPARENT, 6.0))
                     .into()
             };
             tiles_row = tiles_row.push(tile_el);
+            legend = legend.push(
+                row![
+                    status_dot(color, 7.0),
+                    text(format!("{} ({})", tile.name, format_bytes(tile.bytes)))
+                        .size(FS_MICRO)
+                        .color(t.text_secondary),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            );
         }
         content = content.push(tiles_row);
+        content = content.push(legend.wrap());
     }
 
     // Top folders & largest files side by side

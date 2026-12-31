@@ -374,3 +374,48 @@ pub fn system_time_to_unix_ms(t: std::time::SystemTime) -> Option<i64> {
         .ok()
         .and_then(|d| i64::try_from(d.as_millis()).ok())
 }
+
+/// Classification of an automatically discovered local or attached OS volume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VolumeKind {
+    /// Internal fixed disk or SSD partition.
+    Fixed,
+    /// Removable USB flash drive, SD card, or external portable media.
+    Removable,
+    /// Mapped network share or remote filesystem.
+    Remote,
+    /// CD/DVD/BD optical drive.
+    Optical,
+    /// Memory-backed RAM disk.
+    RamDisk,
+    /// Unclassified volume type.
+    Unknown,
+}
+
+/// Metadata for an automatically discovered OS storage volume.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VolumeInfo {
+    /// Filesystem root path (e.g., `C:\`, `/`, `/Volumes/USB`).
+    pub root: PathBuf,
+    /// User-friendly display label (e.g., `Local Disk (C:)`, `Backup (D:)`).
+    pub label: String,
+    /// Filesystem format name when available (e.g., `NTFS`, `exFAT`, `FAT32`).
+    pub fs_name: Option<String>,
+    /// Volume category.
+    pub kind: VolumeKind,
+    /// Total capacity in bytes when accessible.
+    pub total_bytes: Option<u64>,
+    /// Free available capacity in bytes when accessible.
+    pub free_bytes: Option<u64>,
+}
+
+impl VolumeInfo {
+    /// Used bytes computed from total minus free when both are known.
+    #[must_use]
+    pub const fn used_bytes(&self) -> Option<u64> {
+        match (self.total_bytes, self.free_bytes) {
+            (Some(t), Some(f)) => Some(t.saturating_sub(f)),
+            _ => None,
+        }
+    }
+}

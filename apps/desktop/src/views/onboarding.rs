@@ -1,7 +1,7 @@
 //! First Launch onboarding experience displayed when zero storage providers are connected.
 
 use iced::widget::{button, column, container, row, space, text};
-use iced::{Alignment, Color, Element, Length};
+use iced::{Alignment, Element, Length};
 
 use crate::components::{self, provider_avatar};
 use crate::icons::{self, Icon};
@@ -63,16 +63,12 @@ const PLANNED_PROVIDERS: [(&str, &str); 5] = [
 pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
     let t = theme::tokens(dark);
 
-    let logo_badge = container(icons::icon(Icon::BrandLogo, 24.0, t.accent))
-        .width(46)
-        .height(46)
+    let logo_badge = container(icons::brand_logo(34.0, dark))
+        .width(56)
+        .height(56)
         .align_x(Alignment::Center)
         .align_y(Alignment::Center)
-        .style(theme::flat_surface(
-            t.accent_soft,
-            Color::from_rgba(t.accent.r, t.accent.g, t.accent.b, 0.28),
-            R_XL,
-        ));
+        .style(theme::flat_surface(t.surface, t.border_default, R_XL));
 
     let hero = column![
         logo_badge,

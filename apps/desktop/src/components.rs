@@ -89,7 +89,69 @@ pub(crate) fn provider_avatar<'a, M: 'a>(kind: &str, size: f32, dark: bool) -> E
         .into()
 }
 
-/// Subtle tinted icon badge for file entries inside Explorer lists and grids.
+/// Color-coded native file or folder icon (no heavy background box clutter on compact lists).
+#[must_use]
+pub(crate) fn file_icon_color(name: &str, is_dir: bool, kind_label: &str, dark: bool) -> Color {
+    let t = theme::tokens(dark);
+    if is_dir {
+        return match kind_label {
+            "local_fs" | "local" | "fixed" | "google_drive" | "gdrive" | "alpha_cloud"
+            | "webdav" => theme::provider_color(kind_label, dark),
+            "removable" => t.warning,
+            "remote" => t.info,
+            // Warm recognizable desktop folder amber/gold (distinct from teal brand accent)
+            _ if dark => Color::from_rgb(0.898, 0.706, 0.302), // #E5B44D
+            _ => Color::from_rgb(0.808, 0.569, 0.145),         // #CE9125
+        };
+    }
+    let ic = icons::icon_for_file(name, false, kind_label);
+    let ext = crate::format::file_extension(name);
+    if ext.as_deref() == Some("pdf") {
+        return if dark {
+            Color::from_rgb(0.945, 0.459, 0.459)
+        } else {
+            Color::from_rgb(0.780, 0.196, 0.196)
+        };
+    }
+    match ic {
+        Icon::FileImage => t.emerald,
+        Icon::FileVideo => {
+            if dark {
+                Color::from_rgb(0.686, 0.545, 0.969)
+            } else {
+                Color::from_rgb(0.478, 0.255, 0.851)
+            }
+        }
+        Icon::FileText => t.info,
+        Icon::FileAudio => t.warning,
+        Icon::FileCode => t.accent,
+        Icon::FileArchive => {
+            if dark {
+                Color::from_rgb(0.886, 0.608, 0.322)
+            } else {
+                Color::from_rgb(0.722, 0.416, 0.118)
+            }
+        }
+        Icon::FileSheet => t.success,
+        _ => t.text_secondary,
+    }
+}
+
+/// Crisp unboxed vector icon for dense native desktop list rows.
+#[must_use]
+pub(crate) fn file_icon_plain<'a, M: 'a>(
+    name: &str,
+    is_dir: bool,
+    kind_label: &str,
+    size: f32,
+    dark: bool,
+) -> Element<'a, M> {
+    let ic = icons::icon_for_file(name, is_dir, kind_label);
+    let color = file_icon_color(name, is_dir, kind_label, dark);
+    icons::icon(ic, size, color)
+}
+
+/// Subtle tinted icon badge for file entries inside Grid tiles and Details inspector.
 #[must_use]
 pub(crate) fn file_icon_tile<'a, M: 'a>(
     name: &str,
@@ -98,28 +160,10 @@ pub(crate) fn file_icon_tile<'a, M: 'a>(
     tile_size: f32,
     dark: bool,
 ) -> Element<'a, M> {
-    let t = theme::tokens(dark);
     let ic = icons::icon_for_file(name, is_dir, kind_label);
-    let color = if is_dir {
-        match kind_label {
-            "local_fs" | "local" | "google_drive" | "gdrive" | "alpha_cloud" | "webdav" => {
-                theme::provider_color(kind_label, dark)
-            }
-            _ => t.accent,
-        }
-    } else {
-        match ic {
-            Icon::FileImage => t.emerald,
-            Icon::FileVideo | Icon::FileText => t.info,
-            Icon::FileAudio => t.warning,
-            Icon::FileCode => t.accent,
-            Icon::FileArchive => Color::from_rgb(0.85, 0.55, 0.25),
-            Icon::FileSheet => t.success,
-            _ => t.text_secondary,
-        }
-    };
-    let bg = Color::from_rgba(color.r, color.g, color.b, if dark { 0.13 } else { 0.10 });
-    container(icons::icon(ic, (tile_size * 0.54).round(), color))
+    let color = file_icon_color(name, is_dir, kind_label, dark);
+    let bg = Color::from_rgba(color.r, color.g, color.b, if dark { 0.14 } else { 0.10 });
+    container(icons::icon(ic, (tile_size * 0.58).round(), color))
         .width(tile_size)
         .height(tile_size)
         .align_x(Alignment::Center)
@@ -127,7 +171,7 @@ pub(crate) fn file_icon_tile<'a, M: 'a>(
         .style(theme::flat_surface(
             bg,
             Color::TRANSPARENT,
-            (tile_size * 0.24).round(),
+            (tile_size * 0.22).round(),
         ))
         .into()
 }

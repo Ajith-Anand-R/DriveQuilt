@@ -36,7 +36,8 @@ pub use rename::{
 pub use types::{
     BatchCopyReport, ConflictPolicy, CopyOptions, DeleteReport, FileCopyResult, NativeEntry,
     NativeEntryKind, OpControl, OpProgress, ProgressFn, RecycleItem, RecycleReport, RenameUndoPair,
-    VerifyMode, attrs, filetime_to_unix_ms, spread_by_folder, system_time_to_unix_ms,
+    VerifyMode, VolumeInfo, VolumeKind, attrs, filetime_to_unix_ms, spread_by_folder,
+    system_time_to_unix_ms,
 };
 
 /// Returns the active backend name (`"windows-native"` or `"portable"`).
@@ -303,6 +304,20 @@ pub fn restore_recycle_item(item: &RecycleItem) -> NativeOpResult<PathBuf> {
         Err(NativeOpError::Unsupported {
             feature: "Recycle Bin restore (available on Windows)".to_owned(),
         })
+    }
+}
+
+/// Discovers mounted OS storage volumes (fixed drives, removable media, mapped network shares)
+/// without spawning subprocesses or requiring manual connection setup.
+#[must_use]
+pub fn list_volumes() -> Vec<VolumeInfo> {
+    #[cfg(windows)]
+    {
+        win::volumes::list_volumes()
+    }
+    #[cfg(not(windows))]
+    {
+        portable::list_volumes()
     }
 }
 

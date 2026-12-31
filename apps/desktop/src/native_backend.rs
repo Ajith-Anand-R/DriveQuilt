@@ -76,11 +76,15 @@ pub(crate) struct GrowthPoint {
     pub(crate) recorded_at_ms: i64,
 }
 
-/// Resolves a virtual path to its validated local OS filesystem path (only for `LocalFsProvider`).
+/// Resolves either a direct local OS path (`C:\...`) or a configured local provider virtual path.
 pub(crate) fn resolve_local_os_path(
     cfg: &DriveQuiltConfig,
     virtual_path: &str,
 ) -> Result<Option<PathBuf>, String> {
+    if crate::local_devices::is_os_path(virtual_path) {
+        let norm = crate::local_devices::normalize_os_path(virtual_path);
+        return Ok(Some(PathBuf::from(norm)));
+    }
     let vp = VirtualPath::parse(virtual_path).map_err(|e| e.to_string())?;
     let Some((pid, rel)) = vp.resolve().map_err(|e| e.to_string())? else {
         return Ok(None);

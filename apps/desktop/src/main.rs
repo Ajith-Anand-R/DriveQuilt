@@ -15,6 +15,7 @@ mod copy_backend;
 mod dual_pane;
 mod format;
 mod icons;
+mod local_devices;
 mod native_backend;
 mod pool_backend;
 mod state;
@@ -55,41 +56,10 @@ fn app_theme(app: &DriveQuiltApp) -> Theme {
     theme::active_theme(app.is_dark())
 }
 
-/// Generates a crisp 32×32 RGBA `DriveQuilt` geometric quilt emblem window icon.
+/// Loads the official `DriveQuilt` 32×32 RGBA window icon from the embedded asset.
 fn build_app_icon() -> Option<window::Icon> {
-    const S: usize = 32;
-    let mut rgba = vec![0u8; S * S * 4];
-    let tiles = [
-        (3usize, 3usize, 14usize, 14usize, [0x14u8, 0xB8, 0xA6, 0xFF]),
-        (17, 3, 28, 14, [0x14, 0xB8, 0xA6, 0xB8]),
-        (3, 17, 14, 28, [0x14, 0xB8, 0xA6, 0xB8]),
-        (17, 17, 28, 28, [0x0D, 0x94, 0x88, 0x7A]),
-    ];
-    for (x0, y0, x1, y1, color) in tiles {
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let corner = (x == x0 || x == x1 - 1) && (y == y0 || y == y1 - 1);
-                if corner {
-                    continue;
-                }
-                let idx = (y * S + x) * 4;
-                rgba[idx..idx + 4].copy_from_slice(&color);
-            }
-        }
-    }
-    // Bright emerald center dot in the lower-right tile.
-    for y in 20..25usize {
-        for x in 20..25usize {
-            if (x == 20 || x == 24) && (y == 20 || y == 24) {
-                continue;
-            }
-            let idx = (y * S + x) * 4;
-            rgba[idx..idx + 4].copy_from_slice(&[0x5E, 0xEA, 0xD4, 0xFF]);
-        }
-    }
-    #[allow(clippy::cast_possible_truncation)]
-    let dim = S as u32;
-    window::icon::from_rgba(rgba, dim, dim).ok()
+    const BYTES: &[u8] = include_bytes!("../assets/drivequilt-icon-32.rgba");
+    window::icon::from_rgba(BYTES.to_vec(), 32, 32).ok()
 }
 
 fn main() -> iced::Result {
@@ -109,6 +79,7 @@ fn main() -> iced::Result {
             capture::CaptureApp::update,
             capture::CaptureApp::view,
         )
+        .default_font(theme::ui_font())
         .theme(capture::CaptureApp::theme)
         .scale_factor(capture::CaptureApp::scale_factor)
         .window(window::Settings {
@@ -121,6 +92,7 @@ fn main() -> iced::Result {
 
     let res = iced::application(state::boot, state::update, views::view)
         .title(title)
+        .default_font(theme::ui_font())
         .theme(app_theme)
         .subscription(state::subscription)
         .window(window::Settings {

@@ -13,8 +13,9 @@ use crate::backend::{
     self, AnalyticsSnapshot, DashboardSnapshot, ExplorerEntry, ExplorerListing, FilePreview,
     RecentFileEntry, SearchOutcome, TransferStreamEvent, UiPreferences,
 };
-use crate::format::{
-    basename, is_previewable_text, join_virtual_path, now_epoch_ms, parent_virtual_path, slugify_id,
+use crate::format::{basename, is_previewable_text, now_epoch_ms, slugify_id};
+use crate::local_devices::{
+    LocalDevicesSnapshot, join_explorer_path, normalize_os_path, parent_explorer_path,
 };
 use crate::theme::{TOAST_AUTO_DISMISS_MS, ThemeMode};
 
@@ -86,11 +87,35 @@ pub(crate) enum NavTab {
 /// Explorer layout mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ExplorerViewMode {
-    /// Dense tabular list with sortable columns.
+    /// Ultra-dense single-line desktop list (28 px rows).
+    Compact,
+    /// Comfortable tabular list with sortable columns (36 px rows).
     #[default]
     List,
-    /// Spacious visual tile grid.
+    /// Spacious visual tile/thumbnail grid.
     Grid,
+}
+
+/// Collapsible navigation sidebar section groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SidebarGroup {
+    Favorites,
+    LocalDrives,
+    CloudAccounts,
+    Network,
+}
+
+/// Inline filter chips for Recent Files on the Explorer Home screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum HomeRecentFilter {
+    #[default]
+    All,
+    Last24h,
+    Last7d,
+    Last30d,
+    Under1Mb,
+    Mid1To100Mb,
+    Over100Mb,
 }
 
 /// Sortable column in the File Explorer.
@@ -229,6 +254,12 @@ pub(crate) struct DriveQuiltApp {
     pub(crate) system_dark: bool,
     /// Whether left sidebar is collapsed to icon rail.
     pub(crate) sidebar_collapsed: bool,
+    /// Smoothly animated sidebar expansion factor (`0.0` = collapsed, `1.0` = expanded).
+    pub(crate) sidebar_anim: f32,
+    /// Whether an event-driven UI transition animation is currently running.
+    pub(crate) anim_active: bool,
+    /// Last animation frame instant for frame-rate-independent easing.
+    pub(crate) anim_last_tick: Option<Instant>,
     /// Whether background async work is running.
     pub(crate) busy: bool,
     /// Whether transfer worker stream is currently running.
@@ -521,6 +552,27 @@ pub(crate) struct DriveQuiltApp {
     pub(crate) secondary_pane: crate::dual_pane::SecondaryPaneState,
     /// Background Glint snapshot startup validation summary.
     pub(crate) glint_startup: Option<crate::native_backend::GlintStartupSummary>,
+    /// Auto-discovered local/removable/network drives and Quick Access folders.
+    pub(crate) local_devices: LocalDevicesSnapshot,
+    /// Whether the address bar is currently in raw editable path input mode.
+    pub(crate) address_edit_open: bool,
+    /// Draft text typed inside the editable address bar.
+    pub(crate) address_input: String,
+    /// Whether dotfiles and OS hidden entries are shown in local directory listings.
+    pub(crate) show_hidden_files: bool,
+    /// Left/right pane ratio in dual-pane mode (`0.25..=0.75`).
+    pub(crate) dual_pane_split: f32,
+    /// Active filter pill for the Recent Files section on Home.
+    pub(crate) home_recent_filter: HomeRecentFilter,
+    /// Entry currently shown inside the dedicated File Properties modal.
+    pub(crate) properties_entry: Option<ExplorerEntry>,
+    /// Cached security/ACL info shown inside the File Properties modal.
+    pub(crate) properties_security: Option<(String, String)>,
+    /// Collapsible sidebar group states.
+    pub(crate) sb_favorites_open: bool,
+    pub(crate) sb_local_open: bool,
+    pub(crate) sb_cloud_open: bool,
+    pub(crate) sb_network_open: bool,
 }
 
 /// One independent Explorer browsing tab.
@@ -579,6 +631,7 @@ impl DriveQuiltApp {
             theme_mode: self.theme_mode.as_str().to_owned(),
             sidebar_collapsed: self.sidebar_collapsed,
             explorer_view: match self.explorer_view_mode {
+                ExplorerViewMode::Compact => "compact".to_owned(),
                 ExplorerViewMode::List => "list".to_owned(),
                 ExplorerViewMode::Grid => "grid".to_owned(),
             },
@@ -610,6 +663,9 @@ impl Default for DriveQuiltApp {
             theme_mode: ThemeMode::from_str_lossy(&prefs.theme_mode),
             system_dark: true,
             sidebar_collapsed: prefs.sidebar_collapsed,
+            sidebar_anim: if prefs.sidebar_collapsed { 0.0 } else { 1.0 },
+            anim_active: false,
+            anim_last_tick: None,
             busy: true,
             transfers_running: false,
             status_message: "Loading DriveQuilt storage overview…".to_owned(),
@@ -746,6 +802,18 @@ impl Default for DriveQuiltApp {
             active_pane: 0,
             secondary_pane: crate::dual_pane::SecondaryPaneState::default(),
             glint_startup: None,
+            local_devices: LocalDevicesSnapshot::default(),
+            address_edit_open: false,
+            address_input: String::new(),
+            show_hidden_files: false,
+            dual_pane_split: 0.5,
+            home_recent_filter: HomeRecentFilter::All,
+            properties_entry: None,
+            properties_security: None,
+            sb_favorites_open: true,
+            sb_local_open: true,
+            sb_cloud_open: true,
+            sb_network_open: false,
         }
     }
 }
@@ -759,6 +827,7 @@ pub(crate) enum Message {
     // Shell & layout
     SwitchTab(NavTab),
     ToggleSidebar,
+    AnimTick,
     SetThemeMode(ThemeMode),
     CycleTheme,
     SystemThemeChanged(iced::theme::Mode),
@@ -1061,6 +1130,19 @@ pub(crate) enum Message {
         String,
         Result<drivequilt_transfer::UploadDuplicateCheck, String>,
     ),
+    // Navigation shell & local devices
+    LocalDevicesLoaded(LocalDevicesSnapshot),
+    ToggleAddressEdit,
+    AddressInput(String),
+    AddressSubmit,
+    ToggleHiddenFiles,
+    ToggleSidebarGroup(SidebarGroup),
+    SetHomeRecentFilter(HomeRecentFilter),
+    AdjustDualPaneSplit(f32),
+    OpenProperties(ExplorerEntry),
+    CloseProperties,
+    OpenInSystem(String),
+    OpenEntryInNewTab(String),
     ConfirmUploadAnyway,
     CancelPendingUpload,
 }
@@ -1070,7 +1152,12 @@ pub(crate) fn boot() -> (DriveQuiltApp, Task<Message>) {
     let app = DriveQuiltApp::default();
     let task = Task::batch([
         iced::system::theme().map(Message::SystemThemeChanged),
+        Task::perform(
+            crate::local_devices::discover_local_devices(),
+            Message::LocalDevicesLoaded,
+        ),
         Task::perform(backend::load_dashboard(), Message::DashboardLoaded),
+        Task::perform(backend::load_recent_files(40), Message::RecentLoaded),
         Task::perform(
             backend::list_virtual_dir("/".to_owned()),
             Message::ListingLoaded,
@@ -1085,8 +1172,8 @@ pub(crate) fn boot() -> (DriveQuiltApp, Task<Message>) {
 }
 
 /// Passive keyboard, resize, theme, and OS file-drop subscriptions.
-pub(crate) fn subscription(_app: &DriveQuiltApp) -> iced::Subscription<Message> {
-    iced::Subscription::batch([
+pub(crate) fn subscription(app: &DriveQuiltApp) -> iced::Subscription<Message> {
+    let mut subs = vec![
         iced::system::theme_changes().map(Message::SystemThemeChanged),
         window::resize_events().map(|(_id, size)| Message::WindowResized(size)),
         window::events().filter_map(|(_id, ev)| match ev {
@@ -1099,7 +1186,14 @@ pub(crate) fn subscription(_app: &DriveQuiltApp) -> iced::Subscription<Message> 
             keyboard::Event::KeyReleased { .. } => None,
         }),
         iced::time::every(std::time::Duration::from_secs(2)).map(|_| Message::WatcherTick),
-    ])
+    ];
+    // Event-driven 60 fps transition ticker: active ONLY while a UI animation is running.
+    if app.anim_active {
+        subs.push(
+            iced::time::every(std::time::Duration::from_millis(16)).map(|_| Message::AnimTick),
+        );
+    }
+    iced::Subscription::batch(subs)
 }
 
 /// Handles a [`Message`] and returns any follow-up async [`Task`].
@@ -1109,7 +1203,25 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
         Message::SwitchTab(tab) => handle_switch_tab(app, tab),
         Message::ToggleSidebar => {
             app.sidebar_collapsed = !app.sidebar_collapsed;
+            app.anim_active = true;
+            app.anim_last_tick = Some(Instant::now());
             save_prefs_task(app)
+        }
+        Message::AnimTick => {
+            let now = Instant::now();
+            let dt = app
+                .anim_last_tick
+                .map_or(0.016_f32, |t| (now - t).as_secs_f32().min(0.05));
+            app.anim_last_tick = Some(now);
+            let target = if app.sidebar_collapsed { 0.0 } else { 1.0 };
+            let alpha = 1.0 - (-dt * 18.0).exp();
+            app.sidebar_anim += (target - app.sidebar_anim) * alpha;
+            if (target - app.sidebar_anim).abs() < 0.01 {
+                app.sidebar_anim = target;
+                app.anim_active = false;
+                app.anim_last_tick = None;
+            }
+            Task::none()
         }
         Message::SetThemeMode(mode) => {
             app.theme_mode = mode;
@@ -1156,19 +1268,148 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
             app.toasts.retain(|t| t.id != id);
             Task::none()
         }
+        Message::LocalDevicesLoaded(snap) => {
+            app.local_devices = snap;
+            Task::none()
+        }
+        Message::ToggleAddressEdit => {
+            app.address_edit_open = !app.address_edit_open;
+            if app.address_edit_open {
+                app.address_input.clone_from(&app.current_path);
+            }
+            Task::none()
+        }
+        Message::AddressInput(val) => {
+            app.address_input = val;
+            Task::none()
+        }
+        Message::AddressSubmit => {
+            let raw = app.address_input.trim().to_owned();
+            app.address_edit_open = false;
+            if raw.is_empty() {
+                return Task::none();
+            }
+            let target = if crate::local_devices::is_os_path(&raw) {
+                normalize_os_path(&raw)
+            } else if raw.starts_with('/') {
+                raw
+            } else {
+                format!("/{raw}")
+            };
+            if target != app.current_path {
+                app.nav_back.push(app.current_path.clone());
+                app.nav_forward.clear();
+            }
+            navigate_to(app, target)
+        }
+        Message::ToggleHiddenFiles => {
+            app.show_hidden_files = !app.show_hidden_files;
+            let p = app.current_path.clone();
+            let show = app.show_hidden_files;
+            if crate::local_devices::is_os_path(&p) {
+                app.explorer_loading = true;
+                Task::perform(
+                    crate::local_devices::list_os_dir(p, show),
+                    Message::ListingLoaded,
+                )
+            } else {
+                Task::none()
+            }
+        }
+        Message::ToggleSidebarGroup(group) => {
+            match group {
+                SidebarGroup::Favorites => app.sb_favorites_open = !app.sb_favorites_open,
+                SidebarGroup::LocalDrives => app.sb_local_open = !app.sb_local_open,
+                SidebarGroup::CloudAccounts => app.sb_cloud_open = !app.sb_cloud_open,
+                SidebarGroup::Network => app.sb_network_open = !app.sb_network_open,
+            }
+            Task::none()
+        }
+        Message::SetHomeRecentFilter(f) => {
+            app.home_recent_filter = f;
+            Task::none()
+        }
+        Message::AdjustDualPaneSplit(delta) => {
+            app.dual_pane_split = (app.dual_pane_split + delta).clamp(0.28, 0.72);
+            Task::none()
+        }
+        Message::OpenProperties(entry) => {
+            app.context_menu_entry = None;
+            app.properties_security =
+                crate::native_backend::read_local_security_summary(&entry.virtual_path);
+            app.properties_entry = Some(entry);
+            Task::none()
+        }
+        Message::CloseProperties => {
+            app.properties_entry = None;
+            app.properties_security = None;
+            Task::none()
+        }
+        Message::OpenInSystem(path) => {
+            app.context_menu_entry = None;
+            Task::perform(
+                async move {
+                    let target = if crate::local_devices::is_os_path(&path) {
+                        path
+                    } else {
+                        let (cfg, _, _) = backend::load_runtime()?;
+                        crate::native_backend::resolve_local_os_path(&cfg, &path)?
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .ok_or_else(|| {
+                                "Opening directly in system app is supported for local files."
+                                    .to_owned()
+                            })?
+                    };
+                    tokio::task::spawn_blocking(move || {
+                        open::that(&target).map_err(|e| format!("Could not open: {e}"))
+                    })
+                    .await
+                    .map_err(|e| e.to_string())??;
+                    Ok("Opened in default application.".to_owned())
+                },
+                Message::ActionDone,
+            )
+        }
+        Message::OpenEntryInNewTab(path) => {
+            app.context_menu_entry = None;
+            if let Some(cur) = app.explorer_tabs.get_mut(app.active_explorer_tab) {
+                cur.path.clone_from(&app.current_path);
+                cur.back.clone_from(&app.nav_back);
+                cur.forward.clone_from(&app.nav_forward);
+            }
+            app.nav_back.clear();
+            app.nav_forward.clear();
+            app.explorer_tabs.push(ExplorerTab {
+                path: path.clone(),
+                back: Vec::new(),
+                forward: Vec::new(),
+            });
+            app.active_explorer_tab = app.explorer_tabs.len() - 1;
+            navigate_to(app, path)
+        }
         Message::RefreshAll => {
             set_status(app, "Refreshing storage state…", false, true);
             app.dashboard_loading = true;
-            Task::batch([
-                Task::perform(backend::load_dashboard(), Message::DashboardLoaded),
+            let show_hidden = app.show_hidden_files;
+            let cur_path = app.current_path.clone();
+            let list_task = if crate::local_devices::is_os_path(&cur_path) {
                 Task::perform(
-                    backend::list_virtual_dir(app.current_path.clone()),
+                    crate::local_devices::list_os_dir(cur_path, show_hidden),
                     Message::ListingLoaded,
+                )
+            } else {
+                Task::perform(backend::list_virtual_dir(cur_path), Message::ListingLoaded)
+            };
+            Task::batch([
+                Task::perform(
+                    crate::local_devices::discover_local_devices(),
+                    Message::LocalDevicesLoaded,
                 ),
+                Task::perform(backend::load_dashboard(), Message::DashboardLoaded),
+                Task::perform(backend::load_recent_files(40), Message::RecentLoaded),
+                list_task,
                 Task::perform(backend::list_transfers(), Message::TransfersLoaded),
-                if app.active_tab == NavTab::Recent {
-                    Task::perform(backend::load_recent_files(60), Message::RecentLoaded)
-                } else if app.active_tab == NavTab::Analytics {
+                if app.active_tab == NavTab::Analytics {
                     Task::perform(backend::load_analytics(), Message::AnalyticsLoaded)
                 } else if app.active_tab == NavTab::Duplicates {
                     Task::perform(
@@ -2251,7 +2492,7 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
             )
         }
         Message::SecondaryNavigateUp => {
-            let parent = parent_virtual_path(&app.secondary_pane.current_path);
+            let parent = parent_explorer_path(&app.secondary_pane.current_path);
             app.secondary_pane.begin_navigate(&parent);
             Task::perform(
                 backend::list_virtual_dir(parent),
@@ -2813,6 +3054,8 @@ fn handle_key(app: &mut DriveQuiltApp, key: &Key) -> Task<Message> {
         app.archive_browser.open = false;
         app.recycle_bin.open = false;
         app.new_folder_open = false;
+        app.address_edit_open = false;
+        app.properties_entry = None;
         return Task::none();
     }
 
@@ -2865,6 +3108,8 @@ fn handle_key(app: &mut DriveQuiltApp, key: &Key) -> Task<Message> {
                 "k" | "f" => return operation::focus(UNIVERSAL_SEARCH_ID),
                 "b" => {
                     app.sidebar_collapsed = !app.sidebar_collapsed;
+                    app.anim_active = true;
+                    app.anim_last_tick = Some(Instant::now());
                     return save_prefs_task(app);
                 }
                 "r" => return update(app, Message::RefreshAll),
@@ -2889,6 +3134,16 @@ fn handle_key(app: &mut DriveQuiltApp, key: &Key) -> Task<Message> {
                 }
                 "v" if app.active_tab == NavTab::Files && app.clipboard.is_some() => {
                     return update(app, Message::ClipboardPaste);
+                }
+                "h" if app.active_tab == NavTab::Files => {
+                    return update(app, Message::ToggleHiddenFiles);
+                }
+                "l" if app.active_tab == NavTab::Files => {
+                    return update(app, Message::ToggleAddressEdit);
+                }
+                "w" if app.active_tab == NavTab::Files && app.explorer_tabs.len() > 1 => {
+                    let idx = app.active_explorer_tab;
+                    return update(app, Message::CloseExplorerTab(idx));
                 }
                 "t" if app.active_tab == NavTab::Files => {
                     return update(app, Message::NewExplorerTab);
@@ -2953,7 +3208,7 @@ fn handle_file_dropped(app: &mut DriveQuiltApp, path: PathBuf) -> Task<Message> 
         || "upload.bin".to_owned(),
         |s| s.to_string_lossy().into_owned(),
     );
-    let dst = join_virtual_path(&app.current_path, &name);
+    let dst = join_explorer_path(&app.current_path, &name);
     set_status(app, format!("Queueing upload of {name}…"), false, true);
     Task::perform(backend::enqueue_upload(path, dst), Message::ActionDone)
 }
@@ -2963,9 +3218,14 @@ fn handle_switch_tab(app: &mut DriveQuiltApp, tab: NavTab) -> Task<Message> {
     app.context_menu_entry = None;
     app.notifications_open = false;
     match tab {
-        NavTab::Home | NavTab::Storage => {
-            Task::perform(backend::load_dashboard(), Message::DashboardLoaded)
-        }
+        NavTab::Home | NavTab::Storage => Task::batch([
+            Task::perform(
+                crate::local_devices::discover_local_devices(),
+                Message::LocalDevicesLoaded,
+            ),
+            Task::perform(backend::load_dashboard(), Message::DashboardLoaded),
+            Task::perform(backend::load_recent_files(40), Message::RecentLoaded),
+        ]),
         NavTab::Files => {
             app.explorer_loading = true;
             Task::perform(
@@ -3066,7 +3326,7 @@ fn handle_explorer(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
             navigate_to(app, next)
         }
         Message::NavigateUp => {
-            let parent = parent_virtual_path(&app.current_path);
+            let parent = parent_explorer_path(&app.current_path);
             if parent != app.current_path {
                 app.nav_back.push(app.current_path.clone());
                 app.nav_forward.clear();
@@ -3212,7 +3472,7 @@ fn handle_explorer(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
                     "Open a provider folder and enter a folder name.".to_owned(),
                 );
             }
-            let target = join_virtual_path(&app.current_path, &name);
+            let target = join_explorer_path(&app.current_path, &name);
             app.new_dir_name.clear();
             app.new_folder_open = false;
             set_status(app, format!("Creating {target}…"), false, true);
@@ -3264,7 +3524,7 @@ fn handle_explorer(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
                 || "upload.bin".to_owned(),
                 |s| s.to_string_lossy().into_owned(),
             );
-            let dst = join_virtual_path(&app.current_path, &name);
+            let dst = join_explorer_path(&app.current_path, &name);
             set_status(
                 app,
                 format!("Checking index for verified duplicates of {name}…"),
@@ -3388,6 +3648,7 @@ fn navigate_to(app: &mut DriveQuiltApp, path: String) -> Task<Message> {
     app.file_preview = None;
     app.context_menu_entry = None;
     app.explorer_loading = true;
+    app.quick_search.clear();
     app.current_path.clone_from(&path);
     app.active_entry_security = None;
     app.active_entry_hash = None;
@@ -3404,7 +3665,15 @@ fn navigate_to(app: &mut DriveQuiltApp, path: String) -> Task<Message> {
     };
     crate::watcher::set_watched_dir(watch_target);
     set_status(app, format!("Opening {path}…"), false, true);
-    Task::perform(backend::list_virtual_dir(path), Message::ListingLoaded)
+    let show_hidden = app.show_hidden_files;
+    if crate::local_devices::is_os_path(&path) {
+        Task::perform(
+            crate::local_devices::list_os_dir(path, show_hidden),
+            Message::ListingLoaded,
+        )
+    } else {
+        Task::perform(backend::list_virtual_dir(path), Message::ListingLoaded)
+    }
 }
 
 fn reset_file_copies(app: &mut DriveQuiltApp) {
@@ -3629,7 +3898,7 @@ fn handle_search(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::OpenSearchHit(vp) => {
-            let parent = parent_virtual_path(&vp);
+            let parent = parent_explorer_path(&vp);
             navigate_to(app, parent)
         }
         _ => Task::none(),
@@ -4004,10 +4273,10 @@ fn save_prefs_task(app: &DriveQuiltApp) -> Task<Message> {
 }
 
 fn default_view_mode(prefs: &UiPreferences) -> ExplorerViewMode {
-    if prefs.explorer_view == "grid" {
-        ExplorerViewMode::Grid
-    } else {
-        ExplorerViewMode::List
+    match prefs.explorer_view.as_str() {
+        "compact" => ExplorerViewMode::Compact,
+        "grid" => ExplorerViewMode::Grid,
+        _ => ExplorerViewMode::List,
     }
 }
 
@@ -4075,7 +4344,7 @@ fn handle_duplicates(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
         Message::OpenDuplicateLocation(account_label, logical_path) => {
             let vp = format!("/{account_label}{logical_path}");
             app.active_tab = NavTab::Files;
-            update(app, Message::NavigateTo(parent_virtual_path(&vp)))
+            update(app, Message::NavigateTo(parent_explorer_path(&vp)))
         }
         other => handle_upload_duplicate_event(app, other),
     }

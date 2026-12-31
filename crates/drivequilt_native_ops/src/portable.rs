@@ -624,6 +624,41 @@ fn collect_copy_tree(
     }
 }
 
+/// Portable volume discovery for Linux/macOS targets.
+#[cfg(not(windows))]
+pub(crate) fn list_volumes() -> Vec<crate::types::VolumeInfo> {
+    use crate::types::{VolumeInfo, VolumeKind};
+    let mut out = vec![VolumeInfo {
+        root: PathBuf::from("/"),
+        label: "Root Filesystem (/)".to_owned(),
+        fs_name: None,
+        kind: VolumeKind::Fixed,
+        total_bytes: None,
+        free_bytes: None,
+    }];
+    for mount_root in ["/Volumes", "/media", "/mnt"] {
+        let base = Path::new(mount_root);
+        let Ok(rd) = std::fs::read_dir(base) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                out.push(VolumeInfo {
+                    root: p,
+                    label: name,
+                    fs_name: None,
+                    kind: VolumeKind::Removable,
+                    total_bytes: None,
+                    free_bytes: None,
+                });
+            }
+        }
+    }
+    out
+}
+
 /// Keeps `AtomicU64` import used cleanly on Windows builds.
 #[allow(dead_code)]
 fn _touch_unused() {
