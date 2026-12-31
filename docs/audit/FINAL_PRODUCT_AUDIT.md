@@ -27,9 +27,23 @@ flowchart LR
   SYNC --> META
   STREAM[Loopback stream engine] --> STORAGE
   CRYPTO[Crypto engine]
+  GUI --> POOL
+  CLI --> POOL
+  GUI --> SYNC
+  CLI --> SYNC
+  GUI --> STREAM
+  CLI --> STREAM
+  GUI --> CRYPTO
+  CLI --> CRYPTO
 ```
 
-The CLI and desktop manifests depend on auth, core, storage, metadata, search, and transfer. They do **not** depend on pool, sync, stream, or crypto (`apps/{cli,desktop}/Cargo.toml`). Thus a crate test cannot prove an end-user pooling, sync, streaming, or encryption workflow. The current `docs/architecture/SYSTEM_ARCHITECTURE.md` and `COMPONENT_BOUNDARIES.md` show target architecture and include components not in the workspace, such as `drivequilt_config` and `drivequilt_mount`.
+The CLI and desktop manifests now depend on auth, core, storage, metadata, search,
+transfer, pool, sync, stream and crypto (`apps/{cli,desktop}/Cargo.toml`). The
+original audit's missing-wiring finding was remediated in later stages documented
+in `PRODUCTION_READINESS.md`. Crate tests alone still cannot certify full user
+workflows. The architecture documents include target-only components such as
+`drivequilt_config` and `drivequilt_mount`. The new metadata content registry and
+cached per-file copy lookup are tracked in [file intelligence progress](FILE_INTELLIGENCE_PROGRESS.md).
 
 ## Source review coverage
 

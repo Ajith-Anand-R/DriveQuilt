@@ -1685,6 +1685,7 @@ version = "0.1.0-alpha.5"
 dependencies = [
  "blake3",
  "bytes",
+ "criterion",
  "drivequilt_core",
  "drivequilt_storage",
  "drivequilt_testkit",

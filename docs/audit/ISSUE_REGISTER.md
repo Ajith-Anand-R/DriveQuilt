@@ -1,5 +1,9 @@
 # Consolidated issue register
 
+Additional file-intelligence remediation and its fresh verification are tracked
+in [FILE_INTELLIGENCE_PROGRESS.md](FILE_INTELLIGENCE_PROGRESS.md). Historical
+counts below describe the original 24-finding audit only.
+
 Priority: P0 data loss or security; P1 broken core reliability; P2 incomplete major feature or release gate; P3 documentation/maintenance. Status describes this audit's source changes; the [remediation report](REMEDIATION_REPORT.md) lists actual command outcomes.
 
 | ID | Severity | Component | Concrete evidence and root cause | Fix / verification | Remaining limitation |

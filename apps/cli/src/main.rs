@@ -144,6 +144,20 @@ enum Commands {
     /// Display metadata database statistics, duplicate candidates, and disk usage.
     Stats,
 
+    /// Find previously verified copies and size candidates from the local index.
+    Copies {
+        /// Indexed virtual file path. Lookup works even when storage is offline.
+        #[arg(required_unless_present = "entry_id", conflicts_with = "entry_id")]
+        path: Option<String>,
+        /// Indexed search row ID, for providers allowing duplicate filenames.
+        #[arg(long)]
+        entry_id: Option<i64>,
+        /// Explicitly read the entire file and persist a full content verification.
+        /// This may download cloud content; omit for a cached-only lookup.
+        #[arg(long)]
+        verify: bool,
+    },
+
     /// List namespace root or entries inside a virtual directory.
     Ls {
         #[arg(default_value = "/")]
@@ -1193,6 +1207,21 @@ async fn run_command(cli: Cli) -> DriveQuiltResult<()> {
             offset,
         } => metadata_cmds::cmd_search(cli.db.as_deref(), &query, limit, offset, json).await,
         Commands::Stats => metadata_cmds::cmd_stats(cli.db.as_deref(), json).await,
+        Commands::Copies {
+            path,
+            entry_id,
+            verify,
+        } => {
+            metadata_cmds::cmd_copies(
+                &config_path,
+                cli.db.as_deref(),
+                path.as_deref(),
+                entry_id,
+                verify,
+                json,
+            )
+            .await
+        }
         Commands::Ls { path } => cmd_ls(&config_path, &path, json).await,
         Commands::Stat { path } => cmd_stat(&config_path, &path, json).await,
         Commands::Mkdir { path } => cmd_mkdir(&config_path, &path, json).await,

@@ -54,6 +54,9 @@
 
 ## Engineering (`docs/engineering/`)
 
+- [EXPLORER_REPOSITORY_RESEARCH.md](engineering/EXPLORER_REPOSITORY_RESEARCH.md) — verified upstream clones and selective reuse decisions.
+- [FILE_INTELLIGENCE_PROGRESS.md](audit/FILE_INTELLIGENCE_PROGRESS.md) — current universal explorer implementation evidence and remaining scope.
+
 - [ENVIRONMENT_SETUP.md](engineering/ENVIRONMENT_SETUP.md)
 - [ENVIRONMENT_AUDIT.md](engineering/ENVIRONMENT_AUDIT.md)
 - [TECHNOLOGY_STACK.md](engineering/TECHNOLOGY_STACK.md)

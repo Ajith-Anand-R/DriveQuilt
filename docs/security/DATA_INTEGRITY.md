@@ -8,3 +8,13 @@
 4. **Duplicate Detection Safety:** Size match narrows candidates only; content equality requires matching strong hash (`BLAKE3` or verified `SHA-256`) before labeling files "Exact Duplicate."
 5. **Bit-Rot / Replica Audits (Protection Mode):** Optional scheduled verification re-reads replicas and alerts on any checksum mismatch or missing remote object.
 6. **Corruption Response:** On mismatch, quarantine/delete invalid `.part` artifact, keep source untouched, log diagnostic event, and surface clear user alert.
+
+## Cached checksum freshness
+
+Metadata upserts treat checksum algorithm and value as an indivisible pair.
+Incomplete or empty pairs fail before any part of the batch is written. A
+metadata-only rescan preserves an existing checksum only for regular files with
+equal, known size and modification time. A changed kind, changed size/time, or
+unknown size/time clears both fields. A supplied complete pair replaces both.
+Unchanged metadata is a cache hint, not proof of current byte equality: edits
+that preserve size and timestamp still require explicit content verification.

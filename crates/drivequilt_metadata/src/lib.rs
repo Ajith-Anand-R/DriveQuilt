@@ -1,6 +1,7 @@
 //! SQLite WAL + FTS5 metadata database, versioned migrations, corruption recovery,
 //! and Spacedrive-inspired tiered indexer for `DriveQuilt` (Phase 3).
 
+mod content;
 mod db;
 mod error;
 mod indexer;
@@ -10,6 +11,9 @@ mod transfers;
 
 use std::path::PathBuf;
 
+pub use content::{
+    ContentCopy, FileCopies, IndexedFile, lookup_file_copies_blocking, verify_indexed_file,
+};
 pub use db::{MetadataDb, OpenReport};
 pub use error::{MetadataError, MetadataResult};
 pub use indexer::{IndexOptions, compute_content_identity, index_provider};

@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use crate::error::{MetadataError, MetadataResult};
 
 /// Latest migration version shipped in this build.
-pub const LATEST_SCHEMA_VERSION: i64 = 3;
+pub const LATEST_SCHEMA_VERSION: i64 = 4;
 
 struct Migration {
     version: i64,
@@ -14,6 +14,7 @@ struct Migration {
 }
 
 const MIGRATIONS: &[Migration] = &[
+    // Keep migrations in ascending order so existing databases upgrade safely.
     Migration {
         version: 1,
         name: "0001_initial",
@@ -28,6 +29,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 3,
         name: "0003_sync_pair_safety",
         sql: include_str!("../migrations/0003_sync_pair_safety.sql"),
+    },
+    Migration {
+        version: 4,
+        name: "0004_content_identity",
+        sql: include_str!("../migrations/0004_content_identity.sql"),
     },
 ];
 

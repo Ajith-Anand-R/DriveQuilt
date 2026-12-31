@@ -1,6 +1,6 @@
 # Component Boundaries
 
-> **Target dependency graph.** `drivequilt_config` and `drivequilt_mount` are not workspace members, and pool, sync, stream, and crypto are not app dependencies. See the [current audit](../audit/FINAL_PRODUCT_AUDIT.md) for the actual runtime graph.
+> **Target dependency graph.** `drivequilt_config` and `drivequilt_mount` are not workspace members. Pool, sync, stream and crypto are now dependencies of both apps. Content identity is implemented inside the existing metadata crate, which already owns provider-backed indexing; cached lookup and streaming verification are separate APIs. See the [current audit](../audit/FINAL_PRODUCT_AUDIT.md) for the actual runtime graph.
 
 ## Dependency DAG
 

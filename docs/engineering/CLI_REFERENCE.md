@@ -22,6 +22,26 @@ Logs and transfer progress are written strictly to `stderr`. Command results and
 
 ## Commands
 
+### Per-file content intelligence
+
+`drivequilt copies /personal/report.pdf` reads the local SQLite index only.
+It reports previously verified copies and same-size candidates separately and
+works without live storage or a readable provider configuration. For duplicate
+provider filenames, use `drivequilt copies --entry-id <search-row-id>`.
+
+`drivequilt copies /personal/report.pdf --verify` explicitly reads the entire
+file, computes a streaming BLAKE3 hash, and persists its content identity after
+metadata/version checks. Cloud verification can download the full object.
+Ctrl+C requests cancellation. Verify candidate files separately to establish
+their identity. `--json` returns selected file evidence, physical locations,
+cached health, index/verification timestamps and truncation indicators. Each list
+currently contains at most 50 results; pagination is not implemented in this slice.
+
+These are historical indexed results. Reverify before changing copies. This
+command never deletes, moves or overwrites content.
+
+### Other commands
+
 | Command | Description |
 | --- | --- |
 | `drivequilt version` | Print version, edition, OS, and architecture |

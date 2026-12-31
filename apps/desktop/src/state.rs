@@ -263,6 +263,14 @@ pub(crate) struct DriveQuiltApp {
     pub(crate) file_preview: Option<FilePreview>,
     /// Preview loading flag.
     pub(crate) preview_loading: bool,
+    /// Cached per-file content identity and physical copy locations.
+    pub(crate) file_copies: Option<drivequilt_metadata::FileCopies>,
+    /// Current file-intelligence request generation (rejects stale async replies).
+    pub(crate) copies_request_id: u64,
+    /// Cached lookup or explicit content verification is in progress.
+    pub(crate) copies_loading: bool,
+    /// Cancel handle for the single explicitly requested verification worker.
+    pub(crate) verification_cancel: Option<tokio_util::sync::CancellationToken>,
     /// New folder name input & inline bar open flag.
     pub(crate) new_folder_open: bool,
     /// New folder name input value.
@@ -534,6 +542,10 @@ impl Default for DriveQuiltApp {
             explorer_scroll_y: 0.0,
             file_preview: None,
             preview_loading: false,
+            file_copies: None,
+            copies_request_id: 0,
+            copies_loading: false,
+            verification_cancel: None,
             new_folder_open: false,
             new_dir_name: String::new(),
             transfer_dst_input: String::new(),
@@ -669,6 +681,11 @@ pub(crate) enum Message {
     DownloadTargetPicked(String, Option<PathBuf>),
     RequestPreview(ExplorerEntry),
     PreviewLoaded(Result<FilePreview, String>),
+    FindFileCopies(String),
+    FindIndexedFileCopies(i64),
+    FileCopiesLoaded(u64, Result<Box<drivequilt_metadata::FileCopies>, String>),
+    VerifyIndexedFile(i64),
+    CancelFileVerification,
     RequestDelete(Vec<ExplorerEntry>),
 
     // Search
@@ -1656,6 +1673,11 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
         | Message::DownloadTargetPicked(_, _)
         | Message::RequestPreview(_)
         | Message::PreviewLoaded(_)
+        | Message::FindFileCopies(_)
+        | Message::FindIndexedFileCopies(_)
+        | Message::FileCopiesLoaded(_, _)
+        | Message::VerifyIndexedFile(_)
+        | Message::CancelFileVerification
         | Message::RequestDelete(_) => handle_explorer(app, message),
         Message::SearchQueryChanged(_)
         | Message::ApplySearchChip(_)
@@ -1945,6 +1967,7 @@ fn handle_explorer(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ClickEntry(entry) => {
+            reset_file_copies(app);
             app.context_menu_entry = None;
             if entry.is_dir {
                 app.nav_back.push(app.current_path.clone());
@@ -1974,6 +1997,7 @@ fn handle_explorer(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
             }
         }
         Message::ToggleSelectEntry(entry) => {
+            reset_file_copies(app);
             if !app.selected_paths.insert(entry.virtual_path.clone()) {
                 app.selected_paths.remove(&entry.virtual_path);
             }
@@ -1993,12 +2017,14 @@ fn handle_explorer(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ClearSelection => {
+            reset_file_copies(app);
             app.selected_paths.clear();
             app.active_entry = None;
             app.file_preview = None;
             Task::none()
         }
         Message::OpenContextMenu(entry) => {
+            reset_file_copies(app);
             app.selected_paths.clear();
             app.selected_paths.insert(entry.virtual_path.clone());
             app.active_entry = Some(entry.clone());
@@ -2097,6 +2123,7 @@ fn handle_explorer(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
             Task::perform(backend::enqueue_download(src, dst), Message::ActionDone)
         }
         Message::RequestPreview(entry) => {
+            reset_file_copies(app);
             app.active_entry = Some(entry.clone());
             app.details_panel_open = true;
             app.context_menu_entry = None;
@@ -2114,6 +2141,64 @@ fn handle_explorer(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
             }
             Task::none()
         }
+        Message::FindFileCopies(path) => begin_file_copies(app, backend::FileLookup::Path(path)),
+        Message::FindIndexedFileCopies(id) => {
+            begin_file_copies(app, backend::FileLookup::Entry(id))
+        }
+        Message::FileCopiesLoaded(request, result) => {
+            if request != app.copies_request_id {
+                return Task::none();
+            }
+            app.copies_loading = false;
+            app.verification_cancel = None;
+            match result {
+                Ok(report) => {
+                    let file = &report.selected;
+                    let path = format!("/{}{}", file.account_label, file.entry.logical_path);
+                    app.selected_paths.clear();
+                    app.selected_paths.insert(path.clone());
+                    app.active_entry = Some(ExplorerEntry {
+                        name: file.entry.name.clone(),
+                        virtual_path: path,
+                        provider_id: file.account_label.clone(),
+                        is_dir: false,
+                        kind_label: file.entry.entry_kind.clone(),
+                        size_bytes: file.entry.size_bytes,
+                        modified_at: file.entry.modified_at,
+                    });
+                    app.file_copies = Some(*report);
+                    Task::none()
+                }
+                Err(error) => push_notice(app, NoticeSeverity::Error, error),
+            }
+        }
+        Message::VerifyIndexedFile(id) => {
+            if app.copies_loading {
+                return Task::none();
+            }
+            let Some(focus) = app
+                .file_copies
+                .as_ref()
+                .map(|report| report.selected.entry.id)
+            else {
+                return Task::none();
+            };
+            app.copies_request_id = app.copies_request_id.wrapping_add(1);
+            let request = app.copies_request_id;
+            let cancel = tokio_util::sync::CancellationToken::new();
+            app.verification_cancel = Some(cancel.clone());
+            app.copies_loading = true;
+            Task::perform(
+                backend::verify_file_copies(id, focus, cancel),
+                move |result| Message::FileCopiesLoaded(request, result.map(Box::new)),
+            )
+        }
+        Message::CancelFileVerification => {
+            if let Some(cancel) = &app.verification_cancel {
+                cancel.cancel();
+            }
+            Task::none()
+        }
         Message::RequestDelete(entries) => {
             app.context_menu_entry = None;
             if !entries.is_empty() {
@@ -2126,6 +2211,7 @@ fn handle_explorer(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
 }
 
 fn navigate_to(app: &mut DriveQuiltApp, path: String) -> Task<Message> {
+    reset_file_copies(app);
     app.active_tab = NavTab::Files;
     app.selected_paths.clear();
     app.active_entry = None;
@@ -2135,6 +2221,27 @@ fn navigate_to(app: &mut DriveQuiltApp, path: String) -> Task<Message> {
     app.current_path.clone_from(&path);
     set_status(app, format!("Opening {path}…"), false, true);
     Task::perform(backend::list_virtual_dir(path), Message::ListingLoaded)
+}
+
+fn reset_file_copies(app: &mut DriveQuiltApp) {
+    if let Some(cancel) = app.verification_cancel.take() {
+        cancel.cancel();
+    }
+    app.copies_request_id = app.copies_request_id.wrapping_add(1);
+    app.file_copies = None;
+    app.copies_loading = false;
+}
+
+fn begin_file_copies(app: &mut DriveQuiltApp, target: backend::FileLookup) -> Task<Message> {
+    reset_file_copies(app);
+    let request = app.copies_request_id;
+    app.copies_loading = true;
+    app.details_panel_open = true;
+    app.context_menu_entry = None;
+    app.active_tab = NavTab::Files;
+    Task::perform(backend::lookup_file_copies(target), move |result| {
+        Message::FileCopiesLoaded(request, result.map(Box::new))
+    })
 }
 
 fn sort_entries(entries: &mut [ExplorerEntry], col: SortColumn, dir: SortDir) {
@@ -2577,6 +2684,31 @@ fn save_prefs_task(app: &DriveQuiltApp) -> Task<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_verification_cancels_on_navigation_and_stale_replies_are_ignored() {
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let mut app = DriveQuiltApp {
+            copies_request_id: 7,
+            copies_loading: true,
+            verification_cancel: Some(cancel.clone()),
+            ..DriveQuiltApp::default()
+        };
+        let _ = update(&mut app, Message::CancelFileVerification);
+        assert!(cancel.is_cancelled());
+        let _ = update(&mut app, Message::NavigateTo("/files".to_owned()));
+        assert!(!app.copies_loading);
+        assert!(app.verification_cancel.is_none());
+        // A late failure from the old selection must not interrupt the new one.
+        app.copies_loading = true;
+        let _ = update(
+            &mut app,
+            Message::FileCopiesLoaded(7, Err("stale".to_owned())),
+        );
+        assert!(app.copies_loading);
+        assert!(app.notifications.is_empty());
+        assert!(app.file_copies.is_none());
+    }
 
     #[test]
     fn preference_save_failure_is_visible() {

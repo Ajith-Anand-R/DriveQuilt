@@ -6,6 +6,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### File intelligence remediation (2026-12-31)
+
+- Invalidate cached checksums during metadata rescans when size, modification time,
+  or entry kind changes, or when size/time is unknown. Algorithm and digest are
+  replaced together; incomplete pairs reject the entire batch before writing.
+- Added SQLite migration 0004 for persistent, explicitly verified BLAKE3 content
+  identities and indexed file locations. Cached per-file copy lookup works
+  offline and separates previously verified copies from unverified size matches.
+- Added explorer context-menu/details and search-result duplicate actions, with
+  separately requested, cancellable full-file verification and cloud-read cost
+  disclosure. Added `copies <path>` / `copies --entry-id <id>` CLI commands;
+  `--verify` is required to read file contents.
+- Added end-to-end local/CLI/restart tests and a Criterion cached-copy benchmark
+  using the existing workspace dev dependency. No production dependency added.
+
 ### Phase 5 — Native Desktop UI (`Iced`) (2026-12-30)
 
 - Added `apps/desktop` (`drivequilt-desktop`) using `iced 0.14.0` (`MIT`, `tokio` feature) and `rfd 0.18.0` (`MIT`) — zero Electron, Node.js, or bundled WebView (`16.52 MiB` stripped release binary).

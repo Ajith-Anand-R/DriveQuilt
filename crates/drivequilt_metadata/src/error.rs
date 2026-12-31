@@ -8,6 +8,14 @@ use thiserror::Error;
 /// Errors produced by the SQLite metadata database and indexer.
 #[derive(Debug, Error)]
 pub enum MetadataError {
+    /// File metadata changed while its content was being verified.
+    #[error("file changed during verification; refresh its index and try again")]
+    ContentChanged,
+
+    /// A record contains an incomplete checksum algorithm/value pair.
+    #[error("metadata checksum requires both an algorithm and a non-empty value")]
+    InvalidChecksum,
+
     /// Underlying `SQLite` error from `rusqlite`.
     #[error("metadata database error: {0}")]
     Sqlite(#[from] rusqlite::Error),

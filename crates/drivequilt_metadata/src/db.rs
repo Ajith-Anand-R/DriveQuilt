@@ -8,6 +8,7 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags, params};
 use tokio::sync::oneshot;
 
+use crate::content::{VerifiedContent, exec_record_verified_content};
 use crate::error::{MetadataError, MetadataResult};
 use crate::migrations::{apply_migrations, unix_epoch_ms};
 use crate::models::{
@@ -21,6 +22,14 @@ use crate::transfers::{
 const WRITER_QUEUE_BOUND: usize = 64;
 
 enum WriteCmd {
+    InvalidateContent {
+        entry_id: i64,
+        reply: oneshot::Sender<MetadataResult<()>>,
+    },
+    RecordVerifiedContent {
+        content: Box<VerifiedContent>,
+        reply: oneshot::Sender<MetadataResult<()>>,
+    },
     UpsertAccount {
         account: Box<AccountRecord>,
         reply: oneshot::Sender<MetadataResult<()>>,
@@ -122,6 +131,22 @@ pub struct OpenReport {
 }
 
 impl MetadataDb {
+    pub(crate) async fn invalidate_content(&self, entry_id: i64) -> MetadataResult<()> {
+        let (reply, rx) = oneshot::channel();
+        self.send_cmd(WriteCmd::InvalidateContent { entry_id, reply })?;
+        rx.await.map_err(|_| MetadataError::WriterClosed)?
+    }
+    pub(crate) async fn record_verified_content(
+        &self,
+        content: VerifiedContent,
+    ) -> MetadataResult<()> {
+        let (reply, rx) = oneshot::channel();
+        self.send_cmd(WriteCmd::RecordVerifiedContent {
+            content: Box::new(content),
+            reply,
+        })?;
+        rx.await.map_err(|_| MetadataError::WriterClosed)?
+    }
     /// Opens (or creates) a WAL metadata database at `path` and runs migrations.
     ///
     /// When `run_quick_check` is `true`, executes `PRAGMA quick_check(1)` on open.
@@ -242,6 +267,15 @@ impl MetadataDb {
     pub async fn upsert_entries_batch(&self, entries: Vec<EntryRecord>) -> MetadataResult<u64> {
         if entries.is_empty() {
             return Ok(0);
+        }
+        // Check the entire batch before enqueueing it: a digest and its algorithm
+        // form one value, never two independently replaceable fields.
+        for entry in &entries {
+            match (&entry.checksum_kind, &entry.checksum_value) {
+                (None, None) => {}
+                (Some(kind), Some(value)) if !kind.is_empty() && !value.is_empty() => {}
+                _ => return Err(MetadataError::InvalidChecksum),
+            }
         }
         let (reply, rx) = oneshot::channel();
         self.send_cmd(WriteCmd::UpsertEntriesBatch { entries, reply })?;
@@ -742,6 +776,17 @@ fn run_writer_loop(mut conn: Connection, rx: &mpsc::Receiver<WriteCmd>) {
 
 fn dispatch_writer_cmd(conn: &mut Connection, cmd: WriteCmd) -> bool {
     match cmd {
+        WriteCmd::InvalidateContent { entry_id, reply } => {
+            let result = conn
+                .execute("DELETE FROM entry_content WHERE entry_id = ?1", [entry_id])
+                .map(|_| ())
+                .map_err(MetadataError::from);
+            let _ = reply.send(result);
+        }
+        WriteCmd::RecordVerifiedContent { content, reply } => {
+            // The receiver may have gone away; the durable operation still runs.
+            let _ = reply.send(exec_record_verified_content(conn, &content));
+        }
         WriteCmd::UpsertAccount { account, reply } => {
             let _ = reply.send(exec_upsert_account(conn, &account));
         }
@@ -999,8 +1044,22 @@ fn exec_upsert_entries_batch(
                 mime_type      = excluded.mime_type,
                 extension      = excluded.extension,
                 modified_at    = excluded.modified_at,
-                checksum_kind  = COALESCE(excluded.checksum_kind, entries.checksum_kind),
-                checksum_value = COALESCE(excluded.checksum_value, entries.checksum_value),
+                checksum_kind  = CASE
+                    WHEN excluded.checksum_kind IS NOT NULL THEN excluded.checksum_kind
+                    WHEN excluded.entry_kind = 'file' AND entries.entry_kind = 'file'
+                         AND excluded.size_bytes IS NOT NULL
+                         AND excluded.size_bytes = entries.size_bytes
+                         AND excluded.modified_at IS NOT NULL
+                         AND excluded.modified_at = entries.modified_at
+                    THEN entries.checksum_kind ELSE NULL END,
+                checksum_value = CASE
+                    WHEN excluded.checksum_value IS NOT NULL THEN excluded.checksum_value
+                    WHEN excluded.entry_kind = 'file' AND entries.entry_kind = 'file'
+                         AND excluded.size_bytes IS NOT NULL
+                         AND excluded.size_bytes = entries.size_bytes
+                         AND excluded.modified_at IS NOT NULL
+                         AND excluded.modified_at = entries.modified_at
+                    THEN entries.checksum_value ELSE NULL END,
                 is_trashed     = excluded.is_trashed,
                 is_shared      = excluded.is_shared,
                 indexed_at     = excluded.indexed_at",
@@ -1020,8 +1079,22 @@ fn exec_upsert_entries_batch(
                 mime_type      = excluded.mime_type,
                 extension      = excluded.extension,
                 modified_at    = excluded.modified_at,
-                checksum_kind  = COALESCE(excluded.checksum_kind, entries.checksum_kind),
-                checksum_value = COALESCE(excluded.checksum_value, entries.checksum_value),
+                checksum_kind  = CASE
+                    WHEN excluded.checksum_kind IS NOT NULL THEN excluded.checksum_kind
+                    WHEN excluded.entry_kind = 'file' AND entries.entry_kind = 'file'
+                         AND excluded.size_bytes IS NOT NULL
+                         AND excluded.size_bytes = entries.size_bytes
+                         AND excluded.modified_at IS NOT NULL
+                         AND excluded.modified_at = entries.modified_at
+                    THEN entries.checksum_kind ELSE NULL END,
+                checksum_value = CASE
+                    WHEN excluded.checksum_value IS NOT NULL THEN excluded.checksum_value
+                    WHEN excluded.entry_kind = 'file' AND entries.entry_kind = 'file'
+                         AND excluded.size_bytes IS NOT NULL
+                         AND excluded.size_bytes = entries.size_bytes
+                         AND excluded.modified_at IS NOT NULL
+                         AND excluded.modified_at = entries.modified_at
+                    THEN entries.checksum_value ELSE NULL END,
                 is_trashed     = excluded.is_trashed,
                 is_shared      = excluded.is_shared,
                 indexed_at     = excluded.indexed_at",
@@ -1074,7 +1147,7 @@ fn exec_upsert_entries_batch(
     Ok(written)
 }
 
-fn map_entry_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EntryRecord> {
+pub(crate) fn map_entry_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EntryRecord> {
     Ok(EntryRecord {
         id: row.get(0)?,
         account_id: row.get(1)?,

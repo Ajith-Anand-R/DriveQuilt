@@ -1,6 +1,6 @@
 # System Architecture
 
-> **Target architecture, not a current implementation diagram.** The present CLI and desktop use auth, storage, metadata, search, and transfer directly. Pool, sync, stream, and crypto are workspace crates without app wiring. The [current architecture audit](../audit/FINAL_PRODUCT_AUDIT.md) maps actual dependencies and release limits.
+> **Target architecture, not a current implementation diagram.** The CLI and desktop now depend on auth, storage, metadata, search, transfer, pool, sync, stream and crypto. `drivequilt_config` and `drivequilt_mount` remain target-only components. See the [current architecture audit](../audit/FINAL_PRODUCT_AUDIT.md) for release limits and [file intelligence progress](../audit/FILE_INTELLIGENCE_PROGRESS.md) for the new metadata-backed copy lookup.
 
 ## High-Level Diagram
 

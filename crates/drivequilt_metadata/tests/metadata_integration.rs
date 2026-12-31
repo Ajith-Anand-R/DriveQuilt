@@ -65,6 +65,103 @@ fn sample_entry(
 }
 
 #[tokio::test]
+async fn shallow_rescan_invalidates_changed_or_unknown_content_checksums() {
+    let tmp = TempDir::new().expect("temp dir");
+    let db = MetadataDb::open(tmp.path().join("metadata.db"), true).expect("open db");
+    db.upsert_account(sample_account("acc", "local", "online"))
+        .await
+        .expect("account");
+
+    // Exercise both native-id and path-keyed upserts, including same-size edits.
+    for native_id in [None, Some("stable-id")] {
+        let path = if native_id.is_some() {
+            "/native.txt"
+        } else {
+            "/路径.txt"
+        };
+        let original = sample_entry("acc", native_id, "路径.txt", path, "/", 8, 100);
+        for mutation in 0..5 {
+            let mut verified = original.clone();
+            verified.checksum_kind = Some("blake3".to_owned());
+            verified.checksum_value = Some("a".repeat(64));
+            db.upsert_entries_batch(vec![verified])
+                .await
+                .expect("verified");
+            let mut rescanned = original.clone();
+            rescanned.indexed_at = 200;
+            match mutation {
+                0 => rescanned.size_bytes = Some(9),
+                1 => rescanned.modified_at = original.modified_at.map(|value| value + 1),
+                2 => rescanned.modified_at = None,
+                3 => rescanned.size_bytes = None,
+                _ => rescanned.entry_kind = "virtual_doc".to_owned(),
+            }
+            db.upsert_entries_batch(vec![rescanned])
+                .await
+                .expect("rescan");
+            let conn = db.open_reader().expect("reader");
+            let pair: (Option<String>, Option<String>) = conn.query_row(
+                "SELECT checksum_kind, checksum_value FROM entries WHERE account_id = 'acc' AND logical_path = ?1",
+                [path], |row| Ok((row.get(0)?, row.get(1)?)),
+            ).expect("checksum");
+            assert_eq!(
+                pair,
+                (None, None),
+                "mutation {mutation}, native {native_id:?}"
+            );
+        }
+
+        let mut verified = original.clone();
+        verified.checksum_kind = Some("blake3".to_owned());
+        verified.checksum_value = Some("b".repeat(64));
+        db.upsert_entries_batch(vec![verified])
+            .await
+            .expect("verified");
+        let mut unchanged = original;
+        unchanged.indexed_at = 300;
+        db.upsert_entries_batch(vec![unchanged])
+            .await
+            .expect("unchanged");
+        let conn = db.open_reader().expect("reader");
+        let digest: Option<String> = conn
+            .query_row(
+                "SELECT checksum_value FROM entries WHERE logical_path = ?1",
+                [path],
+                |row| row.get(0),
+            )
+            .expect("preserved checksum");
+        assert_eq!(digest, Some("b".repeat(64)));
+    }
+    db.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn incomplete_checksum_pair_rejects_entire_batch() {
+    let tmp = TempDir::new().expect("temp dir");
+    let db = MetadataDb::open(tmp.path().join("metadata.db"), true).expect("open db");
+    db.upsert_account(sample_account("acc", "local", "online"))
+        .await
+        .expect("account");
+    for pair in [
+        (Some("blake3"), None),
+        (None, Some("digest")),
+        (Some(""), Some("digest")),
+        (Some("blake3"), Some("")),
+    ] {
+        let good = sample_entry("acc", None, "good", "/good", "/", 8, 100);
+        let mut bad = sample_entry("acc", None, "bad", "/bad", "/", 8, 100);
+        bad.checksum_kind = pair.0.map(str::to_owned);
+        bad.checksum_value = pair.1.map(str::to_owned);
+        assert!(matches!(
+            db.upsert_entries_batch(vec![good, bad]).await,
+            Err(drivequilt_metadata::MetadataError::InvalidChecksum)
+        ));
+        assert_eq!(db.stats().await.expect("stats").total_entries, 0);
+    }
+    db.close().await.expect("close");
+}
+
+#[tokio::test]
 async fn migrations_idempotent_and_partial_unique_indexes_work() {
     let tmp = TempDir::new().expect("temp dir");
     let db_path = tmp.path().join("metadata.db");
@@ -285,11 +382,11 @@ async fn corrupt_database_is_quarantined_and_rebuilt() {
 
 #[tokio::test]
 async fn migrations_create_pool_sync_and_replica_tables() {
-    assert_eq!(LATEST_SCHEMA_VERSION, 3);
+    assert_eq!(LATEST_SCHEMA_VERSION, 4);
     let tmp = TempDir::new().expect("temp dir");
     let db_path = tmp.path().join("metadata.db");
     let db = MetadataDb::open(&db_path, true).expect("open db");
-    assert_eq!(db.schema_version(), 3);
+    assert_eq!(db.schema_version(), LATEST_SCHEMA_VERSION);
     db.close().await.expect("close");
 
     let conn = rusqlite::Connection::open(&db_path).expect("raw open");
@@ -337,7 +434,7 @@ async fn migration_0003_upgrades_existing_sync_pairs_conservatively() {
     }
 
     let db = MetadataDb::open(&db_path, true).expect("upgrade legacy db");
-    assert_eq!(db.schema_version(), 3);
+    assert_eq!(db.schema_version(), LATEST_SCHEMA_VERSION);
     db.close().await.expect("close upgraded db");
     let conn = rusqlite::Connection::open(&db_path).expect("reopen upgraded db");
     let (min_files, device, archive): (i64, String, String) = conn

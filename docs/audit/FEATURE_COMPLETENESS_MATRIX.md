@@ -12,11 +12,12 @@ Codes: **A** implemented and locally verified; **B** implemented but insufficien
 | SMB, Box, MEGA, pCloud | J | No working adapter in workspace. |
 | SQLite metadata, offline cache, FTS5 search | B | `drivequilt_metadata`, `drivequilt_search`, CLI and desktop wiring; tests and prior synthetic benchmarks exist. Current 1M record/restart behavior has not been independently rerun in this audit. |
 | Queued cross-provider transfer | B | `drivequilt_transfer` is app-connected and has integration tests. Journal error and destination commit findings appear in `ISSUE_REGISTER.md`; large interrupted cloud transfers remain unverified. |
-| Storage pool placement and protection | E | `drivequilt_pool` has router/store/tests; neither app depends on it. |
-| Sync and backup | E | `drivequilt_sync` has planner/engine/store/tests; neither app depends on it. Persistence safety findings appear in `ISSUE_REGISTER.md`. |
-| Client-side encryption | E | `drivequilt_crypto` implements a vault and chunked format with tests; neither app depends on it. No user vault workflow or recovery drill verified. |
-| Media streaming | E | `drivequilt_stream` has a loopback server and tests; neither app depends on it. |
+| Storage pool placement and protection | B | `drivequilt_pool` is wired to both apps; CLI workflow and engine tests exist. Live-provider/recovery assurance remains incomplete. |
+| Sync and backup | B | `drivequilt_sync` is wired to both apps; persistent safety settings and local workflow tests exist. Live recovery and continuous synchronization assurance remain incomplete. |
+| Client-side encryption | B | `drivequilt_crypto` is wired to CLI and desktop vault workflows. Transparent OS filesystem encryption and full recovery drills remain deferred. |
+| Media streaming | B | `drivequilt_stream` is wired to both apps. Live cloud media and broader player/platform validation remain unverified. |
+| Per-file content identity and cached duplicate lookup | C | Migration 0004, explicit full-file verification, offline known-copy lookup, explorer/search actions and CLI workflow. Historical verified copies are distinct from size-only candidates. Copy placement/deletion, physical alias resolution, paging and durable verification resume remain incomplete; see `FILE_INTELLIGENCE_PROGRESS.md`. |
 | Virtual drive mount | H | No mount crate or OS driver integration. |
-| Installer and reproducible platform packages | C | Release workflow builds a CLI binary and attests it; it does not package the desktop app or create the documented archives. |
+| Installer and reproducible platform packages | C | Updated release workflow defines CLI and desktop archives and attestations. Tagged release execution and clean install/upgrade validation remain external gates. |
 
 The older `docs/product/FEATURE_MATRIX.md` labels all rows “Planned” and does not reflect current implementation. This matrix is the current source-based inventory.

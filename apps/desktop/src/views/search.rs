@@ -144,6 +144,14 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
                     .style(theme::btn_row(dark, false, R_SM))
                     .on_press(Message::OpenSearchHit(vp)),
                 );
+                if hit.entry_kind == "file" {
+                    list = list.push(components::secondary_btn(
+                        Icon::Search,
+                        "Find duplicates",
+                        dark,
+                        Some(Message::FindIndexedFileCopies(hit.entry_id)),
+                    ));
+                }
             }
 
             let mut pager = row![].spacing(SP_SM).align_y(Alignment::Center);

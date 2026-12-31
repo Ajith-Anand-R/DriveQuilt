@@ -700,6 +700,17 @@ fn build_details_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> 
         ]
         .spacing(SP_SM);
 
+        if entry.kind_label == "file" {
+            col = col.push(h_divider(dark));
+            col = col.push(components::secondary_btn(
+                Icon::Search,
+                "Find duplicates",
+                dark,
+                (!app.copies_loading).then(|| Message::FindFileCopies(entry.virtual_path.clone())),
+            ));
+            col = col.push(file_copies_panel(app, dark));
+        }
+
         if !entry.is_dir {
             col = col.push(h_divider(dark));
             col = col.push(
@@ -853,7 +864,7 @@ fn build_details_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> 
         }
 
         let _ = basename(&entry.virtual_path);
-        components::slim_scroll(col, dark)
+        components::slim_scroll(col.width(Length::Fill), dark)
             .height(Length::Fill)
             .into()
     } else {
@@ -876,6 +887,146 @@ fn build_details_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> 
     .width(DETAILS_WIDTH)
     .height(Length::Fill)
     .style(theme::flat_surface(t.sidebar_bg, Color::TRANSPARENT, 0.0))
+    .into()
+}
+
+/// Cached physical locations and separately requested streaming verification.
+fn file_copies_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
+    let t = theme::tokens(dark);
+    let mut content = column![
+        text("Duplicate information")
+            .size(FS_SMALL)
+            .color(t.text_primary)
+    ]
+    .spacing(SP_SM)
+    .width(Length::Fill);
+    if app.copies_loading {
+        content = content.push(
+            text(if app.verification_cancel.is_some() {
+                "Reading file content for verification…"
+            } else {
+                "Looking up cached copies…"
+            })
+            .size(FS_MICRO)
+            .color(t.text_secondary),
+        );
+        if app.verification_cancel.is_some() {
+            content = content.push(components::secondary_btn(
+                Icon::Close,
+                "Cancel verification",
+                dark,
+                Some(Message::CancelFileVerification),
+            ));
+        }
+    }
+    if let Some(report) = &app.file_copies {
+        content = content.push(text("Previously verified content matches. Health and paths are cached. Locations may share one underlying file; reverify before changes.")
+            .size(FS_MICRO).color(t.text_muted));
+        if let Some(verified_at) = report.selected.verified_at {
+            content = content.push(kv_row(
+                "Last verified",
+                format_epoch_ms(Some(verified_at)),
+                dark,
+            ));
+        } else {
+            content = content.push(
+                text("Selected file has no full verification yet.")
+                    .size(FS_MICRO)
+                    .color(t.warning),
+            );
+        }
+        content = content.push(components::secondary_btn(
+            Icon::Check,
+            "Verify selected file",
+            dark,
+            (!app.copies_loading).then_some(Message::VerifyIndexedFile(report.selected.entry.id)),
+        ));
+        content = content.push(
+            text("Verification reads the whole file and may download cloud content.")
+                .width(Length::Fill)
+                .size(FS_MICRO)
+                .color(t.text_muted),
+        );
+        content = content.push(
+            text(format!(
+                "Previously verified other locations: {}{}",
+                report.known_copies.len(),
+                if report.has_more_known { "+" } else { "" }
+            ))
+            .size(FS_CAPTION)
+            .color(t.text_secondary),
+        );
+        for copy in &report.known_copies {
+            content = content.push(known_copy_row(copy, dark));
+        }
+        content = content.push(
+            text(format!(
+                "Same-size candidates (unverified): {}{}",
+                report.candidates.len(),
+                if report.has_more_candidates { "+" } else { "" }
+            ))
+            .size(FS_CAPTION)
+            .color(t.text_secondary),
+        );
+        for copy in &report.candidates {
+            content = content.push(
+                column![
+                    text(format!("/{}{}", copy.account_label, copy.logical_path))
+                        .size(FS_MICRO)
+                        .color(t.text_primary),
+                    text(format!("Cached health: {}", copy.health_state))
+                        .size(FS_MICRO)
+                        .color(t.text_muted),
+                    components::secondary_btn(
+                        Icon::Check,
+                        "Verify candidate",
+                        dark,
+                        (!app.copies_loading).then_some(Message::VerifyIndexedFile(copy.entry_id))
+                    ),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+            );
+        }
+        if report.has_more_known || report.has_more_candidates {
+            content = content.push(
+                text("Showing the first 50 locations in each list.")
+                    .size(FS_MICRO)
+                    .color(t.text_muted),
+            );
+        }
+    } else if !app.copies_loading {
+        content = content.push(text("Find known copies instantly from the local index, including offline storage. This lookup does not scan or download files.")
+            .size(FS_MICRO).color(t.text_muted));
+    }
+    content.into()
+}
+
+fn known_copy_row(copy: &drivequilt_metadata::ContentCopy, dark: bool) -> Element<'_, Message> {
+    let t = theme::tokens(dark);
+    let path = format!("/{}{}", copy.account_label, copy.logical_path);
+    column![
+        text(path.clone())
+            .width(Length::Fill)
+            .size(FS_MICRO)
+            .color(t.text_primary),
+        text(format!("Cached health: {}", copy.health_state))
+            .size(FS_MICRO)
+            .color(t.text_muted),
+        text(format!("Verified {}", format_epoch_ms(copy.verified_at)))
+            .size(FS_MICRO)
+            .color(t.text_muted),
+        components::secondary_btn(
+            Icon::FolderOpen,
+            "Open indexed location",
+            dark,
+            Some(Message::NavigateTo(crate::format::parent_virtual_path(
+                &path
+            )))
+        ),
+    ]
+    .spacing(4)
+    .width(Length::Fill)
     .into()
 }
 
@@ -935,6 +1086,14 @@ pub(crate) fn context_menu_overlay(
             Message::RequestPreview(entry.clone()),
             false,
         ));
+        if entry.kind_label == "file" {
+            items = items.push(menu_btn(
+                Icon::Search,
+                "Find duplicates",
+                Message::FindFileCopies(entry.virtual_path.clone()),
+                false,
+            ));
+        }
         if crate::backend::is_streamable_media(&entry.name) {
             items = items.push(menu_btn(
                 Icon::Play,

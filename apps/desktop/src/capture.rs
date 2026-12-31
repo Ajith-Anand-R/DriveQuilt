@@ -1,9 +1,9 @@
-//! Opt-in GPU screenshot capture driver (`--features ui-capture`) for visual QA.
+//! Opt-in framebuffer screenshot capture driver (`--features ui-capture`) for visual QA.
 //!
 //! Never compiled into default production builds. Reads `DRIVEQUILT_CAPTURE_DIR` and
-//! `DRIVEQUILT_CAPTURE_MODE` (`onboarding` or `populated`), navigates every major screen
+//! `DRIVEQUILT_CAPTURE_MODE` (`onboarding`, `populated`, `hidpi` or `file-intelligence`), navigates selected screens
 //! in both Dark and Light themes at `1280×720`, `1920×1080`, and simulated `1.5×` DPI,
-//! captures real `wgpu` framebuffer RGBA images via `iced::window::screenshot`, and exits.
+//! captures rendered framebuffer RGBA images via `iced::window::screenshot`, and exits.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -29,6 +29,7 @@ enum Action {
     Sidebar(bool),
     Search(String),
     SelectFirstFile,
+    FindSelectedCopies,
     ConnectModal(Option<ConnectProviderKind>),
 }
 
@@ -51,9 +52,14 @@ impl CapturePlan {
             .and_then(|s| s.parse().ok())
             .unwrap_or(1.0);
         let out_dir = PathBuf::from(dir);
-        let _ = std::fs::create_dir_all(&out_dir);
+        if let Err(error) = std::fs::create_dir_all(&out_dir) {
+            tracing::error!(%error, "could not create screenshot output directory");
+            std::process::exit(1);
+        }
         let shots = if mode == "onboarding" {
             onboarding_shots()
+        } else if mode == "file-intelligence" {
+            file_intelligence_shots()
         } else if mode == "hidpi" {
             hidpi_shots()
         } else {
@@ -98,6 +104,32 @@ fn onboarding_shots() -> Vec<Shot> {
     ]
 }
 
+fn file_intelligence_shots() -> Vec<Shot> {
+    vec![
+        Shot {
+            name: "file_intelligence_explorer",
+            size: Some(Size::new(1440.0, 900.0)),
+            delay_ms: 1200,
+            actions: vec![
+                Action::Theme(ThemeMode::Dark),
+                Action::Nav("/workspace".to_owned()),
+            ],
+        },
+        Shot {
+            name: "file_intelligence_dark",
+            size: None,
+            delay_ms: 1200,
+            actions: vec![Action::SelectFirstFile, Action::FindSelectedCopies],
+        },
+        Shot {
+            name: "file_intelligence_light",
+            size: None,
+            delay_ms: 600,
+            actions: vec![Action::Theme(ThemeMode::Light)],
+        },
+    ]
+}
+
 fn hidpi_shots() -> Vec<Shot> {
     vec![
         Shot {
@@ -119,7 +151,7 @@ fn hidpi_shots() -> Vec<Shot> {
     ]
 }
 
-fn populated_shots() -> Vec<Shot> {
+fn populated_explorer_shots() -> Vec<Shot> {
     vec![
         Shot {
             name: "dashboard_dark_1280x720",
@@ -176,6 +208,12 @@ fn populated_shots() -> Vec<Shot> {
                 Action::ViewMode(ExplorerViewMode::Grid),
             ],
         },
+    ]
+}
+
+fn populated_shots() -> Vec<Shot> {
+    let mut shots = populated_explorer_shots();
+    shots.extend([
         Shot {
             name: "recent_dark",
             size: Some(Size::new(1280.0, 720.0)),
@@ -266,15 +304,20 @@ fn populated_shots() -> Vec<Shot> {
             delay_ms: 350,
             actions: vec![Action::Theme(ThemeMode::Light)],
         },
-    ]
+    ]);
+    shots
 }
 
 /// Wrapper message for capture harness.
 #[derive(Debug, Clone)]
 pub(crate) enum CaptureMsg {
-    App(Message),
+    App(Box<Message>),
     StepReady,
     GotScreenshot(window::Screenshot),
+}
+
+fn app_message(message: Message) -> CaptureMsg {
+    CaptureMsg::App(Box::new(message))
 }
 
 pub(crate) struct CaptureApp {
@@ -286,9 +329,9 @@ impl CaptureApp {
     pub(crate) fn boot(plan: CapturePlan) -> (Self, Task<CaptureMsg>) {
         let (mut inner, init_task) = state::boot();
         let first_actions = plan.shots.first().map_or(&[][..], |shot| &shot.actions);
-        let mut tasks = vec![init_task.map(CaptureMsg::App)];
+        let mut tasks = vec![init_task.map(app_message)];
         for action in first_actions {
-            tasks.push(apply_action(&mut inner, action).map(CaptureMsg::App));
+            tasks.push(apply_action(&mut inner, action).map(app_message));
         }
         let app = Self { inner, plan };
         let delay = app.plan.shots.first().map_or(500, |s| s.delay_ms);
@@ -312,7 +355,7 @@ impl CaptureApp {
 
     pub(crate) fn update(app: &mut Self, msg: CaptureMsg) -> Task<CaptureMsg> {
         match msg {
-            CaptureMsg::App(m) => state::update(&mut app.inner, m).map(CaptureMsg::App),
+            CaptureMsg::App(m) => state::update(&mut app.inner, *m).map(app_message),
             CaptureMsg::StepReady => window::oldest().then(|id| {
                 id.map_or_else(iced::exit, |wid| {
                     window::screenshot(wid).map(CaptureMsg::GotScreenshot)
@@ -321,7 +364,12 @@ impl CaptureApp {
             CaptureMsg::GotScreenshot(shot) => {
                 if let Some(spec) = app.plan.shots.get(app.plan.index) {
                     let bmp_path = app.plan.out_dir.join(format!("{}.bmp", spec.name));
-                    let _ = write_bmp(&bmp_path, shot.size.width, shot.size.height, &shot.rgba);
+                    if let Err(error) =
+                        write_bmp(&bmp_path, shot.size.width, shot.size.height, &shot.rgba)
+                    {
+                        tracing::error!(%error, "could not persist captured screenshot");
+                        std::process::exit(1);
+                    }
                 }
                 app.plan.index += 1;
                 if app.plan.index >= app.plan.shots.len() {
@@ -333,7 +381,7 @@ impl CaptureApp {
                 let mut tasks: Vec<Task<CaptureMsg>> = Vec::new();
                 for act in &next.actions {
                     let t = apply_action(&mut app.inner, act);
-                    tasks.push(t.map(CaptureMsg::App));
+                    tasks.push(t.map(app_message));
                 }
                 if let Some(sz) = size_opt {
                     tasks.push(
@@ -352,7 +400,7 @@ impl CaptureApp {
     }
 
     pub(crate) fn view(app: &Self) -> iced::Element<'_, CaptureMsg> {
-        crate::views::view(&app.inner).map(CaptureMsg::App)
+        crate::views::view(&app.inner).map(app_message)
     }
 
     pub(crate) fn theme(app: &Self) -> iced::Theme {
@@ -389,11 +437,27 @@ fn apply_action(app: &mut DriveQuiltApp, action: &Action) -> Task<Message> {
             if let Some(entry) = app
                 .explorer_entries
                 .iter()
-                .find(|e| !e.is_dir && e.name.ends_with(".md"))
+                .find(|e| {
+                    !e.is_dir
+                        && std::path::Path::new(&e.name)
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+                })
                 .or_else(|| app.explorer_entries.iter().find(|e| !e.is_dir))
                 .cloned()
             {
                 state::update(app, Message::ClickEntry(entry))
+            } else {
+                Task::none()
+            }
+        }
+        Action::FindSelectedCopies => {
+            if let Some(path) = app
+                .active_entry
+                .as_ref()
+                .map(|entry| entry.virtual_path.clone())
+            {
+                state::update(app, Message::FindFileCopies(path))
             } else {
                 Task::none()
             }
@@ -407,7 +471,7 @@ fn apply_action(app: &mut DriveQuiltApp, action: &Action) -> Task<Message> {
 
 /// Writes an uncompressed 24-bit bottom-up BMP (zero dependencies, converted to PNG right after).
 fn write_bmp(path: &PathBuf, width: u32, height: u32, rgba: &[u8]) -> std::io::Result<()> {
-    let row_stride = ((width * 3 + 3) / 4) * 4;
+    let row_stride = (width * 3).div_ceil(4) * 4;
     let img_size = row_stride * height;
     let file_size = 54 + img_size;
     let mut buf = Vec::with_capacity(file_size as usize);

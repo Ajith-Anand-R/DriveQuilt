@@ -1,5 +1,35 @@
 # Metadata Database Schema
 
+## Implemented content identity registry (migration 0004)
+
+`content_identities` stores one BLAKE3 digest and byte size per verified content
+identity (`UNIQUE(algorithm, digest, size_bytes)`). `entry_content` maps indexed
+entry IDs to that identity with `verified_at` and an optional provider version
+marker. Its reverse `(content_id, entry_id)` index supports cached copy lookup.
+Existing checksum fields are not backfilled into this registry: their historical
+provenance may be incomplete or only a partial fingerprint.
+
+An explicit full-file verification streams through the existing storage facade,
+counts bytes, compares before/after file identity, modification time, size and
+ETag, and atomically commits on the existing single-writer thread only if the
+indexed snapshot has not changed. Cancellation and read errors cannot commit
+new evidence. A detected live content change clears the previous relationship.
+Metadata updates invalidate the relationship on changed path, native identity,
+kind, size, modification time, or checksum, and on unknown size/time. Deletes
+cascade from entries. Account health changes retain offline evidence.
+
+The cached query uses one read transaction, contacts no providers, excludes
+trash and non-regular entries, and returns bounded lists of known copies and
+unverified same-size candidates. A known copy means **previously verified**;
+it does not assert current connectivity or current equality. Provider checksums,
+partial fingerprints and equal names are not promoted to verified content.
+This first slice does not count physical bytes reclaimable from hard links or
+shared references and does not offer deletion. Later copy management must resolve
+physical aliases and protected backup policies before destructive operations.
+
+The core schema sketch below is the historical Phase 3 design; shipped migrations
+under `crates/drivequilt_metadata/migrations/` are authoritative.
+
 ## Engine Choice
 
 **SQLite via `rusqlite` (`0.44.0`, `bundled-full`)** with WAL journal mode, `synchronous = NORMAL`, foreign keys enabled (`PRAGMA foreign_keys = ON`), and versioned forward-only migrations stored in `schema_migrations`.

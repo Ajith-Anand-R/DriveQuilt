@@ -13,6 +13,110 @@ use tokio_util::sync::CancellationToken;
 use crate::cloud_cmds::{write_json, write_stdout};
 use crate::load_ctx;
 
+/// Cached copy lookup, with full-file verification only when explicitly requested.
+pub(crate) async fn cmd_copies(
+    config_path: &Path,
+    db_override: Option<&Path>,
+    path: Option<&str>,
+    entry_id: Option<i64>,
+    verify: bool,
+    json: bool,
+) -> DriveQuiltResult<()> {
+    let db = open_db(db_override, false)?;
+    let result = async {
+        let id = if let Some(id) = entry_id { id } else {
+            let vp = VirtualPath::parse(path.ok_or_else(|| DriveQuiltError::InvalidConfig {
+                reason: "Provide an indexed file path or --entry-id.".to_owned(),
+            })?)?;
+            let (account, relative) = vp.resolve()?.ok_or_else(|| DriveQuiltError::InvalidConfig {
+                reason: "Select an indexed file, rather than the storage namespace root.".to_owned(),
+            })?;
+            db.indexed_file_at(account.to_string(), format!("/{}", relative.as_str().trim_matches('/')))
+                .await?.entry.id
+        };
+        if verify {
+            let file = db.lookup_file_copies(id, 1).await?.selected;
+            let (_, registry, _) = load_ctx(config_path)?;
+            let provider = registry.get(&drivequilt_core::ProviderId::new(file.account_label)?)?;
+            let cancel = CancellationToken::new();
+            let operation = drivequilt_metadata::verify_indexed_file(&db, provider.as_ref(), id, &cancel);
+            tokio::pin!(operation);
+            tokio::select! {
+                result = &mut operation => result.map_err(DriveQuiltError::from),
+                signal = tokio::signal::ctrl_c() => {
+                    cancel.cancel();
+                    signal.map_err(|error| DriveQuiltError::Internal(format!("could not monitor cancellation: {error}")))?;
+                    operation.await.map_err(DriveQuiltError::from)
+                }
+            }
+        } else {
+            db.lookup_file_copies(id, 50).await.map_err(DriveQuiltError::from)
+        }
+    }.await;
+    let closed = db.close().await;
+    let report = match (result, closed) {
+        (Ok(report), Ok(())) => report,
+        (Err(error), Ok(())) => return Err(error),
+        (Ok(_), Err(error)) => return Err(error.into()),
+        (Err(error), Err(close)) => {
+            return Err(DriveQuiltError::Internal(format!(
+                "{error}; closing file index also failed: {close}"
+            )));
+        }
+    };
+    if json {
+        return write_json(&report);
+    }
+    let mut output = std::io::stdout().lock();
+    writeln!(
+        output,
+        "Previously verified other locations: {}{}",
+        report.known_copies.len(),
+        if report.has_more_known { "+" } else { "" }
+    )
+    .map_err(|error| DriveQuiltError::Internal(format!("could not write copy results: {error}")))?;
+    for copy in &report.known_copies {
+        writeln!(
+            output,
+            "  /{}{} [{}; verified at {}]",
+            copy.account_label,
+            copy.logical_path,
+            copy.health_state,
+            copy.verified_at
+                .map_or_else(|| "unknown".to_owned(), |time| time.to_string())
+        )
+        .map_err(|error| {
+            DriveQuiltError::Internal(format!("could not write copy results: {error}"))
+        })?;
+    }
+    writeln!(output, "Same-size candidates (unverified): {}{}. Cached locations may be aliases; reverify before changes.",
+        report.candidates.len(), if report.has_more_candidates { "+" } else { "" })
+        .map_err(|error| DriveQuiltError::Internal(format!("could not write copy results: {error}")))?;
+    for candidate in &report.candidates {
+        writeln!(
+            output,
+            "  #{} /{}{} [{}; unverified same size]",
+            candidate.entry_id,
+            candidate.account_label,
+            candidate.logical_path,
+            candidate.health_state
+        )
+        .map_err(|error| {
+            DriveQuiltError::Internal(format!("could not write copy results: {error}"))
+        })?;
+    }
+    if !report.candidates.is_empty() {
+        writeln!(
+            output,
+            "To verify a candidate: copies --entry-id <id> --verify (reads the whole file)."
+        )
+        .map_err(|error| {
+            DriveQuiltError::Internal(format!("could not write copy results: {error}"))
+        })?;
+    }
+    Ok(())
+}
+
 fn resolve_db_path(override_path: Option<&Path>) -> DriveQuiltResult<PathBuf> {
     if let Some(p) = override_path {
         return Ok(p.to_path_buf());

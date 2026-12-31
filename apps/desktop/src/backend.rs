@@ -417,6 +417,94 @@ pub(crate) fn open_metadata_db(verify: bool) -> Result<MetadataDb, String> {
     }
 }
 
+/// A cached lookup target; indexed IDs disambiguate duplicate provider filenames.
+pub(crate) enum FileLookup {
+    Path(String),
+    Entry(i64),
+}
+
+/// Reads known copies and size-only candidates without constructing providers.
+pub(crate) async fn lookup_file_copies(
+    target: FileLookup,
+) -> Result<drivequilt_metadata::FileCopies, String> {
+    let db = tokio::task::spawn_blocking(|| open_metadata_db(false))
+        .await
+        .map_err(|e| e.to_string())??;
+    let result = async {
+        let id = match target {
+            FileLookup::Entry(id) => id,
+            FileLookup::Path(path) => {
+                let vp = VirtualPath::parse(&path).map_err(|e| e.to_string())?;
+                let (account, rel) = vp
+                    .resolve()
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| "Select an indexed regular file.".to_owned())?;
+                db.indexed_file_at(
+                    account.to_string(),
+                    format!("/{}", rel.as_str().trim_matches('/')),
+                )
+                .await
+                .map_err(|e| e.to_string())?
+                .entry
+                .id
+            }
+        };
+        db.lookup_file_copies(id, 50)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    close_copies_db(db, result).await
+}
+
+/// Explicit verification reads one complete file, then refreshes the cached panel.
+pub(crate) async fn verify_file_copies(
+    entry_id: i64,
+    focus_id: i64,
+    cancel: CancellationToken,
+) -> Result<drivequilt_metadata::FileCopies, String> {
+    let db = tokio::task::spawn_blocking(|| open_metadata_db(false))
+        .await
+        .map_err(|e| e.to_string())??;
+    let result = async {
+        let selected = db
+            .lookup_file_copies(entry_id, 1)
+            .await
+            .map_err(|e| e.to_string())?
+            .selected;
+        let label = selected.account_label;
+        let provider = tokio::task::spawn_blocking(move || {
+            let (_, registry, _) = load_runtime()?;
+            registry
+                .get(&ProviderId::new(label).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        drivequilt_metadata::verify_indexed_file(&db, provider.as_ref(), entry_id, &cancel)
+            .await
+            .map_err(|e| e.to_string())?;
+        db.lookup_file_copies(focus_id, 50)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    close_copies_db(db, result).await
+}
+
+async fn close_copies_db(
+    db: MetadataDb,
+    result: Result<drivequilt_metadata::FileCopies, String>,
+) -> Result<drivequilt_metadata::FileCopies, String> {
+    match (result, db.close().await) {
+        (result, Ok(())) => result,
+        (Ok(_), Err(error)) => Err(format!("Could not close the file index: {error}")),
+        (Err(error), Err(close)) => {
+            Err(format!("{error}; could not close the file index: {close}"))
+        }
+    }
+}
+
 fn format_health(health: ProviderHealth) -> (String, bool, bool) {
     match health {
         ProviderHealth::Online => ("online".to_owned(), true, false),
