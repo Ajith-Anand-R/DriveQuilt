@@ -8,8 +8,9 @@ use std::sync::atomic::AtomicBool;
 use drivequilt_core::VirtualPath;
 use drivequilt_native_index::{FileIndex, IndexBackend};
 use drivequilt_native_ops::{
-    OpControl, RecycleItem, RenameUndoPair, apply_bulk_rename, delete_permanent, list_recycle_bin,
-    move_to_recycle_bin, restore_recycle_item, undo_bulk_rename,
+    OpControl, RecycleItem, RenameUndoPair, apply_bulk_rename, delete_permanent,
+    delete_recycle_item_permanent, empty_recycle_bin, list_recycle_bin, move_to_recycle_bin,
+    restore_recycle_item, undo_bulk_rename,
 };
 use drivequilt_search::{
     ContentMatch, ContentSearchOptions, DEFAULT_PAGE_SIZE, SearchEngine, SearchHit, score_filename,
@@ -412,15 +413,20 @@ pub(crate) async fn compute_local_blake3_hash(
     Ok((virtual_path, len, hex))
 }
 
-/// Lists recoverable items from the Windows Recycle Bin for the active local drive.
+/// Lists recoverable items from the Windows Recycle Bin for the active local drive
+/// (falls back to the primary OS drive when opened from Home/Search).
 pub(crate) async fn load_local_recycle_bin(
     virtual_path: String,
 ) -> Result<(String, Vec<RecycleItem>), String> {
-    let (cfg, _, _) = load_runtime()?;
-    let anchor = resolve_local_os_path(&cfg, &virtual_path)?
-        .ok_or_else(|| "Open a local storage folder to view its Recycle Bin.".to_owned())?;
-    let drive_root = drive_root_of(&anchor)
-        .ok_or_else(|| format!("Cannot determine drive root for '{}'.", anchor.display()))?;
+    let drive_root = match load_runtime().ok().and_then(|(cfg, _, _)| {
+        resolve_local_os_path(&cfg, &virtual_path)
+            .ok()
+            .flatten()
+            .and_then(|p| drive_root_of(&p))
+    }) {
+        Some(root) => root,
+        None => default_recycle_drive_root(),
+    };
     let label = drive_root.display().to_string();
     let items = tokio::task::spawn_blocking(move || {
         list_recycle_bin(&drive_root).map_err(|e| e.to_string())
@@ -430,6 +436,24 @@ pub(crate) async fn load_local_recycle_bin(
     Ok((label, items))
 }
 
+fn default_recycle_drive_root() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(sys) = std::env::var_os("SystemDrive") {
+            let mut s = sys.to_string_lossy().into_owned();
+            if !s.ends_with('\\') {
+                s.push('\\');
+            }
+            return PathBuf::from(s);
+        }
+        PathBuf::from(r"C:\")
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("/")
+    }
+}
+
 /// Restores a recycled item back to its original location without overwriting existing files.
 pub(crate) async fn restore_local_recycle_item(item: RecycleItem) -> Result<String, String> {
     let restored =
@@ -437,6 +461,34 @@ pub(crate) async fn restore_local_recycle_item(item: RecycleItem) -> Result<Stri
             .await
             .map_err(|e| e.to_string())??;
     Ok(format!("Restored '{}'.", restored.display()))
+}
+
+/// Permanently deletes a single recycled item via the fast parallel native engine.
+pub(crate) async fn delete_local_recycle_item(item: RecycleItem) -> Result<String, String> {
+    let name = item.original_path.file_name().map_or_else(
+        || item.original_path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    tokio::task::spawn_blocking(move || {
+        delete_recycle_item_permanent(&item).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(format!("Permanently deleted '{name}'."))
+}
+
+/// Empties all recoverable items in the Recycle Bin for `drive_label`.
+pub(crate) async fn empty_local_recycle_bin(drive_label: String) -> Result<String, String> {
+    let root = if drive_label.trim().is_empty() {
+        default_recycle_drive_root()
+    } else {
+        PathBuf::from(drive_label.trim())
+    };
+    let count =
+        tokio::task::spawn_blocking(move || empty_recycle_bin(&root).map_err(|e| e.to_string()))
+            .await
+            .map_err(|e| e.to_string())??;
+    Ok(format!("Emptied Recycle Bin ({count} item(s) removed)."))
 }
 
 /// Reads read-only Windows file owner & ACL summary via vendored `rf_win_ops::security::read`.

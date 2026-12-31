@@ -12,6 +12,7 @@ mod capture;
 mod charts;
 mod components;
 mod copy_backend;
+mod downloads_backend;
 mod dual_pane;
 mod format;
 mod icons;
@@ -47,12 +48,15 @@ fn title(app: &DriveQuiltApp) -> String {
         state::NavTab::Sync => "Sync & Backup",
         state::NavTab::Vault => "Encryption Vault",
         state::NavTab::Analytics => "Storage Analytics",
+        state::NavTab::Downloads => "QuiltFetch",
+        state::NavTab::RecycleBin => "Recycle Bin",
         state::NavTab::Settings => "Settings",
     };
     format!("DriveQuilt — {section}")
 }
 
 fn app_theme(app: &DriveQuiltApp) -> Theme {
+    theme::set_active_mode(app.theme_mode);
     theme::active_theme(app.is_dark())
 }
 

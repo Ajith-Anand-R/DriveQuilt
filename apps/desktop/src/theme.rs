@@ -4,6 +4,8 @@
 //! Windows 11 Fluent Design, Spacedrive, and modern native desktop file managers,
 //! paired with a distinctive Teal/Emerald accent and crisp accessible contrast.
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use iced::widget::{button, checkbox, container, progress_bar, rule, scrollable, text_input};
 use iced::{Background, Border, Color, Font, Shadow, Theme, theme::Palette};
 
@@ -34,38 +36,121 @@ pub(crate) const fn mono_font() -> Font {
     }
 }
 
-/// User-selectable appearance preference.
+/// User-selectable appearance theme (4 signature `DriveQuilt` themes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ThemeMode {
-    /// Deep neutral charcoal canvas with soft teal accents.
+    /// 1. Pure `#000000` AMOLED black with crisp bright text & Rust orange accent (default).
     #[default]
-    Dark,
-    /// Crisp light neutral canvas with deep teal accents.
-    Light,
-    /// Automatically follow the operating system light/dark appearance.
-    System,
+    AmoledBlack,
+    /// 2. Deep luminous sapphire/obsidian glass aesthetic with specular cyan-tinted edges.
+    LiquidGlass,
+    /// 3. Cool arctic frosted-glass light aesthetic with icy blue-silver borders.
+    FrozenGlass,
+    /// 4. Crisp pure `#FFFFFF` daylight theme with Rust orange accent.
+    White,
 }
 
+static ACTIVE_THEME_CODE: AtomicU8 = AtomicU8::new(0);
+
 impl ThemeMode {
+    /// All 4 selectable themes in canonical order.
+    #[allow(dead_code)]
+    pub(crate) const ALL: [Self; 4] = [
+        Self::AmoledBlack,
+        Self::LiquidGlass,
+        Self::FrozenGlass,
+        Self::White,
+    ];
+
+    /// Whether this theme uses a dark background surface.
+    #[must_use]
+    pub(crate) const fn is_dark(self) -> bool {
+        matches!(self, Self::AmoledBlack | Self::LiquidGlass)
+    }
+
+    /// Human-readable display label.
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::AmoledBlack => "AMOLED Black",
+            Self::LiquidGlass => "Liquid Glass",
+            Self::FrozenGlass => "Frozen Glass",
+            Self::White => "White",
+        }
+    }
+
+    /// Short subtitle describing the theme feel.
+    #[must_use]
+    pub(crate) const fn subtitle(self) -> &'static str {
+        match self {
+            Self::AmoledBlack => "True #000000 black · Rust orange",
+            Self::LiquidGlass => "Deep sapphire glass · Specular edges",
+            Self::FrozenGlass => "Arctic frost · Glacier blue",
+            Self::White => "Pure white canvas · Rust orange",
+        }
+    }
+
     /// Persisted string label.
     #[must_use]
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
-            Self::Dark => "dark",
-            Self::Light => "light",
-            Self::System => "system",
+            Self::AmoledBlack => "amoled",
+            Self::LiquidGlass => "liquid_glass",
+            Self::FrozenGlass => "frozen_glass",
+            Self::White => "white",
         }
     }
 
-    /// Parses a persisted string label cleanly.
+    /// Parses a persisted string label cleanly (backward-compatible with legacy values).
     #[must_use]
     pub(crate) fn from_str_lossy(raw: &str) -> Self {
         match raw {
-            "light" => Self::Light,
-            "system" => Self::System,
-            _ => Self::Dark,
+            "liquid_glass" => Self::LiquidGlass,
+            "frozen_glass" => Self::FrozenGlass,
+            "white" | "light" => Self::White,
+            _ => Self::AmoledBlack,
         }
     }
+
+    /// Cycles cleanly to the next theme in the 4-theme suite.
+    #[must_use]
+    pub(crate) const fn next(self) -> Self {
+        match self {
+            Self::AmoledBlack => Self::LiquidGlass,
+            Self::LiquidGlass => Self::FrozenGlass,
+            Self::FrozenGlass => Self::White,
+            Self::White => Self::AmoledBlack,
+        }
+    }
+
+    const fn code(self) -> u8 {
+        match self {
+            Self::AmoledBlack => 0,
+            Self::LiquidGlass => 1,
+            Self::FrozenGlass => 2,
+            Self::White => 3,
+        }
+    }
+
+    const fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::LiquidGlass,
+            2 => Self::FrozenGlass,
+            3 => Self::White,
+            _ => Self::AmoledBlack,
+        }
+    }
+}
+
+/// Records the active [`ThemeMode`] before building the frame widget tree.
+pub(crate) fn set_active_mode(mode: ThemeMode) {
+    ACTIVE_THEME_CODE.store(mode.code(), Ordering::Relaxed);
+}
+
+/// Returns the currently active [`ThemeMode`].
+#[must_use]
+pub(crate) fn active_mode() -> ThemeMode {
+    ThemeMode::from_code(ACTIVE_THEME_CODE.load(Ordering::Relaxed))
 }
 
 /// Complete design token palette for the active theme.
@@ -173,115 +258,212 @@ pub(crate) const R_LG: f32 = 16.0;
 pub(crate) const R_XL: f32 = 20.0;
 pub(crate) const R_PILL: f32 = 999.0;
 
-// Typography scale tokens
-pub(crate) const FS_DISPLAY: f32 = 28.0;
-pub(crate) const FS_TITLE: f32 = 20.0;
-pub(crate) const FS_KPI: f32 = 22.0;
-pub(crate) const FS_HEADING: f32 = 15.0;
-pub(crate) const FS_BODY: f32 = 13.0;
-pub(crate) const FS_SMALL: f32 = 12.0;
-pub(crate) const FS_CAPTION: f32 = 11.0;
-pub(crate) const FS_MICRO: f32 = 10.0;
+// Typography scale tokens (generous, high-readability native desktop scale matching ref #3)
+pub(crate) const FS_DISPLAY: f32 = 30.0;
+pub(crate) const FS_TITLE: f32 = 23.0;
+pub(crate) const FS_KPI: f32 = 24.0;
+pub(crate) const FS_HEADING: f32 = 17.0;
+pub(crate) const FS_BODY: f32 = 15.0;
+pub(crate) const FS_SMALL: f32 = 14.0;
+pub(crate) const FS_CAPTION: f32 = 13.0;
+pub(crate) const FS_MICRO: f32 = 12.0;
 
 // Icon size tokens
-pub(crate) const ICON_SM: f32 = 14.0;
-pub(crate) const ICON_MD: f32 = 16.0;
-pub(crate) const ICON_LG: f32 = 20.0;
+pub(crate) const ICON_SM: f32 = 15.0;
+pub(crate) const ICON_MD: f32 = 17.0;
+pub(crate) const ICON_LG: f32 = 21.0;
 
-// Layout dimension tokens (native desktop density)
-pub(crate) const SIDEBAR_WIDTH: f32 = 228.0;
-pub(crate) const SIDEBAR_COLLAPSED_WIDTH: f32 = 54.0;
-pub(crate) const TABBAR_HEIGHT: f32 = 34.0;
-pub(crate) const TOPBAR_HEIGHT: f32 = 42.0;
-pub(crate) const TOOLBAR_HEIGHT: f32 = 38.0;
-pub(crate) const DETAILS_WIDTH: f32 = 290.0;
-pub(crate) const STATUSBAR_HEIGHT: f32 = 26.0;
-pub(crate) const EXPLORER_COMPACT_ROW_HEIGHT: f32 = 28.0;
-pub(crate) const EXPLORER_ROW_HEIGHT: f32 = 36.0;
-pub(crate) const EXPLORER_GRID_ROW_HEIGHT: f32 = 112.0;
+// Layout dimension tokens (native desktop density with comfortable readability)
+pub(crate) const SIDEBAR_WIDTH: f32 = 250.0;
+pub(crate) const SIDEBAR_COLLAPSED_WIDTH: f32 = 58.0;
+pub(crate) const TABBAR_HEIGHT: f32 = 38.0;
+pub(crate) const TOPBAR_HEIGHT: f32 = 46.0;
+pub(crate) const TOOLBAR_HEIGHT: f32 = 42.0;
+pub(crate) const DETAILS_WIDTH: f32 = 304.0;
+pub(crate) const STATUSBAR_HEIGHT: f32 = 28.0;
+pub(crate) const EXPLORER_COMPACT_ROW_HEIGHT: f32 = 32.0;
+pub(crate) const EXPLORER_ROW_HEIGHT: f32 = 40.0;
+pub(crate) const EXPLORER_GRID_ROW_HEIGHT: f32 = 122.0;
 
 // Lightweight timing constants (milliseconds)
 pub(crate) const TOAST_AUTO_DISMISS_MS: u64 = 4_500;
 
-/// Returns the complete [`Tokens`] palette for dark or light mode.
+/// Returns the complete [`Tokens`] palette for the active theme variant matching `dark`.
 #[must_use]
-pub(crate) const fn tokens(dark: bool) -> Tokens {
-    if dark { DARK_TOKENS } else { LIGHT_TOKENS }
+pub(crate) fn tokens(dark: bool) -> Tokens {
+    let mode = active_mode();
+    match (dark, mode) {
+        (true, ThemeMode::LiquidGlass) => LIQUID_GLASS_TOKENS,
+        (true, _) => AMOLED_TOKENS,
+        (false, ThemeMode::FrozenGlass) => FROZEN_GLASS_TOKENS,
+        (false, _) => WHITE_TOKENS,
+    }
 }
 
-/// True AMOLED black default palette paired with `DriveQuilt`'s official Rust orange accent.
-///
-/// Pure `#000000` canvas, `#09090B` obsidian sidebar, soft curved hairline borders,
-/// restrained Rust orange (`#C84D19` / `#D65A28`) interactive highlights, and zero SDF shadows.
-const DARK_TOKENS: Tokens = Tokens {
+/// 1. AMOLED Black — pure `#000000` canvas matching reference #3, ultra-crisp white text,
+///    obsidian surfaces, and `DriveQuilt` Rust orange interactive highlights.
+const AMOLED_TOKENS: Tokens = Tokens {
     window_bg: Color::from_rgb(0.0, 0.0, 0.0), // #000000 true AMOLED black
-    sidebar_bg: Color::from_rgb(0.035, 0.035, 0.043), // #09090B ultra-deep obsidian
+    sidebar_bg: Color::from_rgb(0.035, 0.035, 0.047), // #09090C obsidian sidebar
     topbar_bg: Color::from_rgb(0.020, 0.020, 0.027), // #050507 near-black chrome
-    surface: Color::from_rgb(0.059, 0.063, 0.075), // #0F1013 subtle dark surface
-    surface_elevated: Color::from_rgb(0.086, 0.090, 0.110), // #16171C modals & menus
-    surface_hover: Color::from_rgb(0.118, 0.122, 0.145), // #1E1F25 smooth hover pill
-    surface_active: Color::from_rgb(0.180, 0.090, 0.051), // #2E170D warm rust-tinted active
-    surface_subtle: Color::from_rgb(0.075, 0.078, 0.094), // #131418 tracks & headers
-    input_bg: Color::from_rgb(0.047, 0.051, 0.063), // #0C0D10 recessed pill input
-    overlay_scrim: Color::from_rgba(0.0, 0.0, 0.0, 0.78),
+    surface: Color::from_rgb(0.059, 0.063, 0.078), // #0F1014 crisp dark card
+    surface_elevated: Color::from_rgb(0.090, 0.094, 0.118), // #17181E modals & menus
+    surface_hover: Color::from_rgb(0.125, 0.133, 0.161), // #202229 hover pill
+    surface_active: Color::from_rgb(0.196, 0.098, 0.055), // #32190E warm rust active
+    surface_subtle: Color::from_rgb(0.082, 0.086, 0.106), // #15161B tracks & chips
+    input_bg: Color::from_rgb(0.051, 0.055, 0.067), // #0D0E11 pill input
+    overlay_scrim: Color::from_rgba(0.0, 0.0, 0.0, 0.80),
 
-    accent: Color::from_rgb(0.839, 0.353, 0.157), // #D65A28 DriveQuilt Rust orange
-    accent_hover: Color::from_rgb(0.902, 0.431, 0.227), // #E66E3A
-    accent_pressed: Color::from_rgb(0.698, 0.267, 0.094), // #B24418
-    accent_soft: Color::from_rgba(0.839, 0.353, 0.157, 0.16),
+    accent: Color::from_rgb(0.878, 0.388, 0.176), // #E0632D DriveQuilt Rust orange
+    accent_hover: Color::from_rgb(0.933, 0.467, 0.259), // #EE7742
+    accent_pressed: Color::from_rgb(0.722, 0.282, 0.102), // #B8481A
+    accent_soft: Color::from_rgba(0.878, 0.388, 0.176, 0.17),
     accent_text: Color::WHITE,
-    emerald: Color::from_rgb(0.165, 0.788, 0.569), // #2AC991
+    emerald: Color::from_rgb(0.204, 0.827, 0.600),
 
-    text_primary: Color::from_rgb(0.957, 0.961, 0.969), // #F4F5F7 crisp white
-    text_secondary: Color::from_rgb(0.714, 0.729, 0.761), // #B6BAC2
-    text_muted: Color::from_rgb(0.478, 0.498, 0.541),   // #7A7F8A
-    text_disabled: Color::from_rgb(0.306, 0.322, 0.357), // #4E525B
+    // High-contrast readable text matching reference #2 & #3
+    text_primary: Color::from_rgb(0.953, 0.957, 0.969), // #F3F4F7 crisp near-white
+    text_secondary: Color::from_rgb(0.776, 0.796, 0.835), // #C6CBD5
+    text_muted: Color::from_rgb(0.561, 0.588, 0.639),   // #8F96A3
+    text_disabled: Color::from_rgb(0.353, 0.373, 0.416), // #5A5F6A
 
-    success: Color::from_rgb(0.204, 0.827, 0.600), // #34D399
-    success_soft: Color::from_rgba(0.204, 0.827, 0.600, 0.14),
-    warning: Color::from_rgb(0.949, 0.663, 0.212), // #F2A936
-    warning_soft: Color::from_rgba(0.949, 0.663, 0.212, 0.14),
-    danger: Color::from_rgb(0.957, 0.427, 0.427), // #F46D6D
-    danger_soft: Color::from_rgba(0.957, 0.427, 0.427, 0.14),
-    info: Color::from_rgb(0.396, 0.647, 0.969), // #65A5F7
-    info_soft: Color::from_rgba(0.396, 0.647, 0.969, 0.15),
+    success: Color::from_rgb(0.204, 0.827, 0.600),
+    success_soft: Color::from_rgba(0.204, 0.827, 0.600, 0.15),
+    warning: Color::from_rgb(0.961, 0.690, 0.239),
+    warning_soft: Color::from_rgba(0.961, 0.690, 0.239, 0.15),
+    danger: Color::from_rgb(0.969, 0.443, 0.443),
+    danger_soft: Color::from_rgba(0.969, 0.443, 0.443, 0.16),
+    info: Color::from_rgb(0.420, 0.678, 0.988),
+    info_soft: Color::from_rgba(0.420, 0.678, 0.988, 0.16),
 
-    prov_local: Color::from_rgb(0.839, 0.353, 0.157), // Rust orange
-    prov_gdrive: Color::from_rgb(0.376, 0.647, 0.980), // Sky blue
-    prov_alpha: Color::from_rgb(0.204, 0.827, 0.600), // Emerald
-    prov_webdav: Color::from_rgb(0.949, 0.663, 0.212), // Warm amber
-    prov_planned: Color::from_rgb(0.451, 0.478, 0.525), // Slate
+    prov_local: Color::from_rgb(0.878, 0.388, 0.176),
+    prov_gdrive: Color::from_rgb(0.400, 0.667, 0.988),
+    prov_alpha: Color::from_rgb(0.204, 0.827, 0.600),
+    prov_webdav: Color::from_rgb(0.961, 0.690, 0.239),
+    prov_planned: Color::from_rgb(0.502, 0.529, 0.580),
 
-    border_subtle: Color::from_rgb(0.114, 0.118, 0.137), // #1D1E23 hairline
-    border_default: Color::from_rgb(0.157, 0.165, 0.192), // #282A31
-    border_strong: Color::from_rgb(0.224, 0.235, 0.275), // #393C46
-    focus_ring: Color::from_rgb(0.902, 0.431, 0.227),
+    border_subtle: Color::from_rgb(0.125, 0.129, 0.157), // #202128 hairline
+    border_default: Color::from_rgb(0.176, 0.184, 0.220), // #2D2F38
+    border_strong: Color::from_rgb(0.263, 0.278, 0.325), // #434753
+    focus_ring: Color::from_rgb(0.933, 0.467, 0.259),
 };
 
-/// Crisp neutral light palette paired with `DriveQuilt`'s official Rust orange accent.
-const LIGHT_TOKENS: Tokens = Tokens {
-    window_bg: Color::from_rgb(0.965, 0.961, 0.957), // #F6F5F4 subtle warm neutral
-    sidebar_bg: Color::from_rgb(0.937, 0.933, 0.925), // #EFEEEC
-    topbar_bg: Color::from_rgb(0.996, 0.992, 0.988), // #FEFDFC
-    surface: Color::from_rgb(1.0, 1.0, 1.0),         // #FFFFFF
+/// 2. Liquid Glass — layered translucent sapphire/obsidian panels with luminous specular edges.
+const LIQUID_GLASS_TOKENS: Tokens = Tokens {
+    window_bg: Color::from_rgb(0.024, 0.039, 0.075), // #060A13 deep liquid obsidian
+    sidebar_bg: Color::from_rgba(0.047, 0.078, 0.141, 0.90), // frosted sapphire glass
+    topbar_bg: Color::from_rgba(0.039, 0.067, 0.125, 0.88),
+    surface: Color::from_rgba(0.078, 0.122, 0.208, 0.66), // translucent glass card
+    surface_elevated: Color::from_rgba(0.102, 0.157, 0.263, 0.88),
+    surface_hover: Color::from_rgba(0.180, 0.278, 0.431, 0.48),
+    surface_active: Color::from_rgba(0.220, 0.741, 0.973, 0.20),
+    surface_subtle: Color::from_rgba(0.118, 0.180, 0.298, 0.56),
+    input_bg: Color::from_rgba(0.055, 0.094, 0.165, 0.78),
+    overlay_scrim: Color::from_rgba(0.012, 0.024, 0.055, 0.74),
+
+    accent: Color::from_rgb(0.220, 0.741, 0.973), // #38BDF8 luminous liquid cyan
+    accent_hover: Color::from_rgb(0.420, 0.824, 0.992),
+    accent_pressed: Color::from_rgb(0.055, 0.580, 0.855),
+    accent_soft: Color::from_rgba(0.220, 0.741, 0.973, 0.18),
+    accent_text: Color::from_rgb(0.024, 0.051, 0.098),
+    emerald: Color::from_rgb(0.204, 0.827, 0.600),
+
+    text_primary: Color::from_rgb(0.941, 0.969, 1.0), // #F0F7FF ice white
+    text_secondary: Color::from_rgb(0.749, 0.816, 0.906),
+    text_muted: Color::from_rgb(0.541, 0.635, 0.761),
+    text_disabled: Color::from_rgb(0.353, 0.431, 0.545),
+
+    success: Color::from_rgb(0.204, 0.827, 0.600),
+    success_soft: Color::from_rgba(0.204, 0.827, 0.600, 0.16),
+    warning: Color::from_rgb(0.980, 0.749, 0.259),
+    warning_soft: Color::from_rgba(0.980, 0.749, 0.259, 0.16),
+    danger: Color::from_rgb(0.980, 0.443, 0.471),
+    danger_soft: Color::from_rgba(0.980, 0.443, 0.471, 0.17),
+    info: Color::from_rgb(0.376, 0.647, 0.980),
+    info_soft: Color::from_rgba(0.376, 0.647, 0.980, 0.18),
+
+    prov_local: Color::from_rgb(0.220, 0.741, 0.973),
+    prov_gdrive: Color::from_rgb(0.506, 0.686, 0.996),
+    prov_alpha: Color::from_rgb(0.204, 0.827, 0.600),
+    prov_webdav: Color::from_rgb(0.980, 0.749, 0.259),
+    prov_planned: Color::from_rgb(0.541, 0.635, 0.761),
+
+    border_subtle: Color::from_rgba(0.620, 0.808, 1.0, 0.14), // specular glass rim
+    border_default: Color::from_rgba(0.620, 0.808, 1.0, 0.24),
+    border_strong: Color::from_rgba(0.451, 0.788, 1.0, 0.42),
+    focus_ring: Color::from_rgb(0.420, 0.824, 0.992),
+};
+
+/// 3. Frozen Glass — cool arctic frosted glass aesthetic with icy translucent cards.
+const FROZEN_GLASS_TOKENS: Tokens = Tokens {
+    window_bg: Color::from_rgb(0.898, 0.937, 0.976), // #E5EFF9 glacial mist
+    sidebar_bg: Color::from_rgba(0.941, 0.969, 0.996, 0.88),
+    topbar_bg: Color::from_rgba(0.969, 0.984, 1.0, 0.92),
+    surface: Color::from_rgba(1.0, 1.0, 1.0, 0.78), // frosted glass card
+    surface_elevated: Color::from_rgba(1.0, 1.0, 1.0, 0.94),
+    surface_hover: Color::from_rgba(0.827, 0.898, 0.969, 0.65),
+    surface_active: Color::from_rgba(0.008, 0.518, 0.780, 0.14),
+    surface_subtle: Color::from_rgba(0.867, 0.918, 0.965, 0.72),
+    input_bg: Color::from_rgba(1.0, 1.0, 1.0, 0.88),
+    overlay_scrim: Color::from_rgba(0.06, 0.12, 0.22, 0.40),
+
+    accent: Color::from_rgb(0.008, 0.518, 0.780), // #0284C7 glacier blue
+    accent_hover: Color::from_rgb(0.012, 0.412, 0.631),
+    accent_pressed: Color::from_rgb(0.027, 0.349, 0.522),
+    accent_soft: Color::from_rgba(0.008, 0.518, 0.780, 0.13),
+    accent_text: Color::WHITE,
+    emerald: Color::from_rgb(0.020, 0.549, 0.384),
+
+    text_primary: Color::from_rgb(0.059, 0.090, 0.165), // #0F172A deep slate
+    text_secondary: Color::from_rgb(0.200, 0.255, 0.333),
+    text_muted: Color::from_rgb(0.392, 0.455, 0.545),
+    text_disabled: Color::from_rgb(0.580, 0.639, 0.722),
+
+    success: Color::from_rgb(0.016, 0.471, 0.341),
+    success_soft: Color::from_rgba(0.020, 0.588, 0.412, 0.12),
+    warning: Color::from_rgb(0.706, 0.325, 0.035),
+    warning_soft: Color::from_rgba(0.851, 0.467, 0.024, 0.12),
+    danger: Color::from_rgb(0.761, 0.149, 0.149),
+    danger_soft: Color::from_rgba(0.863, 0.149, 0.149, 0.11),
+    info: Color::from_rgb(0.145, 0.388, 0.922),
+    info_soft: Color::from_rgba(0.145, 0.388, 0.922, 0.11),
+
+    prov_local: Color::from_rgb(0.008, 0.518, 0.780),
+    prov_gdrive: Color::from_rgb(0.145, 0.388, 0.922),
+    prov_alpha: Color::from_rgb(0.020, 0.549, 0.384),
+    prov_webdav: Color::from_rgb(0.820, 0.451, 0.024),
+    prov_planned: Color::from_rgb(0.392, 0.455, 0.545),
+
+    border_subtle: Color::from_rgba(0.569, 0.690, 0.816, 0.42),
+    border_default: Color::from_rgba(0.451, 0.600, 0.753, 0.52),
+    border_strong: Color::from_rgba(0.282, 0.475, 0.678, 0.68),
+    focus_ring: Color::from_rgb(0.008, 0.518, 0.780),
+};
+
+/// 4. White — crisp pure `#FFFFFF` daylight theme paired with `DriveQuilt` Rust orange accent.
+const WHITE_TOKENS: Tokens = Tokens {
+    window_bg: Color::from_rgb(1.0, 1.0, 1.0), // #FFFFFF pure white
+    sidebar_bg: Color::from_rgb(0.965, 0.965, 0.969), // #F6F6F7 subtle sidebar
+    topbar_bg: Color::from_rgb(0.988, 0.988, 0.992), // #FCFCFD
+    surface: Color::from_rgb(0.980, 0.980, 0.984), // #FAFAFB soft card
     surface_elevated: Color::from_rgb(1.0, 1.0, 1.0), // #FFFFFF
-    surface_hover: Color::from_rgb(0.949, 0.941, 0.933), // #F2F0EE
-    surface_active: Color::from_rgb(0.984, 0.918, 0.886), // #FBEAE2 warm rust tint
-    surface_subtle: Color::from_rgb(0.941, 0.937, 0.929), // #F0EFED
-    input_bg: Color::from_rgb(1.0, 1.0, 1.0),        // #FFFFFF
-    overlay_scrim: Color::from_rgba(0.05, 0.04, 0.04, 0.48),
+    surface_hover: Color::from_rgb(0.937, 0.937, 0.945), // #EFEFF1
+    surface_active: Color::from_rgb(0.988, 0.925, 0.894), // #FCECE4 warm rust tint
+    surface_subtle: Color::from_rgb(0.949, 0.949, 0.957), // #F2F2F4
+    input_bg: Color::from_rgb(0.976, 0.976, 0.980), // #F9F9FA
+    overlay_scrim: Color::from_rgba(0.05, 0.05, 0.06, 0.45),
 
     accent: Color::from_rgb(0.769, 0.282, 0.086), // #C44816 DriveQuilt Rust orange
-    accent_hover: Color::from_rgb(0.663, 0.227, 0.059), // #A93A0F
-    accent_pressed: Color::from_rgb(0.557, 0.184, 0.043), // #8E2F0B
+    accent_hover: Color::from_rgb(0.663, 0.227, 0.059),
+    accent_pressed: Color::from_rgb(0.557, 0.184, 0.043),
     accent_soft: Color::from_rgba(0.769, 0.282, 0.086, 0.11),
     accent_text: Color::WHITE,
     emerald: Color::from_rgb(0.020, 0.549, 0.384),
 
-    text_primary: Color::from_rgb(0.090, 0.094, 0.110), // #17181C
-    text_secondary: Color::from_rgb(0.306, 0.314, 0.349), // #4E5059
-    text_muted: Color::from_rgb(0.431, 0.443, 0.482),   // #6E717B
-    text_disabled: Color::from_rgb(0.620, 0.631, 0.663),
+    text_primary: Color::from_rgb(0.067, 0.094, 0.153), // #111827 crisp black-slate
+    text_secondary: Color::from_rgb(0.247, 0.275, 0.325),
+    text_muted: Color::from_rgb(0.420, 0.447, 0.502),
+    text_disabled: Color::from_rgb(0.612, 0.639, 0.686),
 
     success: Color::from_rgb(0.016, 0.471, 0.341),
     success_soft: Color::from_rgba(0.020, 0.588, 0.412, 0.11),
@@ -298,22 +480,18 @@ const LIGHT_TOKENS: Tokens = Tokens {
     prov_webdav: Color::from_rgb(0.820, 0.451, 0.024),
     prov_planned: Color::from_rgb(0.478, 0.533, 0.600),
 
-    border_subtle: Color::from_rgb(0.882, 0.902, 0.925), // #E1E6EC
-    border_default: Color::from_rgb(0.816, 0.847, 0.878), // #D0D8E0
-    border_strong: Color::from_rgb(0.686, 0.729, 0.784), // #AFBAC8
-    focus_ring: Color::from_rgb(0.051, 0.506, 0.463),
+    border_subtle: Color::from_rgb(0.894, 0.894, 0.906), // #E4E4E7
+    border_default: Color::from_rgb(0.827, 0.827, 0.847),
+    border_strong: Color::from_rgb(0.698, 0.706, 0.733),
+    focus_ring: Color::from_rgb(0.769, 0.282, 0.086),
 };
 
-/// Builds the global Iced [`Theme`] aligned with `DriveQuilt` tokens.
+/// Builds the global Iced [`Theme`] aligned with the active `DriveQuilt` theme mode.
 #[must_use]
 pub(crate) fn active_theme(dark: bool) -> Theme {
     let t = tokens(dark);
     Theme::custom(
-        if dark {
-            "DriveQuilt Dark".to_owned()
-        } else {
-            "DriveQuilt Light".to_owned()
-        },
+        format!("DriveQuilt {}", active_mode().label()),
         Palette {
             background: t.window_bg,
             text: t.text_primary,
@@ -351,7 +529,7 @@ pub(crate) const fn chart_series_color(index: usize, dark: bool) -> Color {
 
 /// Maps a provider kind string to its restrained brand accent color.
 #[must_use]
-pub(crate) const fn provider_color(kind: &str, dark: bool) -> Color {
+pub(crate) fn provider_color(kind: &str, dark: bool) -> Color {
     let t = tokens(dark);
     let b = kind.as_bytes();
     if b.len() >= 5 && b[0] == b'l' {

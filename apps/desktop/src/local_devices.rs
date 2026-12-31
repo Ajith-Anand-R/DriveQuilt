@@ -30,13 +30,17 @@ pub(crate) struct QuickAccessFolder {
     pub(crate) path: String,
 }
 
-/// Snapshot of automatically discovered OS volumes and user folders.
+/// Snapshot of automatically discovered OS volumes, user folders, WSL distros, and optional rclone remotes.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LocalDevicesSnapshot {
     pub(crate) quick_access: Vec<QuickAccessFolder>,
     pub(crate) local_drives: Vec<VolumeInfo>,
     pub(crate) removable_drives: Vec<VolumeInfo>,
     pub(crate) network_drives: Vec<VolumeInfo>,
+    /// Discovered WSL distributions accessible via `\\wsl.localhost\<distro>`.
+    pub(crate) wsl_distros: Vec<String>,
+    /// Optional user-configured `rclone` remotes (discovered read-only if `rclone` is on PATH).
+    pub(crate) rclone_remotes: Vec<String>,
 }
 
 /// Returns `true` when `path` refers to a direct native OS path (e.g. `C:\Users` or `\\srv\share`).
@@ -210,13 +214,61 @@ pub(crate) fn discover_local_devices_sync() -> LocalDevicesSnapshot {
     }
 
     let quick_access = discover_quick_access_folders();
+    let wsl_distros = discover_wsl_distros();
+    let rclone_remotes = discover_rclone_remotes();
 
     LocalDevicesSnapshot {
         quick_access,
         local_drives,
         removable_drives,
         network_drives,
+        wsl_distros,
+        rclone_remotes,
     }
+}
+
+/// Discovers installed WSL distributions via `\\wsl.localhost` on Windows (zero subprocesses).
+#[must_use]
+pub(crate) fn discover_wsl_distros() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        let mut out = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(r"\\wsl.localhost") {
+            for entry in rd.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !name.is_empty() && !name.starts_with('.') {
+                    out.push(name);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+/// Read-only probe for pre-existing user `rclone` remotes (HyperDrive-compatible cloud mounts).
+/// Returns an empty list cleanly if `rclone` is not installed. Never spawns a daemon or modifies config.
+#[must_use]
+pub(crate) fn discover_rclone_remotes() -> Vec<String> {
+    let Ok(output) = std::process::Command::new("rclone")
+        .arg("listremotes")
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| l.trim_end_matches(':').to_owned())
+        .collect()
 }
 
 /// Finds standard user shell folders that actually exist on disk.

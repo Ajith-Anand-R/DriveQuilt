@@ -128,3 +128,63 @@ pub(crate) fn restore_item(item: &RecycleItem) -> NativeOpResult<PathBuf> {
     let _ = std::fs::remove_file(&item.info_path);
     Ok(item.original_path.clone())
 }
+
+/// Permanently deletes a single recycled item (`$R` payload and `$I` metadata record).
+pub(crate) fn delete_item_permanent(item: &RecycleItem) -> NativeOpResult<()> {
+    let mut targets = Vec::new();
+    if item.data_path.exists() {
+        targets.push(item.data_path.clone());
+    }
+    if item.info_path.exists() {
+        targets.push(item.info_path.clone());
+    }
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let report = crate::win::fastdelete::delete_permanent(
+        &targets,
+        &crate::types::OpControl::default(),
+        0,
+        None,
+    );
+    if let Some((p, msg)) = report.failures.into_iter().next() {
+        return Err(NativeOpError::from_io(
+            format!("permanently delete recycled item: {msg}"),
+            &p,
+            std::io::Error::other(msg),
+        ));
+    }
+    Ok(())
+}
+
+/// Empties all recoverable items from the Windows Recycle Bin on `drive_root` using fast parallel deletion.
+pub(crate) fn empty_recycle_bin(drive_root: &Path) -> NativeOpResult<usize> {
+    let items = list_recycle_bin(drive_root)?;
+    let count = items.len();
+    if items.is_empty() {
+        return Ok(0);
+    }
+    let mut targets = Vec::with_capacity(items.len() * 2);
+    for item in items {
+        if item.data_path.exists() {
+            targets.push(item.data_path);
+        }
+        if item.info_path.exists() {
+            targets.push(item.info_path);
+        }
+    }
+    let report = crate::win::fastdelete::delete_permanent(
+        &targets,
+        &crate::types::OpControl::default(),
+        0,
+        None,
+    );
+    if let Some((p, msg)) = report.failures.into_iter().next() {
+        return Err(NativeOpError::from_io(
+            format!("empty Recycle Bin: {msg}"),
+            &p,
+            std::io::Error::other(msg),
+        ));
+    }
+    Ok(count)
+}

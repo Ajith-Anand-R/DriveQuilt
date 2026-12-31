@@ -36,6 +36,7 @@ enum Action {
     PreviewCopyPlacement,
     ConnectModal(Option<ConnectProviderKind>),
     ToggleDualPane,
+    OpenRecycleBin,
     RunNativeAnalysis,
     OpenContextFirstFile,
     OpenPropertiesFirstFile,
@@ -104,13 +105,16 @@ fn onboarding_shots() -> Vec<Shot> {
             name: "onboarding_dark_1280x720",
             size: Some(Size::new(1280.0, 720.0)),
             delay_ms: 900,
-            actions: vec![Action::Theme(ThemeMode::Dark), Action::Tab(NavTab::Home)],
+            actions: vec![
+                Action::Theme(ThemeMode::AmoledBlack),
+                Action::Tab(NavTab::Home),
+            ],
         },
         Shot {
             name: "onboarding_light_1280x720",
             size: Some(Size::new(1280.0, 720.0)),
             delay_ms: 350,
-            actions: vec![Action::Theme(ThemeMode::Light)],
+            actions: vec![Action::Theme(ThemeMode::White)],
         },
     ]
 }
@@ -122,7 +126,7 @@ fn file_intelligence_shots() -> Vec<Shot> {
             size: Some(Size::new(1440.0, 900.0)),
             delay_ms: 1200,
             actions: vec![
-                Action::Theme(ThemeMode::Dark),
+                Action::Theme(ThemeMode::AmoledBlack),
                 Action::Nav("/workspace".to_owned()),
             ],
         },
@@ -136,7 +140,7 @@ fn file_intelligence_shots() -> Vec<Shot> {
             name: "file_intelligence_light",
             size: None,
             delay_ms: 600,
-            actions: vec![Action::Theme(ThemeMode::Light)],
+            actions: vec![Action::Theme(ThemeMode::White)],
         },
     ]
 }
@@ -148,7 +152,7 @@ fn copy_placement_shots() -> Vec<Shot> {
             size: Some(Size::new(1600.0, 1100.0)),
             delay_ms: 1200,
             actions: vec![
-                Action::Theme(ThemeMode::Dark),
+                Action::Theme(ThemeMode::AmoledBlack),
                 Action::Nav("/workspace".to_owned()),
             ],
         },
@@ -171,7 +175,7 @@ fn copy_placement_shots() -> Vec<Shot> {
             name: "copy_placement_light",
             size: None,
             delay_ms: 600,
-            actions: vec![Action::Theme(ThemeMode::Light)],
+            actions: vec![Action::Theme(ThemeMode::White)],
         },
         Shot {
             name: "copy_placement_conflict",
@@ -191,14 +195,17 @@ fn hidpi_shots() -> Vec<Shot> {
             name: "dashboard_dark_hidpi_150",
             size: Some(Size::new(1280.0, 720.0)),
             delay_ms: 1000,
-            actions: vec![Action::Theme(ThemeMode::Dark), Action::Tab(NavTab::Home)],
+            actions: vec![
+                Action::Theme(ThemeMode::AmoledBlack),
+                Action::Tab(NavTab::Home),
+            ],
         },
         Shot {
             name: "explorer_light_hidpi_150",
             size: Some(Size::new(1280.0, 720.0)),
             delay_ms: 600,
             actions: vec![
-                Action::Theme(ThemeMode::Light),
+                Action::Theme(ThemeMode::White),
                 Action::Tab(NavTab::Files),
                 Action::Nav("/workspace".to_owned()),
             ],
@@ -212,19 +219,22 @@ fn populated_explorer_shots() -> Vec<Shot> {
             name: "dashboard_dark_1280x720",
             size: Some(Size::new(1280.0, 720.0)),
             delay_ms: 1100,
-            actions: vec![Action::Theme(ThemeMode::Dark), Action::Tab(NavTab::Home)],
+            actions: vec![
+                Action::Theme(ThemeMode::AmoledBlack),
+                Action::Tab(NavTab::Home),
+            ],
         },
         Shot {
             name: "dashboard_light_1280x720",
             size: Some(Size::new(1280.0, 720.0)),
             delay_ms: 400,
-            actions: vec![Action::Theme(ThemeMode::Light)],
+            actions: vec![Action::Theme(ThemeMode::White)],
         },
         Shot {
             name: "dashboard_dark_1920x1080",
             size: Some(Size::new(1920.0, 1080.0)),
             delay_ms: 450,
-            actions: vec![Action::Theme(ThemeMode::Dark)],
+            actions: vec![Action::Theme(ThemeMode::AmoledBlack)],
         },
         Shot {
             name: "sidebar_collapsed_dark",
@@ -252,7 +262,7 @@ fn populated_explorer_shots() -> Vec<Shot> {
             name: "explorer_list_light",
             size: Some(Size::new(1280.0, 720.0)),
             delay_ms: 350,
-            actions: vec![Action::Theme(ThemeMode::Light)],
+            actions: vec![Action::Theme(ThemeMode::White)],
         },
         Shot {
             name: "explorer_compact_dark",
@@ -260,7 +270,7 @@ fn populated_explorer_shots() -> Vec<Shot> {
             delay_ms: 400,
             actions: vec![
                 Action::CloseOverlays,
-                Action::Theme(ThemeMode::Dark),
+                Action::Theme(ThemeMode::AmoledBlack),
                 Action::ViewMode(ExplorerViewMode::Compact),
             ],
         },
@@ -285,7 +295,7 @@ fn populated_explorer_shots() -> Vec<Shot> {
             delay_ms: 350,
             actions: vec![
                 Action::CloseOverlays,
-                Action::Theme(ThemeMode::Dark),
+                Action::Theme(ThemeMode::AmoledBlack),
                 Action::ViewMode(ExplorerViewMode::Grid),
             ],
         },
@@ -302,11 +312,12 @@ fn populated_explorer_shots() -> Vec<Shot> {
             name: "explorer_dual_pane_light",
             size: Some(Size::new(1440.0, 820.0)),
             delay_ms: 400,
-            actions: vec![Action::Theme(ThemeMode::Light)],
+            actions: vec![Action::Theme(ThemeMode::White)],
         },
     ]
 }
 
+#[allow(clippy::too_many_lines)]
 fn populated_shots() -> Vec<Shot> {
     let mut shots = populated_explorer_shots();
     shots.extend([
@@ -320,14 +331,14 @@ fn populated_shots() -> Vec<Shot> {
             name: "recent_light",
             size: Some(Size::new(1280.0, 720.0)),
             delay_ms: 350,
-            actions: vec![Action::Theme(ThemeMode::Light)],
+            actions: vec![Action::Theme(ThemeMode::White)],
         },
         Shot {
             name: "search_dark",
             size: Some(Size::new(1280.0, 720.0)),
             delay_ms: 650,
             actions: vec![
-                Action::Theme(ThemeMode::Dark),
+                Action::Theme(ThemeMode::AmoledBlack),
                 Action::Search("report".to_owned()),
             ],
         },
@@ -341,31 +352,43 @@ fn populated_shots() -> Vec<Shot> {
             name: "transfers_light",
             size: Some(Size::new(1280.0, 720.0)),
             delay_ms: 350,
-            actions: vec![Action::Theme(ThemeMode::Light)],
+            actions: vec![Action::Theme(ThemeMode::White)],
         },
         Shot {
             name: "storage_dark",
             size: Some(Size::new(1280.0, 720.0)),
             delay_ms: 600,
-            actions: vec![Action::Theme(ThemeMode::Dark), Action::Tab(NavTab::Storage)],
+            actions: vec![
+                Action::Theme(ThemeMode::AmoledBlack),
+                Action::Tab(NavTab::Storage),
+            ],
         },
         Shot {
             name: "pools_dark",
             size: Some(Size::new(1280.0, 720.0)),
             delay_ms: 550,
-            actions: vec![Action::Theme(ThemeMode::Dark), Action::Tab(NavTab::Pools)],
+            actions: vec![
+                Action::Theme(ThemeMode::AmoledBlack),
+                Action::Tab(NavTab::Pools),
+            ],
         },
         Shot {
             name: "sync_dark",
             size: Some(Size::new(1280.0, 720.0)),
             delay_ms: 550,
-            actions: vec![Action::Theme(ThemeMode::Dark), Action::Tab(NavTab::Sync)],
+            actions: vec![
+                Action::Theme(ThemeMode::AmoledBlack),
+                Action::Tab(NavTab::Sync),
+            ],
         },
         Shot {
             name: "vault_dark",
             size: Some(Size::new(1280.0, 720.0)),
             delay_ms: 550,
-            actions: vec![Action::Theme(ThemeMode::Dark), Action::Tab(NavTab::Vault)],
+            actions: vec![
+                Action::Theme(ThemeMode::AmoledBlack),
+                Action::Tab(NavTab::Vault),
+            ],
         },
         Shot {
             name: "connect_modal_dark",
@@ -387,14 +410,14 @@ fn populated_shots() -> Vec<Shot> {
             name: "analytics_light",
             size: Some(Size::new(1280.0, 720.0)),
             delay_ms: 350,
-            actions: vec![Action::Theme(ThemeMode::Light)],
+            actions: vec![Action::Theme(ThemeMode::White)],
         },
         Shot {
             name: "settings_dark",
             size: Some(Size::new(1280.0, 720.0)),
             delay_ms: 350,
             actions: vec![
-                Action::Theme(ThemeMode::Dark),
+                Action::Theme(ThemeMode::AmoledBlack),
                 Action::Tab(NavTab::Settings),
             ],
         },
@@ -402,7 +425,52 @@ fn populated_shots() -> Vec<Shot> {
             name: "settings_light",
             size: Some(Size::new(1280.0, 720.0)),
             delay_ms: 350,
-            actions: vec![Action::Theme(ThemeMode::Light)],
+            actions: vec![Action::Theme(ThemeMode::White)],
+        },
+        Shot {
+            name: "settings_liquid_glass",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 350,
+            actions: vec![Action::Theme(ThemeMode::LiquidGlass)],
+        },
+        Shot {
+            name: "settings_frozen_glass",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 350,
+            actions: vec![Action::Theme(ThemeMode::FrozenGlass)],
+        },
+        Shot {
+            name: "home_liquid_glass",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 400,
+            actions: vec![
+                Action::Theme(ThemeMode::LiquidGlass),
+                Action::Tab(NavTab::Home),
+            ],
+        },
+        Shot {
+            name: "home_frozen_glass",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 400,
+            actions: vec![Action::Theme(ThemeMode::FrozenGlass)],
+        },
+        Shot {
+            name: "downloads_amoled",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 400,
+            actions: vec![
+                Action::Theme(ThemeMode::AmoledBlack),
+                Action::Tab(NavTab::Downloads),
+            ],
+        },
+        Shot {
+            name: "recycle_bin_amoled",
+            size: Some(Size::new(1280.0, 720.0)),
+            delay_ms: 850,
+            actions: vec![
+                Action::Theme(ThemeMode::AmoledBlack),
+                Action::OpenRecycleBin,
+            ],
         },
     ]);
     shots
@@ -504,6 +572,7 @@ impl CaptureApp {
     }
 
     pub(crate) fn theme(app: &Self) -> iced::Theme {
+        crate::theme::set_active_mode(app.inner.theme_mode);
         crate::theme::active_theme(app.inner.is_dark())
     }
 
@@ -582,6 +651,7 @@ fn apply_action(app: &mut DriveQuiltApp, action: &Action) -> Task<Message> {
             Task::none()
         }
         Action::ToggleDualPane => state::update(app, Message::ToggleDualPane),
+        Action::OpenRecycleBin => state::update(app, Message::OpenRecycleBin),
         Action::RunNativeAnalysis => state::update(app, Message::RunNativeAnalysis),
         Action::OpenContextFirstFile => {
             if let Some(e) = app.explorer_entries.iter().find(|e| !e.is_dir).cloned() {

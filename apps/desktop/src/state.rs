@@ -80,6 +80,10 @@ pub(crate) enum NavTab {
     Vault,
     /// Storage analytics, provider/category distribution, and index history.
     Analytics,
+    /// `QuiltFetch` built-in multi-connection download manager.
+    Downloads,
+    /// Full-page native Recycle Bin browser & recovery screen.
+    RecycleBin,
     /// Appearance, defaults, database maintenance, shortcuts, and about.
     Settings,
 }
@@ -189,6 +193,15 @@ pub(crate) enum ConfirmDialog {
         path: String,
         /// Logical file size in bytes.
         size_bytes: u64,
+    },
+    /// Permanently delete a single item from the Recycle Bin.
+    DeleteRecycleItem(drivequilt_native_ops::RecycleItem),
+    /// Permanently empty all items from the Recycle Bin for a drive.
+    EmptyRecycleBin {
+        /// Drive root label (e.g. `C:\`).
+        drive_label: String,
+        /// Number of items that will be deleted.
+        item_count: usize,
     },
 }
 
@@ -524,8 +537,12 @@ pub(crate) struct DriveQuiltApp {
     pub(crate) native_analysis_loading: bool,
     /// Archive Browser modal state (`rf-archive`).
     pub(crate) archive_browser: crate::views::archive_browser::ArchiveBrowserState,
-    /// Native Recycle Bin modal state (`rf-win-ops::recycle`).
+    /// Native full-page Recycle Bin state (`rf-win-ops::recycle`).
     pub(crate) recycle_bin: crate::views::recycle_bin::RecycleBinState,
+    /// `QuiltFetch` built-in multi-connection download manager state.
+    pub(crate) downloads: crate::views::downloads::DownloadsState,
+    /// Active cancellation handles for in-flight `QuiltFetch` downloads.
+    download_controls: BTreeMap<u64, crate::downloads_backend::DownloadControl>,
     /// Bounded MRU folder visit history (`drivequilt_native_index::FolderHistory`).
     pub(crate) folder_history: drivequilt_native_index::FolderHistory,
     /// Last seen Spacedrive `FsWatcher` refresh sequence counter.
@@ -584,14 +601,10 @@ pub(crate) struct ExplorerTab {
 }
 
 impl DriveQuiltApp {
-    /// Returns whether dark mode is currently rendered.
+    /// Returns whether a dark theme (`AMOLED Black` or `Liquid Glass`) is currently active.
     #[must_use]
     pub(crate) const fn is_dark(&self) -> bool {
-        match self.theme_mode {
-            ThemeMode::Dark => true,
-            ThemeMode::Light => false,
-            ThemeMode::System => self.system_dark,
-        }
+        self.theme_mode.is_dark()
     }
 
     /// Returns true when no storage providers are connected yet.
@@ -785,6 +798,8 @@ impl Default for DriveQuiltApp {
             native_analysis_loading: false,
             archive_browser: crate::views::archive_browser::ArchiveBrowserState::default(),
             recycle_bin: crate::views::recycle_bin::RecycleBinState::default(),
+            downloads: crate::views::downloads::DownloadsState::default(),
+            download_controls: BTreeMap::new(),
             folder_history: drivequilt_native_index::FolderHistory::new(100),
             watcher_last_seq: 0,
             favorites: prefs.favorites,
@@ -949,9 +964,26 @@ pub(crate) enum Message {
     },
     OpenRecycleBin,
     RecycleBinLoaded(Result<(String, Vec<drivequilt_native_ops::RecycleItem>), String>),
+    #[allow(dead_code)]
     CloseRecycleBin,
+    SelectRecycleItem(PathBuf),
+    RecycleSearchInput(String),
+    CycleRecycleGroupBy,
     RestoreRecycleItem(drivequilt_native_ops::RecycleItem),
+    RequestDeleteRecycleItem(drivequilt_native_ops::RecycleItem),
+    RequestEmptyRecycleBin,
     RecycleRestored(Result<String, String>),
+    // QuiltFetch (built-in multi-connection download manager)
+    DownloadUrlInput(String),
+    SetDownloadConnections(usize),
+    PickDownloadFolder,
+    DownloadFolderPicked(Option<PathBuf>),
+    StartDownload,
+    DownloadFinished(crate::downloads_backend::DownloadProgress),
+    CancelDownload(u64),
+    RemoveDownload(u64),
+    OpenDownloadFile(u64),
+    ClearFinishedDownloads,
     WatcherTick,
     AnalyzePath(PathBuf),
     ToggleFavorite(String),
@@ -1228,11 +1260,8 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
             save_prefs_task(app)
         }
         Message::CycleTheme => {
-            app.theme_mode = if app.is_dark() {
-                ThemeMode::Light
-            } else {
-                ThemeMode::Dark
-            };
+            app.theme_mode = app.theme_mode.next();
+            crate::theme::set_active_mode(app.theme_mode);
             save_prefs_task(app)
         }
         Message::SystemThemeChanged(mode) => {
@@ -2674,13 +2703,12 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
             })
         }
         Message::OpenRecycleBin => {
-            app.recycle_bin = crate::views::recycle_bin::RecycleBinState {
-                open: true,
-                drive_label: String::new(),
-                loading: true,
-                items: Vec::new(),
-                error: None,
-            };
+            app.active_tab = NavTab::RecycleBin;
+            app.context_menu_entry = None;
+            app.notifications_open = false;
+            app.recycle_bin.open = true;
+            app.recycle_bin.loading = true;
+            app.recycle_bin.error = None;
             let vp = app.current_path.clone();
             Task::perform(
                 crate::native_backend::load_local_recycle_bin(vp),
@@ -2694,6 +2722,11 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
                     app.recycle_bin.drive_label = label;
                     app.recycle_bin.items = items;
                     app.recycle_bin.error = None;
+                    if let Some(ref sel) = app.recycle_bin.selected_info_path
+                        && !app.recycle_bin.items.iter().any(|i| &i.info_path == sel)
+                    {
+                        app.recycle_bin.selected_info_path = None;
+                    }
                 }
                 Err(e) => {
                     app.recycle_bin.error = Some(e);
@@ -2703,6 +2736,34 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
         }
         Message::CloseRecycleBin => {
             app.recycle_bin.open = false;
+            if app.active_tab == NavTab::RecycleBin {
+                app.active_tab = NavTab::Home;
+            }
+            Task::none()
+        }
+        Message::SelectRecycleItem(info_path) => {
+            app.recycle_bin.selected_info_path = Some(info_path);
+            Task::none()
+        }
+        Message::RecycleSearchInput(q) => {
+            app.recycle_bin.search = q;
+            Task::none()
+        }
+        Message::CycleRecycleGroupBy => {
+            app.recycle_bin.group_by = app.recycle_bin.group_by.next();
+            Task::none()
+        }
+        Message::RequestDeleteRecycleItem(item) => {
+            app.confirm_dialog = Some(ConfirmDialog::DeleteRecycleItem(item));
+            Task::none()
+        }
+        Message::RequestEmptyRecycleBin => {
+            if !app.recycle_bin.items.is_empty() {
+                app.confirm_dialog = Some(ConfirmDialog::EmptyRecycleBin {
+                    drive_label: app.recycle_bin.drive_label.clone(),
+                    item_count: app.recycle_bin.items.len(),
+                });
+            }
             Task::none()
         }
         Message::RestoreRecycleItem(item) => {
@@ -2731,6 +2792,144 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
                 push_notice(app, NoticeSeverity::Error, err)
             }
         },
+        Message::DownloadUrlInput(v) => {
+            app.downloads.url_input = v;
+            Task::none()
+        }
+        Message::SetDownloadConnections(n) => {
+            app.downloads.connections = n.clamp(1, 8);
+            Task::none()
+        }
+        Message::PickDownloadFolder => {
+            let cur = app.downloads.dest_dir.clone();
+            Task::perform(
+                async move {
+                    rfd::AsyncFileDialog::new()
+                        .set_directory(cur)
+                        .pick_folder()
+                        .await
+                        .map(|h| h.path().to_path_buf())
+                },
+                Message::DownloadFolderPicked,
+            )
+        }
+        Message::DownloadFolderPicked(opt) => {
+            if let Some(dir) = opt {
+                app.downloads.dest_dir = dir.to_string_lossy().into_owned();
+            }
+            Task::none()
+        }
+        Message::StartDownload => {
+            let url =
+                match crate::downloads_backend::validate_download_url(&app.downloads.url_input) {
+                    Ok(u) => u,
+                    Err(err) => return push_notice(app, NoticeSeverity::Error, err),
+                };
+            let id = app.downloads.next_id;
+            app.downloads.next_id += 1;
+            let filename = crate::downloads_backend::filename_from_url(&url);
+            let item = crate::downloads_backend::DownloadItem {
+                id,
+                url,
+                filename: filename.clone(),
+                dest_dir: app.downloads.dest_dir.clone(),
+                total_bytes: None,
+                downloaded_bytes: 0,
+                speed_bps: 0.0,
+                connections: app.downloads.connections,
+                supports_ranges: false,
+                status: crate::downloads_backend::DownloadStatus::Downloading,
+                error: None,
+                blake3_hex: None,
+                created_at_ms: now_epoch_ms(),
+            };
+            app.downloads.url_input.clear();
+            app.downloads.items.push(item.clone());
+            crate::downloads_backend::save_history(&app.downloads.items);
+            let ctrl = crate::downloads_backend::DownloadControl::default();
+            app.download_controls.insert(id, ctrl.clone());
+            set_status(app, format!("Downloading {filename}…"), false, true);
+            Task::perform(
+                crate::downloads_backend::run_download(item, ctrl),
+                Message::DownloadFinished,
+            )
+        }
+        Message::DownloadFinished(prog) => {
+            app.download_controls.remove(&prog.id);
+            let mut msg_opt = None;
+            if let Some(it) = app.downloads.items.iter_mut().find(|i| i.id == prog.id) {
+                it.total_bytes = prog.total_bytes;
+                it.downloaded_bytes = prog.downloaded_bytes;
+                it.speed_bps = prog.speed_bps;
+                it.supports_ranges = prog.supports_ranges;
+                it.status = prog.status;
+                it.error.clone_from(&prog.error);
+                it.blake3_hex.clone_from(&prog.blake3_hex);
+                msg_opt = Some((it.filename.clone(), prog.status, prog.error));
+            }
+            crate::downloads_backend::save_history(&app.downloads.items);
+            if let Some((name, status, err)) = msg_opt {
+                match status {
+                    crate::downloads_backend::DownloadStatus::Completed => {
+                        let m = format!("Downloaded '{name}' via QuiltFetch.");
+                        set_status(app, m.clone(), false, false);
+                        return push_notice(app, NoticeSeverity::Success, m);
+                    }
+                    crate::downloads_backend::DownloadStatus::Cancelled => {
+                        let m = format!("Cancelled download '{name}'.");
+                        set_status(app, m.clone(), false, false);
+                        return push_notice(app, NoticeSeverity::Info, m);
+                    }
+                    _ => {
+                        let m = err.unwrap_or_else(|| format!("Download failed: {name}"));
+                        set_status(app, m.clone(), true, false);
+                        return push_notice(app, NoticeSeverity::Error, m);
+                    }
+                }
+            }
+            Task::none()
+        }
+        Message::CancelDownload(id) => {
+            if let Some(ctrl) = app.download_controls.get(&id) {
+                ctrl.cancelled
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            Task::none()
+        }
+        Message::RemoveDownload(id) => {
+            if let Some(ctrl) = app.download_controls.remove(&id) {
+                ctrl.cancelled
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            app.downloads.items.retain(|i| i.id != id);
+            crate::downloads_backend::save_history(&app.downloads.items);
+            Task::none()
+        }
+        Message::OpenDownloadFile(id) => {
+            if let Some(it) = app.downloads.items.iter().find(|i| i.id == id) {
+                let p = it.dest_path();
+                if let Err(e) = open::that(&p) {
+                    return push_notice(
+                        app,
+                        NoticeSeverity::Error,
+                        format!("Could not open '{}': {e}", p.display()),
+                    );
+                }
+            }
+            Task::none()
+        }
+        Message::ClearFinishedDownloads => {
+            app.downloads.items.retain(|i| {
+                !matches!(
+                    i.status,
+                    crate::downloads_backend::DownloadStatus::Completed
+                        | crate::downloads_backend::DownloadStatus::Cancelled
+                        | crate::downloads_backend::DownloadStatus::Failed
+                )
+            });
+            crate::downloads_backend::save_history(&app.downloads.items);
+            Task::none()
+        }
         Message::WatcherTick => {
             let ws = crate::watcher::snapshot();
             if ws.refresh_seq > app.watcher_last_seq {
@@ -3254,7 +3453,15 @@ fn handle_switch_tab(app: &mut DriveQuiltApp, tab: NavTab) -> Task<Message> {
                 Message::DuplicatesLoaded,
             )
         }
-        NavTab::Search | NavTab::Vault | NavTab::Settings => Task::none(),
+        NavTab::Search | NavTab::Vault | NavTab::Downloads | NavTab::Settings => Task::none(),
+        NavTab::RecycleBin => {
+            app.recycle_bin.open = true;
+            app.recycle_bin.loading = true;
+            Task::perform(
+                crate::native_backend::load_local_recycle_bin(app.current_path.clone()),
+                Message::RecycleBinLoaded,
+            )
+        }
     }
 }
 
@@ -4066,6 +4273,20 @@ fn handle_accounts(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
                         Message::RedundantCopyRemoved,
                     )
                 }
+                ConfirmDialog::DeleteRecycleItem(item) => {
+                    set_status(app, "Permanently deleting recycled item…", false, true);
+                    Task::perform(
+                        crate::native_backend::delete_local_recycle_item(item),
+                        Message::RecycleRestored,
+                    )
+                }
+                ConfirmDialog::EmptyRecycleBin { drive_label, .. } => {
+                    set_status(app, "Emptying Recycle Bin…", false, true);
+                    Task::perform(
+                        crate::native_backend::empty_local_recycle_bin(drive_label),
+                        Message::RecycleRestored,
+                    )
+                }
             }
         }
         Message::TestConnection(id) => {
@@ -4626,12 +4847,21 @@ mod tests {
     #[test]
     fn theme_toggle_and_delete_confirmation_safety() {
         let mut app = DriveQuiltApp {
-            theme_mode: ThemeMode::Dark,
+            theme_mode: ThemeMode::AmoledBlack,
             ..DriveQuiltApp::default()
         };
         assert!(app.is_dark());
         let _ = update(&mut app, Message::CycleTheme);
+        assert_eq!(app.theme_mode, ThemeMode::LiquidGlass);
+        assert!(app.is_dark());
+        let _ = update(&mut app, Message::CycleTheme);
+        assert_eq!(app.theme_mode, ThemeMode::FrozenGlass);
         assert!(!app.is_dark());
+        let _ = update(&mut app, Message::CycleTheme);
+        assert_eq!(app.theme_mode, ThemeMode::White);
+        assert!(!app.is_dark());
+        let _ = update(&mut app, Message::CycleTheme);
+        assert_eq!(app.theme_mode, ThemeMode::AmoledBlack);
 
         let entry = ExplorerEntry {
             name: "important.pdf".to_owned(),

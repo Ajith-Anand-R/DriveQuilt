@@ -307,6 +307,36 @@ pub fn restore_recycle_item(item: &RecycleItem) -> NativeOpResult<PathBuf> {
     }
 }
 
+/// Permanently deletes a single item from the OS Recycle Bin (fast parallel engine on Windows).
+pub fn delete_recycle_item_permanent(item: &RecycleItem) -> NativeOpResult<()> {
+    #[cfg(windows)]
+    {
+        win::recycle::delete_item_permanent(item)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = item;
+        Err(NativeOpError::Unsupported {
+            feature: "Recycle Bin permanent delete (available on Windows)".to_owned(),
+        })
+    }
+}
+
+/// Empties all recoverable items in the OS Recycle Bin for the drive containing `drive_root`.
+pub fn empty_recycle_bin(drive_root: &Path) -> NativeOpResult<usize> {
+    #[cfg(windows)]
+    {
+        win::recycle::empty_recycle_bin(drive_root)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = drive_root;
+        Err(NativeOpError::Unsupported {
+            feature: "Empty Recycle Bin (available on Windows)".to_owned(),
+        })
+    }
+}
+
 /// Discovers mounted OS storage volumes (fixed drives, removable media, mapped network shares)
 /// without spawning subprocesses or requiring manual connection setup.
 #[must_use]

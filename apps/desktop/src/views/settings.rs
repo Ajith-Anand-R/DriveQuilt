@@ -47,23 +47,45 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
     ]
     .spacing(2);
 
-    // Appearance Card
+    // Appearance Card (4 signature DriveQuilt themes)
     let appearance = card(
         column![
             text("Appearance").size(FS_HEADING).color(t.text_primary),
-            text("Choose your preferred color theme. Changes apply instantly and persist locally.")
+            text("Choose from 4 native DriveQuilt themes. Changes apply instantly and persist locally.")
                 .size(FS_CAPTION)
                 .color(t.text_muted),
             h_divider(dark),
             row![
-                theme_option(Icon::Moon, "Dark", ThemeMode::Dark, app.theme_mode, dark),
-                theme_option(Icon::Sun, "Light", ThemeMode::Light, app.theme_mode, dark),
                 theme_option(
-                    Icon::Monitor,
-                    "Follow System",
-                    ThemeMode::System,
+                    ThemeMode::AmoledBlack,
                     app.theme_mode,
-                    dark
+                    iced::Color::from_rgb(0.0, 0.0, 0.0),
+                    iced::Color::from_rgb(0.878, 0.388, 0.176),
+                    dark,
+                ),
+                theme_option(
+                    ThemeMode::LiquidGlass,
+                    app.theme_mode,
+                    iced::Color::from_rgb(0.047, 0.086, 0.165),
+                    iced::Color::from_rgb(0.220, 0.741, 0.973),
+                    dark,
+                ),
+            ]
+            .spacing(SP_MD),
+            row![
+                theme_option(
+                    ThemeMode::FrozenGlass,
+                    app.theme_mode,
+                    iced::Color::from_rgb(0.898, 0.937, 0.976),
+                    iced::Color::from_rgb(0.008, 0.518, 0.780),
+                    dark,
+                ),
+                theme_option(
+                    ThemeMode::White,
+                    app.theme_mode,
+                    iced::Color::from_rgb(1.0, 1.0, 1.0),
+                    iced::Color::from_rgb(0.769, 0.282, 0.086),
+                    dark,
                 ),
             ]
             .spacing(SP_MD),
@@ -358,6 +380,23 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
                 ),
             ]
             .spacing(SP_SM),
+            row![
+                tool_launcher_tile(
+                    Icon::Download,
+                    "QuiltFetch",
+                    "Multi-connection downloads",
+                    Message::SwitchTab(NavTab::Downloads),
+                    dark,
+                ),
+                tool_launcher_tile(
+                    Icon::Trash,
+                    "Recycle Bin",
+                    "Full-page recovery & empty",
+                    Message::OpenRecycleBin,
+                    dark,
+                ),
+            ]
+            .spacing(SP_SM),
         ]
         .spacing(SP_SM),
         dark,
@@ -426,24 +465,55 @@ fn tool_launcher_tile(
 }
 
 fn theme_option<'a>(
-    ic: Icon,
-    label: &'static str,
     mode: ThemeMode,
     current: ThemeMode,
+    swatch_bg: iced::Color,
+    swatch_accent: iced::Color,
     dark: bool,
 ) -> Element<'a, Message> {
     let t = theme::tokens(dark);
     let active = mode == current;
-    let fg = if active { t.accent } else { t.text_primary };
+    let swatch = container(
+        row![
+            container(space().width(10).height(10)).style(theme::flat_surface(
+                swatch_accent,
+                iced::Color::TRANSPARENT,
+                999.0,
+            )),
+        ]
+        .align_y(Alignment::End),
+    )
+    .width(40)
+    .height(32)
+    .padding(5)
+    .align_x(Alignment::End)
+    .align_y(Alignment::End)
+    .style(theme::flat_surface(swatch_bg, t.border_strong, R_MD));
+
     button(
         row![
-            icons::icon(ic, ICON_SM, fg),
-            text(label).size(FS_SMALL).color(fg),
+            swatch,
+            column![
+                text(mode.label()).size(FS_SMALL).color(if active {
+                    t.accent
+                } else {
+                    t.text_primary
+                }),
+                text(mode.subtitle()).size(FS_MICRO).color(t.text_muted),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            if active {
+                icons::icon(Icon::CheckCircle, ICON_SM, t.accent)
+            } else {
+                space().width(ICON_SM).into()
+            },
         ]
-        .spacing(8)
+        .spacing(10)
         .align_y(Alignment::Center),
     )
-    .padding([10, 16])
+    .width(Length::Fill)
+    .padding([10, 14])
     .style(theme::btn_card(dark, active))
     .on_press(Message::SetThemeMode(mode))
     .into()

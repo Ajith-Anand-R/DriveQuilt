@@ -12,6 +12,7 @@ pub(crate) mod bulk_rename;
 mod copies;
 #[allow(dead_code)]
 mod dashboard;
+pub(crate) mod downloads;
 mod duplicates;
 mod explorer;
 mod home;
@@ -54,6 +55,7 @@ use crate::theme::{
 /// Renders the entire `DriveQuilt` native desktop window.
 #[must_use]
 pub(crate) fn view(app: &DriveQuiltApp) -> Element<'_, Message> {
+    theme::set_active_mode(app.theme_mode);
     let dark = app.is_dark();
     let t = theme::tokens(dark);
 
@@ -73,6 +75,8 @@ pub(crate) fn view(app: &DriveQuiltApp) -> Element<'_, Message> {
         NavTab::Sync => sync::view(app, dark),
         NavTab::Vault => vault::view(app, dark),
         NavTab::Analytics => analytics::view(app, dark),
+        NavTab::Downloads => downloads::view(app, dark),
+        NavTab::RecycleBin => recycle_bin::view(app, dark),
         NavTab::Settings => settings::view(app, dark),
     };
 
@@ -164,10 +168,6 @@ pub(crate) fn view(app: &DriveQuiltApp) -> Element<'_, Message> {
 
     if app.archive_browser.open {
         layers.push(archive_browser::modal_overlay(app, dark));
-    }
-
-    if app.recycle_bin.open {
-        layers.push(recycle_bin::modal_overlay(app, dark));
     }
 
     if let Some(warning) = &app.duplicates.pending_upload_warning {
@@ -539,10 +539,11 @@ fn build_navbar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
 
     let theme_btn = icon_btn(
         if dark { Icon::Sun } else { Icon::Moon },
-        if dark {
-            "Switch to Light Mode"
-        } else {
-            "Switch to Dark Mode"
+        match app.theme_mode {
+            theme::ThemeMode::AmoledBlack => "Theme: AMOLED Black (click for Liquid Glass)",
+            theme::ThemeMode::LiquidGlass => "Theme: Liquid Glass (click for Frozen Glass)",
+            theme::ThemeMode::FrozenGlass => "Theme: Frozen Glass (click for White)",
+            theme::ThemeMode::White => "Theme: White (click for AMOLED Black)",
         },
         dark,
         false,
@@ -651,7 +652,7 @@ fn build_sidebar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
                         column![
                             icons::icon(ic, 16.0, if active { t.accent } else { ic_color }),
                             text(qf.label)
-                                .size(9.5)
+                                .size(FS_MICRO)
                                 .color(if active {
                                     t.text_primary
                                 } else {
@@ -800,12 +801,12 @@ fn build_sidebar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
                 Message::SwitchTab(NavTab::Pools),
             ));
         }
-        if !any_cloud {
+        if any_cloud {
             sections = sections.push(
                 button(
                     row![
-                        icons::icon(Icon::Plus, 12.0, t.accent),
-                        text("Add storage").size(FS_MICRO).color(t.text_secondary),
+                        icons::icon(Icon::Plus, 12.0, t.text_muted),
+                        text("Add a cloud drive").size(FS_MICRO).color(t.text_muted),
                     ]
                     .spacing(7)
                     .align_y(Alignment::Center),
@@ -815,6 +816,50 @@ fn build_sidebar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
                 .style(theme::btn_ghost(dark, false))
                 .on_press(Message::SwitchTab(NavTab::Storage)),
             );
+        } else {
+            sections = sections.push(
+                button(
+                    row![
+                        icons::icon(Icon::Plus, 13.0, t.accent),
+                        text("Add a cloud drive")
+                            .size(FS_CAPTION)
+                            .color(t.text_secondary),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([5, 10])
+                .style(theme::btn_ghost(dark, false))
+                .on_press(Message::SwitchTab(NavTab::Storage)),
+            );
+        }
+        // Discovered WSL distros (\\wsl.localhost\<distro>) — zero-setup native browsing
+        for distro in &app.local_devices.wsl_distros {
+            let wsl_path = format!(r"\\wsl.localhost\{distro}");
+            let active =
+                app.active_tab == NavTab::Files && app.current_path.eq_ignore_ascii_case(&wsl_path);
+            sections = sections.push(sidebar_nav_item(
+                format!("WSL: {distro}"),
+                Icon::HardDrive,
+                active,
+                None,
+                t.warning,
+                dark,
+                Message::NavigateTo(wsl_path),
+            ));
+        }
+        // Optional user-configured rclone remotes (HyperDrive-compatible discovery)
+        for remote in &app.local_devices.rclone_remotes {
+            sections = sections.push(sidebar_nav_item(
+                format!("Remote: {remote}"),
+                Icon::Cloud,
+                false,
+                None,
+                t.info,
+                dark,
+                Message::SwitchTab(NavTab::Storage),
+            ));
         }
     }
 
@@ -834,11 +879,22 @@ fn build_sidebar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
         }
     }
 
-    // Recycle Bin
+    // QuiltFetch (built-in multi-connection download manager, DriveQuilt's hyperdownload)
+    sections = sections.push(sidebar_nav_item(
+        "QuiltFetch",
+        Icon::Download,
+        app.active_tab == NavTab::Downloads,
+        None,
+        t.accent,
+        dark,
+        Message::SwitchTab(NavTab::Downloads),
+    ));
+
+    // Full-page Recycle Bin
     sections = sections.push(sidebar_nav_item(
         "Recycle Bin",
         Icon::Trash,
-        app.recycle_bin.open,
+        app.active_tab == NavTab::RecycleBin,
         None,
         t.text_secondary,
         dark,
@@ -1129,6 +1185,8 @@ fn build_statusbar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
         text("Idle").size(FS_MICRO).color(t.text_disabled)
     };
 
+    let gpu_badge = text("GPU · wgpu").size(FS_MICRO).color(t.text_muted);
+
     let stream_pill: Element<'_, Message> = if let Some(ref s) = app.active_stream {
         button(
             row![
@@ -1175,6 +1233,7 @@ fn build_statusbar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
             stream_pill,
             hidden_toggle,
             watcher_label,
+            gpu_badge,
         ]
         .spacing(8)
         .align_y(Alignment::Center),
@@ -1389,6 +1448,7 @@ fn build_toast_stack(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
         .into()
 }
 
+#[allow(clippy::too_many_lines)]
 fn build_confirm_modal(dialog: &ConfirmDialog, dark: bool) -> Element<'_, Message> {
     let t = theme::tokens(dark);
     if let ConfirmDialog::DeleteEntries(entries) = dialog {
@@ -1461,6 +1521,32 @@ fn build_confirm_modal(dialog: &ConfirmDialog, dark: bool) -> Element<'_, Messag
                 format_bytes(*size_bytes)
             ),
             "Verify & Remove",
+        ),
+        ConfirmDialog::DeleteRecycleItem(item) => {
+            let name = item.original_path.file_name().map_or_else(
+                || item.original_path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            (
+                "Delete Permanently",
+                "This item cannot be recovered after deletion",
+                format!(
+                    "Permanently delete '{name}' ({}) from the Recycle Bin?",
+                    format_bytes(item.size_bytes)
+                ),
+                "Delete Permanently",
+            )
+        }
+        ConfirmDialog::EmptyRecycleBin {
+            drive_label,
+            item_count,
+        } => (
+            "Empty Recycle Bin",
+            "Permanent parallel cleanup",
+            format!(
+                "Permanently delete all {item_count} item(s) in the Recycle Bin on '{drive_label}'? This action cannot be undone."
+            ),
+            "Empty Recycle Bin",
         ),
     };
 
@@ -1591,6 +1677,8 @@ fn nav_tab_title(tab: NavTab) -> &'static str {
         NavTab::Sync => "Sync & Backup",
         NavTab::Vault => "Encryption Vault",
         NavTab::Analytics => "Storage Analytics",
+        NavTab::Downloads => "QuiltFetch",
+        NavTab::RecycleBin => "Recycle Bin",
         NavTab::Settings => "Settings",
     }
 }
