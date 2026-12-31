@@ -6,6 +6,50 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Deep Native Engine Integration: RustyFiles & Glint (2026-12-31)
+
+- Added **[ADR-0011](docs/decisions/ADR_0011_NATIVE_PLATFORM_ENGINES.md)** isolating
+  audited Win32 `unsafe` calls inside dedicated native platform crates
+  (`drivequilt_native_ops` and `drivequilt_native_index`) while keeping
+  `drivequilt_core` and all business/UI crates `#![forbid(unsafe_code)]`.
+- Added **`drivequilt_native_ops`** (`MIT` RustyFiles @ `03ba0a3b`):
+  `CopyFile2` V2/V1 copy with unbuffered/restartable thresholds, atomic temp-swap
+  replace, small-file folder spreading, progress/pause/cancel/throttle,
+  `MoveFileExW` same-volume instant rename, parallel permanent delete
+  (`fastdelete`), Windows native Recycle Bin move/list/restore, `FindFirstFileExW`
+  large-fetch enumeration with placeholder visibility & junction retry, exact
+  `\\?\` long-path handling, and swap-safe bulk rename with undo.
+- Added **`drivequilt_native_index`** (`MIT` Glint @ `fec9eff0` + RustyFiles `mft.rs`):
+  `#![forbid(unsafe_code)]` NTFS boot/fixup/data-run and `USN_RECORD_V2`/`V3`
+  parsers, Win32 `FSCTL_ENUM_USN_DATA` / `FSCTL_READ_USN_JOURNAL` reader with
+  graceful non-admin fallback to parallel `FindFirstFileExW` walk, compact
+  in-memory search index, and bounded folder visit history.
+- Added **`drivequilt_storage_analysis`** (`MIT` RustyFiles `treemap.rs`):
+  squarified treemap layout, parallel folder size calculation, largest-file
+  min-heap discovery, file-type distribution, and volume utilization metrics.
+- Added **`drivequilt_archive`** (`zip = "9.10.1"` default, `tar-gz` optional):
+  Zip Slip path traversal protection, ZIP header consistency validation,
+  cooperative cancellation, and zero git-only dependencies.
+- Enhanced **`drivequilt_search`**: bounded Damerau-Levenshtein typo-tolerant
+  matching (using Glint's edit budget), filename ranking, and pure-Rust `memchr`
+  + `rayon` content search (zero external `rg` / `fd` / `pdu` required).
+- Wired **`drivequilt_storage`** (`LocalFsProvider::list` uses `FindFirstFileExW`)
+  and **`drivequilt_transfer`** (unified operation manager dispatches safe
+  local-to-local copies through `drivequilt_native_ops` while keeping OpenDAL
+  for all remote/cloud/cross-provider transfers).
+- Wired **`apps/desktop`**: Bulk Rename modal with live preview & undo, Recycle
+  Bin vs Parallel Permanent Delete confirmation modal, `Extract ZIP Here`,
+  Search `Typo-Tolerant` & `Content Search` toggles, Analytics **Native Disk
+  Analyzer & Treemap** panel, and Explorer keyboard shortcuts (`F5`, `Alt+Left/Right/Up`).
+- Replaced `chrono` in `drivequilt_native_ops` with workspace `time` and
+  upgraded `zip` to `9.10.1`, eliminating all 6 ZIP security advisories
+  (`cargo deny check` and `cargo audit` both exit `0`).
+- Added reproducible release benchmarks (`native_bench`, `analysis_bench`).
+  Measured on Windows: copying 10,000 small files `2.91x` faster (`4.13 s` vs
+  `12.04 s`), deleting 10,000 files `2.89x` faster (`1.21 s` vs `3.49 s`),
+  256 MiB same-volume move `2.804 ms`, 20,000-file parallel analysis + treemap
+  `44.4 ms`.
+
 ### Selective MIT engine integration from RustyFiles & Glint (2026-12-31)
 
 - Adapted **RustyFiles** (`rf-core/src/sort.rs`, `MIT`, commit `03ba0a3b`) into

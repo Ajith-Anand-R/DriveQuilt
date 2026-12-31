@@ -12,3 +12,4 @@
 | [ADR-0008](ADR_0008_CROSS_PLATFORM_STRATEGY.md) | Windows-Primary, Cross-Platform Core | Accepted |
 | [ADR-0009](ADR_0009_LICENSE_SELECTION.md) | Dual License (`MIT OR Apache-2.0`) | **Finalized (Owner Approved)** |
 | [ADR-0010](ADR_0010_FILESYSTEM_MOUNTING.md) | Optional Isolated Virtual Drive Mounting | Accepted (Phase 11) |
+| [ADR-0011](ADR_0011_NATIVE_PLATFORM_ENGINES.md) | Isolated Native Platform Engines (RustyFiles & Glint Source Reuse) | Accepted (Owner Authorized) |
