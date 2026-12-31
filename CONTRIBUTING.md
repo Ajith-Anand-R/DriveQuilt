@@ -2,7 +2,7 @@
 
 Thank you for your interest in contributing to DriveQuilt.
 
-> **Current Phase:** DriveQuilt is in **Phase 0 (Foundation)**. Do not submit production feature pull requests until Phase 1 is explicitly approved.
+> **Current status:** `0.1.0` is an experimental public preview. Feature development is frozen for this release. Please focus contributions on reproducible defects, safety, portability, tests, and documentation.
 
 ## Prerequisites
 
@@ -45,4 +45,4 @@ See [docs/engineering/GIT_WORKFLOW.md](docs/engineering/GIT_WORKFLOW.md).
 
 ## Licensing
 
-By submitting a contribution once the repository license is finalized, you agree that your contribution will be licensed under the project's approved open-source license (`MIT OR Apache-2.0` proposed — pending owner confirmation).
+By submitting a contribution, you agree that your contribution will be licensed under the project's approved open-source license (`MIT OR Apache-2.0`).

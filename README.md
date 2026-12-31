@@ -4,9 +4,28 @@
 
 DriveQuilt is an independent native Rust storage protection application and universal file explorer by Alpha Innovations, with an additional **RustyFiles community add-on** distribution channel.
 
-> **Project status: `0.1.0-alpha.5` (Release Candidate — NOT yet cleared for public production release).** See [production readiness](docs/audit/PRODUCTION_READINESS.md) for verified behavior, real measurements, and external release gates.
+> **Project status: `0.1.0` experimental public preview.** This is not production-ready backup software. Keep independent copies of important data. See [production readiness](docs/audit/PRODUCTION_READINESS.md) for verified behavior and remaining risks.
 >
 > Core local storage, immutable content-addressed versioned backups (`BLAKE3`), recovery snapshots, in-process scheduling/watching, and the loopback `rclone` RC engine (`v1.75.2`) are implemented and tested locally. Cloud provider adapters still require live testing with authorized accounts before claiming production readiness.
+
+## Install the preview
+
+Download the archive for your platform from [GitHub Releases](https://github.com/Ajith-Anand-R/DriveQuilt/releases). Verify its `.sha256` file, extract it, then run `drivequilt-desktop` for the GUI or `drivequilt` for the CLI. Windows users can also install the RustyFiles community add-on ZIP after its catalog entry is accepted. These are portable builds; no installer, code signing, or macOS notarization is provided. Linux desktop builds may need GTK, X11 or Wayland, DBus, and fontconfig libraries. On Windows, cloud accounts require an OS credential store; optional `rclone` backends require a separately installed `rclone` executable.
+
+For source builds, install Rust 1.95 or newer and run `cargo build --release --locked -p drivequilt_cli -p drivequilt_desktop`. Do not use destructive sync or move workflows with important data until their provider-specific safety contracts are verified.
+
+## Screenshots
+
+![DriveQuilt dashboard](docs/audit/screenshots/redesign_2026_12/dashboard_dark_1280x720.png)
+
+See the [desktop screenshot gallery](docs/audit/screenshots/redesign_2026_12/) for explorer, backup, and settings views.
+
+## Known limitations
+
+- Cloud providers have mock coverage, but live account lifecycle, backup, and restore behavior remains unverified across providers.
+- Remote conditional-create and source-removal guarantees are incomplete. Managed copy placement remains restricted to providers with verified no-replace writes.
+- Tray controls, first install and upgrade, disk-full recovery, and long-running operation testing need broader real-world coverage.
+- Portable binaries are unsigned. macOS Gatekeeper and Windows SmartScreen may warn; review the release provenance and checksums before running.
 
 ## Key Capabilities
 

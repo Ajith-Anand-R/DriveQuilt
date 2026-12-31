@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-31
+
+Experimental public preview with portable CLI and desktop builds, immutable versioned local backups, recovery snapshots, and RustyFiles add-on packaging. Cloud provider behavior has not been verified with live accounts. Remote no-replace and safe source-removal contracts remain incomplete; do not rely on destructive operations for important data. Packages are unsigned and macOS builds are not notarized.
+
 ### Fixed
 
 - The macOS filesystem watcher now reports edits as modifications and discards

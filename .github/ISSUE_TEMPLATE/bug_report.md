@@ -6,7 +6,7 @@ labels: bug
 ---
 
 ## Environment
-- **DriveQuilt version:** (e.g. `0.1.0-alpha.5`)
+- **DriveQuilt version:** (e.g. `0.1.0`)
 - **Commit / package:** (Portable ZIP or Setup.exe)
 - **Windows version:** (e.g. Windows 11 24H2 x64)
 - **Display scaling / resolution:** (e.g. 125% @ 1920x1080)

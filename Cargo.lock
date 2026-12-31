@@ -1699,7 +1699,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "drivequilt_archive"
-version = "0.1.0-alpha.5"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "rf-archive",
@@ -1709,7 +1709,7 @@ dependencies = [
 
 [[package]]
 name = "drivequilt_auth"
-version = "0.1.0-alpha.5"
+version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "keyring",
@@ -1733,7 +1733,7 @@ dependencies = [
 
 [[package]]
 name = "drivequilt_cli"
-version = "0.1.0-alpha.5"
+version = "0.1.0"
 dependencies = [
  "assert_cmd",
  "async-trait",
@@ -1765,7 +1765,7 @@ dependencies = [
 
 [[package]]
 name = "drivequilt_core"
-version = "0.1.0-alpha.5"
+version = "0.1.0"
 dependencies = [
  "proptest",
  "serde",
@@ -1777,7 +1777,7 @@ dependencies = [
 
 [[package]]
 name = "drivequilt_crypto"
-version = "0.1.0-alpha.5"
+version = "0.1.0"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -1797,7 +1797,7 @@ dependencies = [
 
 [[package]]
 name = "drivequilt_desktop"
-version = "0.1.0-alpha.5"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "blake3",
@@ -1836,7 +1836,7 @@ dependencies = [
 
 [[package]]
 name = "drivequilt_metadata"
-version = "0.1.0-alpha.5"
+version = "0.1.0"
 dependencies = [
  "blake3",
  "bytes",
@@ -1859,7 +1859,7 @@ dependencies = [
 
 [[package]]
 name = "drivequilt_native_index"
-version = "0.1.0-alpha.5"
+version = "0.1.0"
 dependencies = [
  "drivequilt_native_ops",
  "glint-index",
@@ -1876,7 +1876,7 @@ dependencies = [
 
 [[package]]
 name = "drivequilt_native_ops"
-version = "0.1.0-alpha.5"
+version = "0.1.0"
 dependencies = [
  "blake3",
  "regex",
@@ -1892,7 +1892,7 @@ dependencies = [
 
 [[package]]
 name = "drivequilt_pool"
-version = "0.1.0-alpha.5"
+version = "0.1.0"
 dependencies = [
  "blake3",
  "drivequilt_core",
@@ -1915,7 +1915,7 @@ dependencies = [
 
 [[package]]
 name = "drivequilt_search"
-version = "0.1.0-alpha.5"
+version = "0.1.0"
 dependencies = [
  "drivequilt_core",
  "drivequilt_metadata",
@@ -1932,7 +1932,7 @@ dependencies = [
 
 [[package]]
 name = "drivequilt_storage"
-version = "0.1.0-alpha.5"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1964,7 +1964,7 @@ dependencies = [
 
 [[package]]
 name = "drivequilt_storage_analysis"
-version = "0.1.0-alpha.5"
+version = "0.1.0"
 dependencies = [
  "drivequilt_native_index",
  "drivequilt_native_ops",
@@ -1978,7 +1978,7 @@ dependencies = [
 
 [[package]]
 name = "drivequilt_stream"
-version = "0.1.0-alpha.5"
+version = "0.1.0"
 dependencies = [
  "axum",
  "bytes",
@@ -1997,7 +1997,7 @@ dependencies = [
 
 [[package]]
 name = "drivequilt_sync"
-version = "0.1.0-alpha.5"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "blake3",
@@ -2021,7 +2021,7 @@ dependencies = [
 
 [[package]]
 name = "drivequilt_testkit"
-version = "0.1.0-alpha.5"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2035,7 +2035,7 @@ dependencies = [
 
 [[package]]
 name = "drivequilt_transfer"
-version = "0.1.0-alpha.5"
+version = "0.1.0"
 dependencies = [
  "backon",
  "criterion",
