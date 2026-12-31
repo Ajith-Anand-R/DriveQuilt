@@ -6,6 +6,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Beta Optimization, System Tray, Graphical `rclone` Onboarding & Failure Verification (2026-12-31)
+
+- **Idle Memory & CPU Fix (`tiny-skia` default):** Removed `"wgpu"` from default `iced` features
+  in root `Cargo.toml` and exposed optional `gpu = ["iced/wgpu"]` in `apps/desktop/Cargo.toml`.
+  Reduced release idle working set from `189.24 MiB` → `48.27 MiB` (`−74.5%`), private bytes from
+  `273.50 MiB` → `31.41 MiB` (`−88.5%`), idle CPU (`10 s`) from `0.203 s` → `0.016 s` (`−92.1%`),
+  and binary size from `33.66 MiB` → `29.02 MiB` (`−4.64 MiB`).
+- **Optional Windows System Tray (`apps/desktop/src/tray.rs`):** Added zero-`unsafe`
+  `tray-icon 0.29.0` support (`MIT OR Apache-2.0`, `thread_local!` for `!Send` UI handles) with
+  `close_to_tray` preference in **Settings**, live status label, **Open DriveQuilt**,
+  **Open Protection Mode**, **Pause / Resume Protection**, and **Exit DriveQuilt**.
+- **60-Second Quick Protect Wizard (`apps/desktop/src/views/protection.rs`):** Added one-card
+  onboarding flow (`Choose local folder` → `Destination provider ID` → `15m / Hourly / Daily` →
+  `Protect Now`) plus header **Pause / Resume Protection** toggle.
+- **Graphical `rclone` Onboarding & Reconnect (`apps/desktop/src/rclone_backend.rs`, `views/storage.rs`):**
+  Added **rclone (70+ Clouds)** quick-add tile with dynamic backend discovery, filter input,
+  non-secret `key=value` options, OS keyring secret storage (zero plaintext in `config.toml`), and
+  **Reconnect** credential update modal for existing `rclone` accounts.
+- **Failure-Case & Scale Test Suite (`crates/drivequilt_sync/tests/failure_cases.rs`):** Added 5
+  integration tests covering cancelled backup recovery, unwritable destination preservation,
+  removable drive disconnect/retry/reconnect, concurrent edits preserving previous snapshot, and
+  200-file snapshot/prune/restore with `BLAKE3` verification (**5/5 pass**).
+- **RustyFiles Add-on Lifecycle & Clean Sidecar Verification:** Verified local catalogue
+  (`local-addons.json`), live atomic `look.json` swaps (`51.59 MiB` flat WS), single-instance
+  second launches, `--uninstall` teardown preserving `dataDir`, `0.1.0 → 0.1.1` upgrade survival,
+  and sidecar `rclone.exe` auto-discovery (`v1.75.2-DEV`, `in-memory (NUL)`).
+
 ### Supervised `rclone` Integration & Automatic Backup/Recovery Engine (2026-12-31)
 
 - **Supervised Loopback `rclone` RC Bridge (`ADR-0010`):**

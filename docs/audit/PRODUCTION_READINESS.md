@@ -57,10 +57,37 @@ Current Windows release executables (`0.1.0-alpha.5`, `tiny-skia` default render
 - **Verified tests:** `drivequilt_sync` (9 unit + 9 `sync_integration` + 3 `backup_recovery_integration` incl. multi-version independent recovery & deduplication proof), `drivequilt_storage::rclone_integration` (2/2 live against `rclone v1.75.2-DEV`), `drivequilt_desktop` (22/22 unit tests incl. `addon_look` & `single_instance`), `drivequilt_metadata` (17/17 incl. schema `v6`), `drivequilt_core` (10/10), `drivequilt_cli::dispatcher_tests` (1/1).
 
 ### Remaining Unresolved Defects & External Blockers
-- **Higher idle RAM/CPU with `wgpu` enabled** (`189.24 MiB` working set vs `30.11 MiB` `tiny-skia`-only baseline).
-- **System tray icon** is not yet implemented (app currently supports resident single-instance background supervision + `--uninstall` teardown without a shell notification-area tray icon).
-- **Desktop GUI `rclone` onboarding wizard** is CLI-complete (`provider add-rclone`, `rclone status`, `rclone backends`); GUI modal for configuring new `rclone` backends directly from **Storage** is pending.
 - **RustyFiles public catalogue submission** requires a tagged GitHub Actions CI release (`vX.Y.Z`) uploading the ZIP as `github-actions[bot]`, VirusTotal review, and PR to `rustyfiles/addons.json` (do not hand-upload).
 - **Live cloud credentials (DQ-011):** Live verification against authorized Google Drive, Mega, pCloud, Proton Drive, S3/R2/B2, OneDrive, Dropbox, SFTP, and WebDAV accounts remains an external blocker.
+- **Interactive UI smoke coverage:** System tray icon clicks (`close_to_tray`, pause/resume, reopen, exit), the 60-second Quick Protect wizard, and the GUI `rclone` onboarding/reconnect modals are compiled, unit-tested where applicable, and verified in release launch (`Responding=True`), but have not yet had automated OS-level click-through acceptance tests.
+- **Long-duration soak test / true disk-full ENOSPC test:** Multi-hour background soak testing and OS-level full-volume (`ENOSPC`) fault injection have not yet been run (unwritable destination preservation and 200-file concurrent-edit/cancel/reconnect tests pass in `failure_cases.rs`).
+- **Pre-existing vendor test exclusions:** As tracked in `CAPABILITY_MATRIX.md`, 20 `rf-archive` tests exercising excluded git-only `rarchive` and 1 `rf-win-ops` test exercising excluded GUI `dnd` remain excluded by design.
 
-**Release recommendation:** proceed to independent Codex re-audit and controlled live-cloud testing. Do not tag, publish, or submit to Rustyard without explicit owner authorization.
+## Latest local verification (2026-12-31 — Beta Optimization, Tray, Graphical `rclone` & RustyFiles Lifecycle)
+
+### Idle Memory & CPU Regression Fix (`wgpu` → `tiny-skia` default)
+- Root cause: enabling `"wgpu"` in root `Cargo.toml`'s default `iced` features initialized DX12/Vulkan device + shader pipelines + swapchains.
+- Fix: restored `"tiny-skia"` as the default renderer and exposed optional `gpu = ["iced/wgpu"]` in `apps/desktop/Cargo.toml`.
+- Measured Windows release idle results (15 s idle, 10 s CPU delta):
+  - Before (`wgpu` + `tiny-skia`): `exe = 35,293,184 B (33.66 MiB)`, `WS = 189.24 MiB`, `Peak = 189.24 MiB`, `Private = 273.50 MiB`, `CPU_10s = 0.203 s`.
+  - After (`tiny-skia`, before `tray-icon`): `exe = 30,433,792 B (29.02 MiB)` (**−4.64 MiB**), `WS = 48.27 MiB` (**−74.5%**), `Peak = 48.89 MiB`, `Private = 31.41 MiB` (**−88.5%**), `CPU_10s = 0.016 s` (**−92.1%**).
+  - After (`tiny-skia` + `tray-icon 0.29.0`, isolated RustyFiles sandbox): `WS@5s = 51.59 MiB`, `WS@15s (post live look.json swap) = 51.59 MiB`, `Peak = 52.11 MiB`, `Private = 32.17 MiB`, `CPU_10s = 0.047 s`, `Responding = True`.
+  - Separate upgrade run (`0.1.0 → 0.1.1`): `WS = 53.32 MiB`, `Peak = 53.64 MiB`, `Private = 34.07 MiB`, `CPU_10s = 0.219 s`, `Title = 'DriveQuilt — Protection'`, `Responding = True`, `ConfigSurvived = True`.
+
+### RustyFiles Add-on Lifecycle & Clean Windows Sidecar Verification
+- **Core add-on ZIP (`dist/addon/drivequilt-0.1.0-x64.zip`)**: `14,119,907 B (13.47 MiB)`, SHA-256 `781c65cd79195cad83d9e8a2949fd63c0d71e99f0425fa9d759b7a4312919582` (`drivequilt.exe`, `LICENSE`, `THIRD_PARTY_NOTICES.md` at ZIP root).
+- **Full sidecar ZIP (`dist/addon-beta-full/drivequilt-0.1.0-x64.zip`, with `rclone.exe`)**: `68,857,211 B (65.67 MiB)`, SHA-256 `1475e5764c19fb289cf859d8349da020bc0ec129e1d09f2648848e51e1425da2`.
+- Verified via `local-addons.json` hash/size match, live atomic `.tmp` → rename `look.json` swap (`WS` flat at `51.59 MiB`), single-instance second launch (exit `0`, primary running), `--uninstall` (exit `0`, primary stopped, `dataDir` preserved), `0.1.0 → 0.1.1` upgrade config survival, and clean Windows folder sidecar auto-discovery of `rclone.exe` (`v1.75.2-DEV`, `in-memory (NUL)`) with `DRIVEQUILT_RCLONE_BIN` unset.
+- **Note on latest working-tree edit:** A final `dialog.into()` type fix in `apps/desktop/src/views/storage.rs` (`f25395e`) was followed by release rebuild verification; ensure the next tagged CI build generates the canonical published ZIPs.
+
+### Tests, Formatting, Clippy & Audits
+- `rustfmt --edition 2024 --check` on all touched `.rs` files: **passed** (exit `0`; `vendor/` untouched).
+- `cargo test -p drivequilt_core`: **10/10 passed**.
+- `cargo test -p drivequilt_metadata`: **17/17 passed** (1 unit + 7 `content_identity` + 9 `metadata_integration`).
+- `cargo test -p drivequilt_sync --lib --tests`: **26/26 passed** (9 unit + 9 `sync_integration` + 3 `backup_recovery_integration` + **5/5 `failure_cases`**: cancelled backup recovery, unwritable destination preservation, removable drive disconnect/retry/reconnect, concurrent edits preserving previous snapshot, 200-file snapshot/prune/restore).
+- `cargo test -p drivequilt_desktop --bin drivequilt-desktop`: **23/23 passed** (incl. `addon_look`, `single_instance`, `rclone_backend::tests::parses_kv_option_lines`).
+- `cargo clippy --no-deps -p drivequilt_desktop -p drivequilt_sync -- -D warnings`: **exit `0`** (0 errors/warnings in DriveQuilt lib/bin targets). Note: `cargo clippy --all-targets` on `drivequilt_sync` integration tests flags `expect_used` / `too_many_lines` / `needless_borrows_for_generic_args` (pre-existing test-style lints).
+- `cargo deny check`: **exit `0`** (`advisories ok, bans ok, licenses ok, sources ok`).
+- `cargo audit`: **exit `0`** (8 pre-existing allowed warnings; `lru 0.16.4` `RUSTSEC-2026-0253` unreachable under `tiny-skia`).
+
+**Release recommendation:** ready for controlled community beta testing and independent Codex re-audit. Do not tag, publish, or submit to Rustyard without explicit owner authorization.
