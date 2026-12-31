@@ -189,11 +189,25 @@ impl StorageWriter for OpenDalWriter {
     }
 
     async fn finish(mut self: Box<Self>) -> DriveQuiltResult<EntryMetadata> {
-        let meta = self
-            .writer
-            .close()
-            .await
-            .map_err(|e| map_error(&self.provider_id, self.path.as_str(), &e))?;
+        let meta = match self.writer.close().await {
+            Ok(meta) => meta,
+            Err(error) => {
+                let primary = map_error(&self.provider_id, self.path.as_str(), &error);
+                if let Err(cleanup) = self.writer.abort().await {
+                    return Err(DriveQuiltError::Io {
+                        context: format!(
+                            "{}:{}: commit and upload cleanup failed",
+                            self.provider_id, self.path
+                        ),
+                        message: format!(
+                            "{primary}; cleanup: {}",
+                            map_error(&self.provider_id, self.path.as_str(), &cleanup)
+                        ),
+                    });
+                }
+                return Err(primary);
+            }
+        };
         Ok(map_metadata(&self.path, &meta))
     }
 

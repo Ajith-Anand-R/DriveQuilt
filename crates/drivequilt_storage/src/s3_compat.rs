@@ -432,14 +432,15 @@ impl StorageProvider for S3CompatProvider {
                 path: path.to_string(),
             });
         }
-        if overwrite == OverwritePolicy::Fail && self.exists(path).await? {
+        if overwrite != OverwritePolicy::Overwrite && self.exists(path).await? {
             return Err(DriveQuiltError::AlreadyExists {
                 path: path.to_string(),
             });
         }
         let writer = self
             .op
-            .writer(path.as_str())
+            .writer_with(path.as_str())
+            .if_not_exists(overwrite != OverwritePolicy::Overwrite)
             .await
             .map_err(|e| map_error(self.id.as_str(), path.as_str(), &e))?;
         Ok(Box::new(OpenDalWriter {
@@ -498,7 +499,8 @@ impl StorageProvider for S3CompatProvider {
         }
         let meta = self
             .op
-            .copy(from.as_str(), to.as_str())
+            .copy_with(from.as_str(), to.as_str())
+            .if_not_exists(overwrite != OverwritePolicy::Overwrite)
             .await
             .map_err(|e| map_error(self.id.as_str(), to.as_str(), &e))?;
         Ok(map_metadata(to, &meta))

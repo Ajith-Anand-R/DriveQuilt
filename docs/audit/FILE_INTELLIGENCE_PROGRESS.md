@@ -233,3 +233,35 @@ the documented Windows machine, with no speedup or cold/cloud claim. See
 `target/implementation-checks/move-guard-benchmark-final.log`.
 Criterion is an existing workspace dev-only dependency, now used by the transfer
 benchmark too; no production dependency or third-party source was added.
+
+## S3 legacy conditional commits — 2026-12-31
+
+S3 legacy streaming `Fail`/`Skip` writers and native copies now pass OpenDAL
+`if_not_exists` through to server commit, rather than relying on an existence
+check followed by an unconditional write. Explicit overwrite is unchanged.
+The pinned backend carries the condition on PutObject, CopyObject and multipart
+completion. The generic OpenDAL writer now attempts abort after failed close;
+if cleanup also fails, it returns both error contexts instead of losing the
+incomplete-session failure. No fallback drops the commit condition.
+
+Four new loopback wire tests cover 1 KiB PUT / 12 MiB multipart streams across
+`Fail`/`Skip`/`Overwrite`, ordinary success and a destination created at commit,
+native copy conflicts, HTTP 412/409, explicit abort, existing targets and failed
+abort. The racing object survives. Incomplete upload state is removed when abort
+succeeds and explicitly remains when the fixture denies cleanup. Initial fixture
+failures (missing bucket-list route and display-path versus key normalization)
+were corrected; no compiler error or test was suppressed.
+
+All seven exact quality commands exited 0; workspace tests reported **179 passed,
+4 existing ignored large-file tests**. Audit retained seven allowed warnings.
+Raw outputs are in
+`target/implementation-checks/s3-conditional-final-{fmt,clippy,check,test,doc,deny,audit}.log`;
+focused wire tests also passed 4/4 (`s3-conditional-focused.log`). No dependency
+was added and no performance improvement or live-provider validation is claimed.
+
+DQ-026 remains partially remediated: S3 endpoint-specific rollout/validation and
+other cloud adapters' conditional-create contracts remain. S3 `create_no_replace`
+stays false and managed placement stays blocked for every cloud adapter.
+DQ-029's final source check-to-delete race remains unresolved. Complete these
+data-safety gates before optional explorer/file-intelligence scope. The complete
+application acceptance requirements remain unfinished.

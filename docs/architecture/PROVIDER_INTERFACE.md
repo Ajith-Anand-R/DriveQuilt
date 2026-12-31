@@ -17,6 +17,13 @@ adapters currently leave the flag false; enabling it requires adapter-specific
 conditional-create implementation and contract tests, not just an upstream
 capability flag. Generic legacy transfer paths have separate verification limits.
 
+The S3 adapter now sends explicit conditional-create options for legacy streaming
+writers and native copy with `Fail`/`Skip`, including multipart commit. Its
+`create_no_replace` flag remains false pending endpoint-specific validation;
+protocol mock coverage is not live cloud certification. Generic OpenDAL writers
+attempt abort after failed close and surface cleanup errors with the primary
+commit error. See the [S3 contract details](../providers/S3_COMPATIBLE.md).
+
 DriveQuilt exposes a capability-based `StorageProvider` abstraction in `drivequilt_storage`, wrapping Apache OpenDAL (`0.60.0`) with DriveQuilt domain semantics.
 
 ## Capability Descriptor

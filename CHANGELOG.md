@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### S3 conditional write contracts (2026-12-31)
+
+- S3 streaming `Fail`/`Skip` writers and native copies now request commit-time
+  create-if-absent conditions, including multipart completion. Explicit overwrite
+  remains intentional. Added loopback race/conflict and multipart cleanup tests.
+- OpenDAL writers attempt upload abort after failed commit and report both errors
+  if cleanup fails. S3 managed placement stays blocked pending endpoint validation;
+  other cloud conditional-create contracts remain open.
+
 ### Legacy move source checks (2026-12-31)
 
 - Cross-provider moves now capture source identity/version metadata before copy,

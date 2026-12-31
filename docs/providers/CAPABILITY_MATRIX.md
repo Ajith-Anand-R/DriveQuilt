@@ -6,6 +6,10 @@ report false and are blocked by Manage Copies, even when ordinary writing is
 available. Their conditional-create commits need implementation and contract
 verification before this restriction can be removed. This is distinct from
 native server-side copy support. Local filesystems without hard links fail safely.
+S3 legacy writer/native-copy requests now carry conditional-create options for
+`Fail`/`Skip`, with one-shot and multipart loopback contracts. Its managed-copy
+capability remains false until endpoint-specific validation; other adapters'
+legacy conditional-create contracts are still open.
 
 Distinguishes **implemented DriveQuilt behavior** from **confirmed OpenDAL `0.60.0` availability / planned phases**.
 
@@ -18,7 +22,7 @@ Distinguishes **implemented DriveQuilt behavior** from **confirmed OpenDAL `0.60
 | WebDAV | OpenDAL `services-webdav` | HTTP Basic + OS keyring | R/W | Server-dep. | Server-dep. | No (std PUT) | Unknown (`RFC 4331` deferred) | No | **Implemented (Phase 2; mock-verified)** |
 | OneDrive | `services-onedrive` | OAuth2 PKCE | R/W | Yes (async) | Yes | Upload session | Yes (Graph) | Yes | Planned (Phase 8) |
 | Dropbox | `services-dropbox` | OAuth2 PKCE | R/W | Yes | Yes | Upload session | Yes (API) | Yes (`id:`) | Planned (Phase 8) |
-| S3 / R2 / B2 | `services-s3` / `services-b2` | Access key | R/W | Yes | Yes | Multipart | Provider-specific / No | No (key path) | Planned (Phase 8) |
+| S3 / R2 / B2 | OpenDAL `services-s3` | Access key | R/W | Yes | Yes | Multipart | No fixed quota; no fake capacity | No (key path / ETag) | **Implemented; mock-verified, live pending; conditional-create requests added, managed placement blocked** |
 | SFTP | `services-sftp` | SSH key / pwd | R/W | No (stream) | Yes | Offset write | Opt. ext. | No | Planned (Phase 8) |
 | SMB | Custom adapter | NTLM/Kerberos | R/W | Server-dep. | Yes | No | Yes (share) | No | Planned (Phase 8) |
 | HTTP | `services-http` | None / Header | **Read-only** | No | Server-dep. | No | No | No | Planned (Phase 8) |

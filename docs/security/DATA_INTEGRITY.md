@@ -35,6 +35,14 @@ placement until their commit guarantees are tested. This is not certification of
 all legacy cloud writes. No duplicate cleanup, source deletion, backup removal or
 storage reclamation is performed by these APIs.
 
+S3 legacy `Fail`/`Skip` streaming writes and native copies now request
+create-if-absent at the actual server commit, including multipart completion.
+No failed condition is retried as an unconditional overwrite. Failed OpenDAL
+writer close attempts abort; an abort error is reported alongside the commit
+error and may leave an incomplete remote session. The S3 managed-placement flag
+remains disabled pending endpoint-specific validation. Mock contracts do not
+establish that arbitrary compatible endpoints honor conditional headers.
+
 ## Legacy move source revalidation
 
 The transfer scheduler captures source metadata before copying. After destination
