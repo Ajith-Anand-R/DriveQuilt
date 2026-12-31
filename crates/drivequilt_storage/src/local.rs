@@ -243,6 +243,10 @@ impl StorageProvider for LocalFsProvider {
         self.capabilities
     }
 
+    fn native_local_root(&self) -> Option<&Path> {
+        Some(&self.canonical_root)
+    }
+
     async fn health(&self) -> ProviderHealth {
         let root = self.canonical_root.clone();
         match tokio::task::spawn_blocking(move || std::fs::metadata(&root)).await {
@@ -286,64 +290,94 @@ impl StorageProvider for LocalFsProvider {
 
     async fn list(&self, path: &ProviderPath) -> DriveQuiltResult<Vec<EntryMetadata>> {
         let os_path = self.resolve_and_guard(path)?;
-        match std::fs::symlink_metadata(&os_path) {
-            Ok(meta) if !meta.is_dir() => {
-                return Err(DriveQuiltError::NotADirectory {
-                    path: path.to_string(),
-                });
-            }
-            Ok(_) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Err(DriveQuiltError::NotFound {
-                    path: path.to_string(),
-                });
-            }
-            Err(err) => return Err(DriveQuiltError::io(format!("{}:{path}", self.id), &err)),
-        }
+        let provider_id = self.id.clone();
+        let parent_rel = path.as_str().to_owned();
+        let display_path = path.to_string();
 
-        let dir_key = path.as_opendal_dir();
-        let entries = self
-            .op
-            .list(&dir_key)
-            .await
-            .map_err(|e| map_error(self.id.as_str(), path.as_str(), &e))?;
-
-        let mut results = Vec::new();
-        for entry in entries {
-            let raw_path = entry.path().trim_matches('/');
-            // Skip self-directory entry and internal atomic staging directory.
-            if raw_path == path.as_str() {
-                continue;
-            }
-            if raw_path == ATOMIC_STAGE_DIR || raw_path.starts_with(&format!("{ATOMIC_STAGE_DIR}/"))
-            {
-                continue;
-            }
-            let Ok(child_path) = ProviderPath::parse(raw_path) else {
-                continue;
-            };
-            if child_path.is_root() {
-                continue;
-            }
-            let os_child = self.canonical_root.join(child_path.as_str());
-            let mut mapped = map_metadata(&child_path, entry.metadata());
-            if let Ok(os_meta) = std::fs::symlink_metadata(&os_child) {
-                if os_meta.file_type().is_symlink() {
-                    mapped.kind = EntryKind::Symlink;
-                    mapped.size_bytes = None;
-                } else if os_meta.is_dir() {
-                    mapped.kind = EntryKind::Directory;
-                    mapped.size_bytes = None;
-                } else {
-                    mapped.kind = EntryKind::File;
-                    mapped.size_bytes = Some(os_meta.len());
+        tokio::task::spawn_blocking(move || {
+            match std::fs::symlink_metadata(&os_path) {
+                Ok(meta) if !meta.is_dir() => {
+                    return Err(DriveQuiltError::NotADirectory { path: display_path });
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(DriveQuiltError::NotFound { path: display_path });
+                }
+                Err(err) => {
+                    return Err(DriveQuiltError::io(
+                        format!("{provider_id}:{display_path}"),
+                        &err,
+                    ));
                 }
             }
-            results.push(mapped);
-        }
 
-        results.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(results)
+            let native_entries =
+                drivequilt_native_ops::list_dir_all(&os_path).map_err(|err| match err {
+                    drivequilt_native_ops::NativeOpError::NotFound { .. } => {
+                        DriveQuiltError::NotFound {
+                            path: display_path.clone(),
+                        }
+                    }
+                    drivequilt_native_ops::NativeOpError::AccessDenied { .. } => {
+                        DriveQuiltError::PermissionDenied {
+                            path: display_path.clone(),
+                        }
+                    }
+                    other => {
+                        DriveQuiltError::Internal(format!("{provider_id}:{display_path}: {other}"))
+                    }
+                })?;
+
+            let mut results = Vec::with_capacity(native_entries.len());
+            for ne in native_entries {
+                if ne.name == ATOMIC_STAGE_DIR {
+                    continue;
+                }
+                let child_raw = if parent_rel.is_empty() {
+                    ne.name.clone()
+                } else {
+                    format!("{parent_rel}/{}", ne.name)
+                };
+                let Ok(child_path) = ProviderPath::parse(child_raw) else {
+                    continue;
+                };
+                let (kind, size_bytes) = if ne.is_reparse {
+                    (EntryKind::Symlink, None)
+                } else {
+                    match ne.kind {
+                        drivequilt_native_ops::NativeEntryKind::Directory => {
+                            (EntryKind::Directory, None)
+                        }
+                        drivequilt_native_ops::NativeEntryKind::File => {
+                            (EntryKind::File, Some(ne.size_bytes))
+                        }
+                        drivequilt_native_ops::NativeEntryKind::Symlink => {
+                            (EntryKind::Symlink, None)
+                        }
+                    }
+                };
+                let modified_at = ne.modified_ms.and_then(|ms| {
+                    time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok()
+                });
+                results.push(EntryMetadata {
+                    name: ne.name,
+                    path: child_path,
+                    kind,
+                    size_bytes,
+                    modified_at,
+                    content_type: None,
+                    etag: None,
+                    checksum: None,
+                    file_id: None,
+                    dir_id: None,
+                });
+            }
+
+            results.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok(results)
+        })
+        .await
+        .map_err(|err| DriveQuiltError::Internal(format!("list task failed: {err}")))?
     }
 
     async fn stat(&self, path: &ProviderPath) -> DriveQuiltResult<EntryMetadata> {

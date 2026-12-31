@@ -194,19 +194,30 @@ fn build_action_toolbar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message>
             .filter(|e| app.selected_paths.contains(&e.virtual_path))
             .cloned()
             .collect();
-        row![
-            badge(format!("{sel_count} selected"), t.accent, t.accent_soft),
-            if can_modify {
+        let batch_actions: Element<'_, Message> = if can_modify {
+            row![
+                components::secondary_btn(
+                    Icon::Folder,
+                    "Bulk Rename",
+                    dark,
+                    Some(Message::OpenBulkRename(selected_entries.clone())),
+                ),
                 components::danger_btn(
                     Icon::Trash,
                     "Delete",
                     dark,
                     false,
                     Some(Message::RequestDelete(selected_entries)),
-                )
-            } else {
-                space().width(0).into()
-            },
+                ),
+            ]
+            .spacing(6)
+            .into()
+        } else {
+            space().width(0).into()
+        };
+        row![
+            badge(format!("{sel_count} selected"), t.accent, t.accent_soft),
+            batch_actions,
             icon_btn(
                 Icon::Close,
                 "Clear Selection",
@@ -227,6 +238,16 @@ fn build_action_toolbar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message>
 
     let ctx_actions: Element<'_, Message> = if can_modify {
         row![
+            if app.last_rename_undo.is_some() {
+                components::secondary_btn(
+                    Icon::Retry,
+                    "Undo Rename",
+                    dark,
+                    Some(Message::UndoBulkRename),
+                )
+            } else {
+                space().width(0).into()
+            },
             components::secondary_btn(
                 Icon::FolderPlus,
                 "New Folder",
@@ -769,6 +790,15 @@ fn build_details_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> 
                 ]
                 .spacing(6),
             );
+
+            if !app.explorer_offline && entry.name.to_ascii_lowercase().ends_with(".zip") {
+                col = col.push(components::secondary_btn(
+                    Icon::FolderOpen,
+                    "Extract ZIP Here",
+                    dark,
+                    Some(Message::ExtractArchive(entry.virtual_path.clone())),
+                ));
+            }
 
             if crate::backend::is_streamable_media(&entry.name) {
                 let is_this_streaming = app

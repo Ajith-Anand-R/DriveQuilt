@@ -1423,39 +1423,7 @@ pub(crate) async fn create_virtual_dir(path: String) -> Result<String, String> {
     Ok(format!("Created folder {vp}"))
 }
 
-/// Safely deletes confirmed files or empty directories.
-pub(crate) async fn delete_virtual_entries(targets: Vec<(String, bool)>) -> Result<String, String> {
-    let (_cfg, registry, _) = load_runtime()?;
-    let mut deleted = 0usize;
-    let mut errors = Vec::new();
-    for (path, is_dir) in targets {
-        let vp = match VirtualPath::parse(&path) {
-            Ok(v) => v,
-            Err(e) => {
-                errors.push(e.to_string());
-                continue;
-            }
-        };
-        let (provider, rel) = match registry.resolve(&vp) {
-            Ok(r) => r,
-            Err(e) => {
-                errors.push(e.to_string());
-                continue;
-            }
-        };
-        let res = if is_dir {
-            provider.delete_empty_dir(&rel).await
-        } else {
-            provider.delete_file(&rel).await
-        };
-        match res {
-            Ok(()) => deleted += 1,
-            Err(e) => errors.push(format!("{path}: {e}")),
-        }
-    }
-    delete_result(deleted, &errors)
-}
-
+#[cfg(test)]
 fn delete_result(deleted: usize, errors: &[String]) -> Result<String, String> {
     if errors.is_empty() {
         Ok(format!("Deleted {deleted} item(s)."))

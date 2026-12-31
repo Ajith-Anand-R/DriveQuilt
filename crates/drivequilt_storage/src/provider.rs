@@ -42,6 +42,12 @@ pub trait StorageProvider: Send + Sync {
     /// Returns accurate capability flags supported by this instance.
     fn capabilities(&self) -> ProviderCapabilities;
 
+    /// Returns the validated canonical OS root directory when this provider is directly
+    /// backed by the local filesystem (enabling native `drivequilt_native_ops` fast paths).
+    fn native_local_root(&self) -> Option<&std::path::Path> {
+        None
+    }
+
     /// Checks live provider availability without mutating user data.
     async fn health(&self) -> ProviderHealth;
 

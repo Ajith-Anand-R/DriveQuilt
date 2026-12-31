@@ -503,6 +503,27 @@ impl TransferEngine {
             None
         };
 
+        // Unified Operation Manager fast path: when both endpoints are local filesystem
+        // providers and neither path is a symlink, delegate directly to `drivequilt_native_ops`
+        // (`CopyFile2` unbuffered/restartable/atomic-replace on Windows).
+        if job.op_kind != TransferOpKind::Move
+            && let Some(outcome) = self
+                .try_native_local_copy(
+                    source_provider.as_ref(),
+                    target_provider.as_ref(),
+                    &src_rel,
+                    &dst_rel,
+                    &dst_vp,
+                    opts,
+                    identity,
+                    cancel,
+                    progress_cb,
+                )
+                .await?
+        {
+            return Ok(outcome);
+        }
+
         let summary = copy_between_providers_checked(
             TransferEndpoint {
                 provider: source_provider.as_ref(),
@@ -577,6 +598,98 @@ impl TransferEngine {
         }
         let index_warning = (!warnings.is_empty()).then(|| warnings.join("; "));
         Ok((summary.bytes_transferred, digest_hex, index_warning))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn try_native_local_copy(
+        &self,
+        source_provider: &dyn StorageProvider,
+        target_provider: &dyn StorageProvider,
+        src_rel: &ProviderPath,
+        dst_rel: &ProviderPath,
+        dst_vp: &VirtualPath,
+        opts: &TransferOptions,
+        identity: Option<&str>,
+        cancel: &CancellationToken,
+        progress_cb: Option<&ProgressCallback>,
+    ) -> DriveQuiltResult<Option<(u64, Option<String>, Option<String>)>> {
+        let (Some(src_root), Some(dst_root)) = (
+            source_provider.native_local_root(),
+            target_provider.native_local_root(),
+        ) else {
+            return Ok(None);
+        };
+        let src_os = join_provider_path(src_root, src_rel);
+        let dst_os = join_provider_path(dst_root, dst_rel);
+        let src_safe = src_os.starts_with(src_root)
+            && !src_rel.as_str().contains(".drivequilt-stage")
+            && std::fs::symlink_metadata(&src_os)
+                .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink());
+        let dst_parent_safe = dst_os.parent().is_some_and(|p| p.starts_with(dst_root))
+            && !dst_rel.as_str().contains(".drivequilt-stage");
+        let dst_is_link =
+            std::fs::symlink_metadata(&dst_os).is_ok_and(|m| m.file_type().is_symlink());
+        let distinct =
+            source_provider.descriptor().id != target_provider.descriptor().id || src_os != dst_os;
+        if !(src_safe && dst_parent_safe && !dst_is_link && distinct) {
+            return Ok(None);
+        }
+
+        let conflict = match opts.overwrite {
+            OverwritePolicy::Fail => drivequilt_native_ops::ConflictPolicy::Fail,
+            OverwritePolicy::Skip => drivequilt_native_ops::ConflictPolicy::Skip,
+            OverwritePolicy::Overwrite => drivequilt_native_ops::ConflictPolicy::Replace,
+        };
+        let verify = if opts.verify_blake3 || identity.is_some() {
+            drivequilt_native_ops::VerifyMode::FullBlake3
+        } else {
+            drivequilt_native_ops::VerifyMode::Quick
+        };
+        let native_opts = drivequilt_native_ops::CopyOptions {
+            conflict,
+            verify,
+            threads: 2,
+            expected_blake3: identity.and_then(parse_blake3_hex),
+        };
+        let ctrl = drivequilt_native_ops::OpControl::new();
+        if cancel.is_cancelled() {
+            ctrl.request_cancel();
+        }
+        let ctrl_bridge = Arc::clone(&ctrl);
+        let cancel_watch = cancel.clone();
+        let watcher = tokio::spawn(async move {
+            cancel_watch.cancelled().await;
+            ctrl_bridge.request_cancel();
+        });
+        let cb_opt = progress_cb.cloned();
+        let native_res = tokio::task::spawn_blocking(move || {
+            let progress_adapter = cb_opt.as_ref().map(|cb| {
+                let cb_ref = Arc::clone(cb);
+                move |p: drivequilt_native_ops::OpProgress| {
+                    cb_ref(TransferProgress {
+                        bytes_transferred: p.bytes_done,
+                        total_bytes: (p.bytes_total > 0).then_some(p.bytes_total),
+                    });
+                }
+            });
+            let pf: Option<drivequilt_native_ops::ProgressFn<'_>> = progress_adapter
+                .as_ref()
+                .map(|f| f as drivequilt_native_ops::ProgressFn<'_>);
+            drivequilt_native_ops::copy_file(&src_os, &dst_os, &native_opts, &ctrl, pf)
+        })
+        .await
+        .map_err(|e| DriveQuiltError::Internal(format!("native copy task failed: {e}")))?;
+        watcher.abort();
+        let copied = native_res.map_err(|err| map_native_op_error(err, dst_vp))?;
+        let index_warning = if !copied.skipped
+            && let Some(ref hex) = copied.blake3_hex
+        {
+            self.register_completed_destination(target_provider, dst_rel, copied.bytes, hex)
+                .await
+        } else {
+            None
+        };
+        Ok(Some((copied.bytes, copied.blake3_hex, index_warning)))
     }
 
     async fn run_upload_job(
@@ -906,6 +1019,57 @@ const fn is_retryable_error(err: &DriveQuiltError) -> bool {
             | DriveQuiltError::ProviderUnavailable { .. }
             | DriveQuiltError::Io { .. }
     )
+}
+
+fn join_provider_path(root: &Path, rel: &ProviderPath) -> std::path::PathBuf {
+    let mut out = root.to_path_buf();
+    for seg in rel.segments() {
+        out.push(seg);
+    }
+    out
+}
+
+fn parse_blake3_hex(hex: &str) -> Option<[u8; 32]> {
+    if hex.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+fn map_native_op_error(
+    err: drivequilt_native_ops::NativeOpError,
+    _dst_vp: &VirtualPath,
+) -> DriveQuiltError {
+    match err {
+        drivequilt_native_ops::NativeOpError::Cancelled => DriveQuiltError::TransferCancelled {
+            bytes_transferred: 0,
+        },
+        drivequilt_native_ops::NativeOpError::AlreadyExists { path } => {
+            DriveQuiltError::AlreadyExists {
+                path: path.display().to_string(),
+            }
+        }
+        drivequilt_native_ops::NativeOpError::NotFound { path } => DriveQuiltError::NotFound {
+            path: path.display().to_string(),
+        },
+        drivequilt_native_ops::NativeOpError::AccessDenied { path } => {
+            DriveQuiltError::PermissionDenied {
+                path: path.display().to_string(),
+            }
+        }
+        drivequilt_native_ops::NativeOpError::VerificationFailed { path, reason } => {
+            DriveQuiltError::IntegrityMismatch {
+                path: path.display().to_string(),
+                expected: "matching BLAKE3 digest".to_owned(),
+                actual: reason,
+            }
+        }
+        other => DriveQuiltError::Internal(other.to_string()),
+    }
 }
 
 pub(crate) fn now_epoch_ms() -> i64 {

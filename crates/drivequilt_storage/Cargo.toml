@@ -19,6 +19,7 @@ bytes.workspace = true
 futures.workspace = true
 drivequilt_auth.workspace = true
 drivequilt_core.workspace = true
+drivequilt_native_ops.workspace = true
 fs4.workspace = true
 opendal.workspace = true
 rand.workspace = true

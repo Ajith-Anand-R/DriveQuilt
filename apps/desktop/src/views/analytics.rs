@@ -40,6 +40,16 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
         ]
         .spacing(2)
         .width(Length::Fill),
+        components::secondary_btn(
+            Icon::HardDrive,
+            if app.native_analysis_loading {
+                "Analyzing…"
+            } else {
+                "Native Disk Scan"
+            },
+            dark,
+            (!app.native_analysis_loading).then_some(Message::RunNativeAnalysis),
+        ),
         components::primary_btn(Icon::Refresh, "Re-index All", dark, Some(Message::IndexAll)),
     ]
     .spacing(SP_SM)
@@ -240,10 +250,11 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
     }
 
     let runs_card = card(runs_col, dark).width(Length::Fill);
+    let native_panel = build_native_analysis_panel(app, dark);
 
     components::slim_scroll(
         container(
-            column![header, kpis, middle, lower, runs_card]
+            column![header, kpis, native_panel, middle, lower, runs_card]
                 .spacing(SP_LG)
                 .width(Length::Fill),
         )
@@ -397,4 +408,198 @@ fn build_distribution_card<'a>(
     }
 
     card(col, dark).width(Length::Fill).into()
+}
+
+#[allow(clippy::too_many_lines)]
+fn build_native_analysis_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
+    let t = theme::tokens(dark);
+    let mut header = row![
+        column![
+            text("Native Disk Analyzer & Treemap")
+                .size(FS_HEADING)
+                .color(t.text_primary),
+            text("Powered by Glint NTFS/USN index + RustyFiles squarified treemap (no admin required).")
+                .size(FS_MICRO)
+                .color(t.text_muted),
+        ]
+        .spacing(2)
+        .width(Length::Fill),
+        components::secondary_btn(
+            Icon::HardDrive,
+            if app.native_analysis_loading {
+                "Scanning…"
+            } else {
+                "Scan Local Folder"
+            },
+            dark,
+            (!app.native_analysis_loading).then_some(Message::RunNativeAnalysis),
+        ),
+    ]
+    .align_y(Alignment::Center);
+
+    let Some(res) = &app.native_analysis else {
+        if app.native_analysis_loading {
+            return card(
+                column![header, h_divider(dark), components::skeleton_rows(4, dark)].spacing(SP_SM),
+                dark,
+            )
+            .width(Length::Fill)
+            .into();
+        }
+        return card(
+            column![
+                header,
+                h_divider(dark),
+                text("Click 'Scan Local Folder' to measure real folder sizes, largest files, file-type distribution, and interactive treemap tiles.")
+                    .size(FS_SMALL)
+                    .color(t.text_muted),
+            ]
+            .spacing(SP_SM),
+            dark,
+        )
+        .width(Length::Fill)
+        .into();
+    };
+
+    #[allow(clippy::cast_precision_loss)]
+    let idx_ms = res.index_elapsed_us as f64 / 1000.0;
+    #[allow(clippy::cast_precision_loss)]
+    let analysis_ms = res.report.elapsed_us as f64 / 1000.0;
+    header = header.push(space().width(6));
+    header = header.push(badge(
+        format!("{} · {idx_ms:.1} ms", res.index_backend),
+        t.accent,
+        t.accent_soft,
+    ));
+
+    let mut content = column![header, h_divider(dark)].spacing(SP_SM);
+    if let Some(ref reason) = res.fallback_reason {
+        content = content.push(components::callout_banner(
+            Icon::Info,
+            reason,
+            t.info,
+            t.info_soft,
+        ));
+    }
+
+    content = content.push(
+        row![
+            text(format!("Root: {}", res.report.root.display()))
+                .size(FS_CAPTION)
+                .color(t.text_secondary)
+                .width(Length::Fill),
+            text(format!(
+                "{} entries · {} ({analysis_ms:.1} ms scan)",
+                res.indexed_entries,
+                format_bytes(res.report.total_bytes),
+            ))
+            .size(FS_MICRO)
+            .color(t.text_muted),
+        ]
+        .align_y(Alignment::Center),
+    );
+
+    if let Some(ref vol) = res.report.volume {
+        #[allow(clippy::cast_precision_loss)]
+        let ratio = (vol.used_pct as f32 / 100.0).clamp(0.0, 1.0);
+        content = content.push(
+            column![
+                row![
+                    text("Volume Utilization")
+                        .size(FS_CAPTION)
+                        .color(t.text_secondary)
+                        .width(Length::Fill),
+                    text(format!(
+                        "{} used / {} total ({}%)",
+                        format_bytes(vol.used_bytes),
+                        format_bytes(vol.total_bytes),
+                        vol.used_pct
+                    ))
+                    .size(FS_MICRO)
+                    .color(t.text_muted),
+                ],
+                charts::mini_capacity_bar(ratio, t.accent, dark),
+            ]
+            .spacing(4),
+        );
+    }
+
+    // Squarified treemap strip (proportional visual blocks using RustyFiles `squarify`)
+    if !res.treemap_tiles.is_empty() {
+        let total = res.report.total_bytes.max(1);
+        let mut tiles_row = row![].spacing(4).width(Length::Fill);
+        for (i, tile) in res.treemap_tiles.iter().take(8).enumerate() {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let weight = ((tile.bytes.saturating_mul(100)) / total).max(4) as u16;
+            let color = CAT_COLORS[i % CAT_COLORS.len()];
+            tiles_row = tiles_row.push(
+                container(
+                    column![
+                        text(&tile.name)
+                            .size(FS_MICRO)
+                            .wrapping(text::Wrapping::None)
+                            .color(Color::WHITE),
+                        text(format_bytes(tile.bytes))
+                            .size(FS_MICRO)
+                            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.85)),
+                    ]
+                    .spacing(1),
+                )
+                .width(Length::FillPortion(weight))
+                .height(64)
+                .padding([6, 8])
+                .style(theme::flat_surface(color, Color::TRANSPARENT, 6.0)),
+            );
+        }
+        content = content.push(tiles_row);
+    }
+
+    // Top folders & largest files side by side
+    let mut folders_col =
+        column![text("Top Folders").size(FS_CAPTION).color(t.text_primary),].spacing(4);
+    for f in res.report.children.iter().take(6) {
+        folders_col = folders_col.push(
+            row![
+                text(&f.name)
+                    .size(FS_MICRO)
+                    .color(t.text_secondary)
+                    .width(Length::Fill),
+                text(format!("{}%", f.share_pct))
+                    .size(FS_MICRO)
+                    .color(t.text_muted)
+                    .width(36),
+                text(format_bytes(f.bytes))
+                    .size(FS_MICRO)
+                    .color(t.text_primary),
+            ]
+            .spacing(SP_SM),
+        );
+    }
+
+    let mut largest_col =
+        column![text("Largest Files").size(FS_CAPTION).color(t.text_primary),].spacing(4);
+    for lf in res.report.largest_files.iter().take(6) {
+        largest_col = largest_col.push(
+            row![
+                text(&lf.name)
+                    .size(FS_MICRO)
+                    .color(t.text_secondary)
+                    .width(Length::Fill),
+                text(format_bytes(lf.size_bytes))
+                    .size(FS_MICRO)
+                    .color(t.text_primary),
+            ]
+            .spacing(SP_SM),
+        );
+    }
+
+    content = content.push(
+        row![
+            container(folders_col).width(Length::Fill),
+            container(largest_col).width(Length::Fill),
+        ]
+        .spacing(SP_LG),
+    );
+
+    card(content, dark).width(Length::Fill).into()
 }

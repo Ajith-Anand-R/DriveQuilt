@@ -2,6 +2,7 @@
 //! top toolbar, active content screen, status footer, and floating overlays.
 
 mod analytics;
+pub(crate) mod bulk_rename;
 mod dashboard;
 mod duplicates;
 mod explorer;
@@ -113,6 +114,10 @@ pub(crate) fn view(app: &DriveQuiltApp) -> Element<'_, Message> {
 
     if app.create_sync_modal {
         layers.push(sync::create_sync_modal_overlay(app, dark));
+    }
+
+    if app.bulk_rename.open {
+        layers.push(bulk_rename::modal_overlay(app, dark));
     }
 
     if let Some(warning) = &app.duplicates.pending_upload_warning {
@@ -766,26 +771,58 @@ fn build_toast_stack(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
 
 fn build_confirm_modal(dialog: &ConfirmDialog, dark: bool) -> Element<'_, Message> {
     let t = theme::tokens(dark);
-    let (title, subtitle, body, confirm_label) = match dialog {
-        ConfirmDialog::DeleteEntries(entries) => {
-            let body = if entries.len() == 1 {
-                format!(
-                    "Permanently delete '{}' from its storage provider? This action cannot be undone.",
-                    entries[0].virtual_path
-                )
-            } else {
-                format!(
-                    "Permanently delete {} selected items from their storage provider? This action cannot be undone.",
-                    entries.len()
-                )
-            };
-            (
-                "Confirm Deletion",
-                "Irreversible storage operation",
-                body,
-                "Delete Permanently",
+    if let ConfirmDialog::DeleteEntries(entries) = dialog {
+        let body = if entries.len() == 1 {
+            format!(
+                "Delete '{}'? Choose Move to Recycle Bin (recoverable on Windows local drives) or Delete Permanently.",
+                entries[0].virtual_path
             )
-        }
+        } else {
+            format!(
+                "Delete {} selected items? Choose Move to Recycle Bin (recoverable on Windows local drives) or Delete Permanently.",
+                entries.len()
+            )
+        };
+        let content = column![
+            components::modal_header(
+                Icon::AlertTriangle,
+                "Confirm Deletion",
+                "Recoverable Recycle Bin or parallel permanent delete",
+                Message::CancelConfirm,
+                dark,
+            ),
+            h_divider(dark),
+            text(body).size(FS_BODY).color(t.text_secondary),
+            row![
+                space().width(Length::Fill),
+                components::secondary_btn(
+                    Icon::Close,
+                    "Cancel",
+                    dark,
+                    Some(Message::CancelConfirm)
+                ),
+                components::secondary_btn(
+                    Icon::Trash,
+                    "Move to Recycle Bin",
+                    dark,
+                    Some(Message::ExecuteDeleteRecycle),
+                ),
+                components::danger_btn(
+                    Icon::Trash,
+                    "Delete Permanently",
+                    dark,
+                    true,
+                    Some(Message::ExecuteConfirm),
+                ),
+            ]
+            .spacing(SP_SM),
+        ]
+        .spacing(SP_MD);
+        return components::modal_overlay(content.into(), 560.0, Message::CancelConfirm, dark);
+    }
+
+    let (title, subtitle, body, confirm_label) = match dialog {
+        ConfirmDialog::DeleteEntries(_) => unreachable!(),
         ConfirmDialog::RemoveProvider { id, name } => (
             "Disconnect Storage Account",
             "Non-destructive account removal",

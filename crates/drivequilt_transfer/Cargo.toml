@@ -16,6 +16,7 @@ workspace = true
 backon.workspace = true
 drivequilt_core.workspace = true
 drivequilt_metadata.workspace = true
+drivequilt_native_ops.workspace = true
 drivequilt_storage.workspace = true
 serde.workspace = true
 tokio.workspace = true

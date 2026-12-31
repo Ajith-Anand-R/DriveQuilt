@@ -14,6 +14,7 @@ mod components;
 mod copy_backend;
 mod format;
 mod icons;
+mod native_backend;
 mod pool_backend;
 mod state;
 mod sync_backend;

@@ -56,9 +56,19 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
     .padding([8, 12])
     .style(theme::card_style(dark));
 
-    let mut chips = row![text("Filters:").size(FS_CAPTION).color(t.text_muted),]
-        .spacing(6)
-        .align_y(Alignment::Center);
+    let mut chips = row![
+        text("Filters:").size(FS_CAPTION).color(t.text_muted),
+        button(text("Typo-Tolerant").size(FS_MICRO))
+            .padding([5, 10])
+            .style(theme::btn_chip(dark, app.search_typo_tolerant))
+            .on_press(Message::ToggleSearchTypoTolerant),
+        button(text("Content Search").size(FS_MICRO))
+            .padding([5, 10])
+            .style(theme::btn_chip(dark, app.search_content_mode))
+            .on_press(Message::ToggleSearchContentMode),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
     for (label, token) in QUICK_FILTERS {
         let active = app.search_query.contains(token);
         chips = chips.push(
@@ -73,6 +83,54 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
         card(components::skeleton_rows(6, dark), dark)
             .width(Length::Fill)
             .into()
+    } else if app.search_content_mode && !app.content_search_hits.is_empty() {
+        let mut list = column![
+            row![
+                text(format!(
+                    "{} content match(es)",
+                    app.content_search_hits.len()
+                ))
+                .size(FS_CAPTION)
+                .color(t.text_primary)
+                .width(Length::Fill),
+                badge("Pure-Rust memchr", t.accent, t.accent_soft),
+            ]
+            .align_y(Alignment::Center),
+            h_divider(dark),
+        ]
+        .spacing(4);
+        for hit in &app.content_search_hits {
+            let name = hit
+                .path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            list = list.push(
+                container(
+                    column![
+                        row![
+                            text(name).size(FS_SMALL).color(t.text_primary),
+                            badge(format!("Line {}", hit.line_number), t.info, t.info_soft),
+                            space().width(Length::Fill),
+                        ]
+                        .spacing(SP_SM)
+                        .align_y(Alignment::Center),
+                        text(&hit.line_preview)
+                            .size(FS_MICRO)
+                            .font(iced::Font::MONOSPACE)
+                            .color(t.text_secondary),
+                    ]
+                    .spacing(2),
+                )
+                .width(Length::Fill)
+                .padding([6, 8])
+                .style(theme::flat_surface(
+                    t.surface_subtle,
+                    t.border_subtle,
+                    R_SM,
+                )),
+            );
+        }
+        card(list, dark).width(Length::Fill).into()
     } else if let Some(out) = &app.search_outcome {
         #[allow(clippy::cast_precision_loss)]
         let ms = out.elapsed_us as f64 / 1000.0;

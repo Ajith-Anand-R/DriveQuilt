@@ -477,6 +477,20 @@ pub(crate) struct DriveQuiltApp {
     pub(crate) rename_input: String,
     /// Active loopback-only media streaming session (stopped on Cancel/Close).
     pub(crate) active_stream: Option<backend::ActiveStream>,
+    /// Interactive bulk rename modal state.
+    pub(crate) bulk_rename: crate::views::bulk_rename::BulkRenameState,
+    /// Last completed bulk rename pairs for one-click undo.
+    pub(crate) last_rename_undo: Option<Vec<drivequilt_native_ops::RenameUndoPair>>,
+    /// Typo-tolerant filename matching toggle (Glint edit budget).
+    pub(crate) search_typo_tolerant: bool,
+    /// Pure-Rust content search toggle (replaces external `rg`).
+    pub(crate) search_content_mode: bool,
+    /// Content search matches returned by `drivequilt_search::search_content`.
+    pub(crate) content_search_hits: Vec<drivequilt_search::ContentMatch>,
+    /// Latest native disk analysis & treemap snapshot.
+    pub(crate) native_analysis: Option<crate::native_backend::NativeAnalysisResult>,
+    /// Native disk analysis loading flag.
+    pub(crate) native_analysis_loading: bool,
 }
 
 impl DriveQuiltApp {
@@ -548,6 +562,7 @@ impl DriveQuiltApp {
 }
 
 impl Default for DriveQuiltApp {
+    #[allow(clippy::too_many_lines)]
     fn default() -> Self {
         let prefs = backend::load_ui_prefs();
         Self {
@@ -665,6 +680,13 @@ impl Default for DriveQuiltApp {
             vault_recovery_once: None,
             rename_input: String::new(),
             active_stream: None,
+            bulk_rename: crate::views::bulk_rename::BulkRenameState::default(),
+            last_rename_undo: None,
+            search_typo_tolerant: true,
+            search_content_mode: false,
+            content_search_hits: Vec::new(),
+            native_analysis: None,
+            native_analysis_loading: false,
         }
     }
 }
@@ -747,6 +769,28 @@ pub(crate) enum Message {
     QueueCopyPlacement,
     CopyPlacementQueued(u64, Result<usize, String>),
     RequestDelete(Vec<ExplorerEntry>),
+    ExecuteDeleteRecycle,
+    OpenBulkRename(Vec<ExplorerEntry>),
+    CloseBulkRename,
+    BulkRenameModeChanged(crate::views::bulk_rename::BulkRenameModeKind),
+    BulkRenameFindChanged(String),
+    BulkRenameReplaceChanged(String),
+    BulkRenameToggleIgnoreCase(bool),
+    BulkRenameToggleRegex(bool),
+    BulkRenameToggleIncludeExt(bool),
+    BulkRenamePatternChanged(String),
+    BulkRenamePrefixChanged(String),
+    BulkRenameSuffixChanged(String),
+    BulkRenameCaseChanged(crate::views::bulk_rename::CaseKindOption),
+    ApplyBulkRename,
+    BulkRenameDone(Result<(String, Vec<drivequilt_native_ops::RenameUndoPair>), String>),
+    UndoBulkRename,
+    ExtractArchive(String),
+    RunNativeAnalysis,
+    NativeAnalysisLoaded(Result<crate::native_backend::NativeAnalysisResult, String>),
+    ToggleSearchTypoTolerant,
+    ToggleSearchContentMode,
+    ContentSearchLoaded(Result<Vec<drivequilt_search::ContentMatch>, String>),
 
     // Search
     SearchQueryChanged(String),
@@ -1732,6 +1776,207 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
             set_status(app, msg.clone(), false, false);
             push_notice(app, NoticeSeverity::Info, msg)
         }
+        Message::ExecuteDeleteRecycle => {
+            let Some(ConfirmDialog::DeleteEntries(entries)) = app.confirm_dialog.take() else {
+                return Task::none();
+            };
+            app.selected_paths.clear();
+            app.active_entry = None;
+            app.file_preview = None;
+            let targets: Vec<(String, bool)> = entries
+                .into_iter()
+                .map(|e| (e.virtual_path, e.is_dir))
+                .collect();
+            set_status(
+                app,
+                format!("Moving {} item(s) to Recycle Bin…", targets.len()),
+                false,
+                true,
+            );
+            Task::perform(
+                crate::native_backend::delete_entries_smart(targets, true),
+                Message::ActionDone,
+            )
+        }
+        Message::OpenBulkRename(entries) => {
+            let existing_siblings: Vec<String> = app
+                .explorer_entries
+                .iter()
+                .filter(|e| !entries.iter().any(|s| s.virtual_path == e.virtual_path))
+                .map(|e| e.name.clone())
+                .collect();
+            let items: Vec<drivequilt_native_ops::RenameItem> = entries
+                .iter()
+                .map(|e| {
+                    drivequilt_native_ops::RenameItem::new(
+                        e.name.clone(),
+                        e.is_dir,
+                        e.modified_at.unwrap_or(0),
+                    )
+                })
+                .collect();
+            app.bulk_rename = crate::views::bulk_rename::BulkRenameState {
+                open: true,
+                dir_virtual_path: app.current_path.clone(),
+                items,
+                existing_siblings,
+                ..crate::views::bulk_rename::BulkRenameState::default()
+            };
+            Task::none()
+        }
+        Message::CloseBulkRename => {
+            app.bulk_rename.open = false;
+            Task::none()
+        }
+        Message::BulkRenameModeChanged(m) => {
+            app.bulk_rename.mode_kind = m;
+            Task::none()
+        }
+        Message::BulkRenameFindChanged(v) => {
+            app.bulk_rename.find = v;
+            Task::none()
+        }
+        Message::BulkRenameReplaceChanged(v) => {
+            app.bulk_rename.replace = v;
+            Task::none()
+        }
+        Message::BulkRenameToggleIgnoreCase(v) => {
+            app.bulk_rename.flags.case_insensitive = v;
+            Task::none()
+        }
+        Message::BulkRenameToggleRegex(v) => {
+            app.bulk_rename.flags.use_regex = v;
+            Task::none()
+        }
+        Message::BulkRenameToggleIncludeExt(v) => {
+            app.bulk_rename.flags.include_ext = v;
+            Task::none()
+        }
+        Message::BulkRenamePatternChanged(v) => {
+            app.bulk_rename.pattern = v;
+            Task::none()
+        }
+        Message::BulkRenamePrefixChanged(v) => {
+            app.bulk_rename.prefix = v;
+            Task::none()
+        }
+        Message::BulkRenameSuffixChanged(v) => {
+            app.bulk_rename.suffix = v;
+            Task::none()
+        }
+        Message::BulkRenameCaseChanged(c) => {
+            app.bulk_rename.case_kind = c;
+            Task::none()
+        }
+        Message::ApplyBulkRename => {
+            let preview = app.bulk_rename.preview();
+            let mut pairs = Vec::new();
+            for (old, res) in preview {
+                match res {
+                    Ok(new) => pairs.push((old, new)),
+                    Err(e) => {
+                        return push_notice(
+                            app,
+                            NoticeSeverity::Error,
+                            format!("Rename error: {e}"),
+                        );
+                    }
+                }
+            }
+            app.bulk_rename.busy = true;
+            let dir_vp = app.bulk_rename.dir_virtual_path.clone();
+            Task::perform(
+                crate::native_backend::execute_bulk_rename(dir_vp, pairs),
+                Message::BulkRenameDone,
+            )
+        }
+        Message::BulkRenameDone(res) => {
+            app.bulk_rename.busy = false;
+            match res {
+                Ok((msg, undo)) => {
+                    app.bulk_rename.open = false;
+                    app.last_rename_undo = (!undo.is_empty()).then_some(undo);
+                    app.selected_paths.clear();
+                    set_status(app, msg.clone(), false, false);
+                    let notice = push_notice(app, NoticeSeverity::Success, msg);
+                    let refresh = navigate_to(app, app.current_path.clone());
+                    Task::batch([notice, refresh])
+                }
+                Err(err) => {
+                    set_status(app, err.clone(), true, false);
+                    push_notice(app, NoticeSeverity::Error, err)
+                }
+            }
+        }
+        Message::UndoBulkRename => {
+            let Some(pairs) = app.last_rename_undo.take() else {
+                return Task::none();
+            };
+            set_status(app, "Undoing last bulk rename…", false, true);
+            Task::perform(
+                crate::native_backend::execute_undo_rename(pairs),
+                Message::ActionDone,
+            )
+        }
+        Message::ExtractArchive(vp) => {
+            set_status(app, format!("Extracting '{vp}'…"), false, true);
+            Task::perform(
+                crate::native_backend::extract_local_archive(vp),
+                Message::ActionDone,
+            )
+        }
+        Message::RunNativeAnalysis => {
+            app.native_analysis_loading = true;
+            set_status(app, "Running native disk & treemap scan…", false, true);
+            Task::perform(
+                crate::native_backend::run_native_storage_analysis(None),
+                Message::NativeAnalysisLoaded,
+            )
+        }
+        Message::NativeAnalysisLoaded(res) => {
+            app.native_analysis_loading = false;
+            match res {
+                Ok(data) => {
+                    #[allow(clippy::cast_precision_loss)]
+                    let ms = data.index_elapsed_us as f64 / 1000.0;
+                    let msg = format!(
+                        "Analyzed {} entries with {} in {ms:.1} ms.",
+                        data.indexed_entries, data.index_backend,
+                    );
+                    app.native_analysis = Some(data);
+                    set_status(app, msg.clone(), false, false);
+                    push_notice(app, NoticeSeverity::Success, msg)
+                }
+                Err(err) => {
+                    set_status(app, err.clone(), true, false);
+                    push_notice(app, NoticeSeverity::Error, err)
+                }
+            }
+        }
+        Message::ToggleSearchTypoTolerant => {
+            app.search_typo_tolerant = !app.search_typo_tolerant;
+            Task::none()
+        }
+        Message::ToggleSearchContentMode => {
+            app.search_content_mode = !app.search_content_mode;
+            app.content_search_hits.clear();
+            Task::none()
+        }
+        Message::ContentSearchLoaded(res) => {
+            app.search_loading = false;
+            match res {
+                Ok(hits) => {
+                    let n = hits.len();
+                    app.content_search_hits = hits;
+                    set_status(app, format!("Found {n} content match(es)."), false, false);
+                }
+                Err(err) => {
+                    set_status(app, err.clone(), true, false);
+                    return push_notice(app, NoticeSeverity::Error, err);
+                }
+            }
+            Task::none()
+        }
         Message::NavigateTo(_)
         | Message::NavigateBack
         | Message::NavigateForward
@@ -1835,8 +2080,25 @@ fn handle_key(app: &mut DriveQuiltApp, key: &Key) -> Task<Message> {
         app.connect_modal = None;
         app.create_pool_modal = false;
         app.create_sync_modal = false;
+        app.bulk_rename.open = false;
         app.new_folder_open = false;
         return Task::none();
+    }
+
+    if matches!(key, Key::Named(keyboard::key::Named::F5)) {
+        return update(app, Message::RefreshAll);
+    }
+
+    if app.modifiers.alt() && app.active_tab == NavTab::Files {
+        if matches!(key, Key::Named(keyboard::key::Named::ArrowLeft)) {
+            return update(app, Message::NavigateBack);
+        }
+        if matches!(key, Key::Named(keyboard::key::Named::ArrowRight)) {
+            return update(app, Message::NavigateForward);
+        }
+        if matches!(key, Key::Named(keyboard::key::Named::ArrowUp)) {
+            return update(app, Message::NavigateUp);
+        }
     }
 
     let ctrl = app.modifiers.control() || app.modifiers.logo();
@@ -2511,8 +2773,29 @@ fn handle_search(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
             app.search_offset = 0;
             app.search_loading = true;
             let q = app.search_query.clone();
-            set_status(app, "Searching metadata index…", false, true);
-            Task::perform(backend::run_search(q, 0), Message::SearchLoaded)
+            if app.search_content_mode {
+                set_status(app, "Searching file contents (pure-Rust)…", false, true);
+                Task::perform(
+                    crate::native_backend::run_local_content_search(q),
+                    Message::ContentSearchLoaded,
+                )
+            } else {
+                app.content_search_hits.clear();
+                let typo = app.search_typo_tolerant;
+                set_status(app, "Searching index…", false, true);
+                Task::perform(
+                    crate::native_backend::run_search_ranked(q, 0, typo),
+                    |res| {
+                        Message::SearchLoaded(res.map(|(hits, has_more, elapsed_us)| {
+                            SearchOutcome {
+                                hits,
+                                has_more,
+                                elapsed_us,
+                            }
+                        }))
+                    },
+                )
+            }
         }
         Message::SearchPageOffset(offset) => {
             app.search_offset = offset;
@@ -2690,7 +2973,7 @@ fn handle_accounts(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
                         true,
                     );
                     Task::perform(
-                        backend::delete_virtual_entries(targets),
+                        crate::native_backend::delete_entries_smart(targets, false),
                         Message::ActionDone,
                     )
                 }
