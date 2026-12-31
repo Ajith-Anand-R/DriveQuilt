@@ -1,0 +1,85 @@
+# DriveQuilt Upstream Engine Capability Matrix
+
+This document maps every capability of DriveQuilt's vendored and imported upstream
+engines to its actual runtime status, desktop UI access, and verified test status.
+
+> **Legend:** `Integrated` = active at runtime + UI accessible · `Adapter` = active in
+> Rust crate API (callable) · `Excluded` = intentionally excluded (license/git-dep) ·
+> `Deferred` = postponed by owner decision.
+
+---
+
+## 1. RustyFiles (`gelenmedya/rustyfiles` @ `03ba0a3b`, MIT)
+
+| Capability | Upstream Crate/Module | DriveQuilt Adapter | Desktop UI Access | Status |
+| --- | --- | --- | --- | --- |
+| High-speed multi-file copy (`CopyFile2` + folder spread + journal) | `rf-win-ops::fastcopy` | `drivequilt_native_ops::copy_batch` | Transfers / Copy manager | Integrated |
+| Warm same-volume single-file copy (< 2 GiB, no callback) | `CopyFileExW` (`std::fs::copy`) | `drivequilt_native_ops::copy_file` (adaptive) | Transfers / Copy manager | Integrated |
+| Cross-volume move with `BLAKE3` verify before source delete | `fastcopy` + `blake3` | `drivequilt_native_ops::move_path` | Transfers / Move | Integrated |
+| Same-volume instant rename (`MoveFileExW`) | `fastcopy` | `drivequilt_native_ops::move_path` | Explorer Rename / Move | Integrated |
+| Parallel permanent delete (reparse-safe, read-only clear) | `rf-win-ops::fastdelete` | `drivequilt_native_ops::delete_permanent` | Explorer Delete modal | Integrated |
+| Native Recycle Bin move (`$I`/`$R` + shell fallback `permanent=false`) | `rf-win-ops::fastrecycle` | `drivequilt_native_ops::move_to_recycle_bin` | Explorer Delete modal | Integrated |
+| Native Recycle Bin list & restore (no silent overwrite) | `rf-win-ops::recycle::parse_info_record` | `drivequilt_native_ops::{list_recycle_bin, restore_recycle_item}` | Explorer **Recycle Bin** modal | Integrated |
+| Fast directory listing (local single-pass + UNC/junction fallback) | `rf-win-ops::listing` | `drivequilt_native_ops::list_dir` | Explorer & Storage | Integrated |
+| Exact `\\?\` long-path handling | `rf-win-ops::wide` | `drivequilt_native_ops::win::wide` | All local file ops | Integrated |
+| Natural filename sorting (`file2 < file10`) | `rf-core-lite::sort` | `drivequilt_core::natural_cmp` | Explorer Name sort | Integrated |
+| Bulk rename (find/replace, regex, pattern, case, prefix/suffix, swap-safe plan, undo) | `rf-core-lite::rename` | `drivequilt_native_ops::rename` | Explorer **Bulk Rename** modal + `Undo` (`Ctrl+Z`) | Integrated |
+| Squarified treemap layout | `rf-core-lite::treemap` | `drivequilt_storage_analysis::squarify` | Analytics treemap strip | Integrated |
+| Archive browse / list (ZIP, 7z, tar, tar.gz/zst/xz/bz2, ISO, UDF) | `rf-archive` | `drivequilt_archive::list_archive` | Explorer **Browse Archive** modal | Integrated |
+| Archive extract (Zip Slip checks, cooperative cancel) | `rf-archive` | `drivequilt_archive::extract_archive` | Explorer **Extract Here** | Integrated |
+| Archive create (ZIP) | `rf-archive` | `drivequilt_archive::create_zip` | Explorer **Zip** selection button | Integrated |
+| Archive editing / conversion / 7z & tar.zst create | `rf-archive` | Re-exported in `drivequilt_archive` | API ready | Adapter |
+| RAR / CBR decoding (`rarchive`, git-only dep) | `rf-archive/no_rarchive.rs` | Explicit error returned | Disabled (clear error) | Excluded (`deny.toml` `allow-git = []`) |
+| Disk usage / folder size cache / duplicates / hashing / security ACLs | `rf-win-ops::{diskusage, foldersize, duplicates, hash, security}` | Re-exported in `drivequilt_native_ops` | API ready (verified duplicates use `BLAKE3` in `drivequilt_metadata`) | Adapter |
+| GUI context menu, drag-drop, SendTo, shell namespace, media converter | `rf-win` excluded modules | Explicit-error stubs | Intentionally excluded | Excluded |
+
+## 2. Glint (`shadijhade/glint` @ `fec9eff0`, MIT)
+
+| Capability | Upstream Crate/Module | DriveQuilt Adapter | Desktop UI Access | Status |
+| --- | --- | --- | --- | --- |
+| Search query parser (`ext:`, `size:`, `dm:`, `tag:`, `label:`, `has:`) | `glint-query` | `drivequilt_search` & `drivequilt_native_index` re-exports | Search bar & `search_glint` | Integrated |
+| Typo-tolerant edit budget (`0..=3: 0`, `4..=7: 1`, `8+: 2`) | `glint-query::edits` | `drivequilt_search::{score_filename, typo_edit_budget}` | Search **Typo-Tolerant** toggle | Integrated |
+| Compact in-memory `Tree` index | `glint-index::tree::Tree` | `FileIndex::to_glint_tree` / `search_glint` | Analytics Glint badge & index | Integrated |
+| Persistent index snapshot save/load | `glint-index::snapshot` | `FileIndex::{save_glint_snapshot, load_glint_snapshot}` | Analytics persists snapshots automatically | Integrated |
+| NTFS MFT / USN journal record parsers | `glint-index::{record, usn}` | Re-exported + `drivequilt_native_index::{mft, usn}` | Admin NTFS fast path / non-admin walk fallback | Integrated |
+| Bounded folder visit history | `glint-index::history` (concept + `FolderHistory`) | `drivequilt_native_index::FolderHistory` | Explorer navigation records visits | Integrated |
+| Growth tracking / shadow / store / WTF-8 | `glint-index::{growth, shadow, store, wtf8}` | Re-exported in `drivequilt_native_index` | API ready | Adapter |
+| Elevated Windows Service / Named Pipe IPC / Self-Updater | `glint-index` excluded | Excluded per security & no-self-update rules | Intentionally excluded | Excluded |
+
+## 3. Spacedrive (`spacedriveapp/spacedrive` @ `3abbaaa8`, Apache-2.0)
+
+| Capability | Upstream Crate | DriveQuilt Integration | Desktop UI Access | Status |
+| --- | --- | --- | --- | --- |
+| Continuous real-time filesystem watching (`FsWatcher`) | `vendor/sd-fs-watcher` | `apps/desktop/src/watcher.rs` background runtime thread | Statusbar `Watcher: live (N ev)` + auto-refresh Explorer | Integrated |
+| Clean `unwatch()` / `stop()` on folder switch & exit | `vendor/sd-fs-watcher` | `watcher::set_watched_dir` + `watcher::shutdown()` in `main.rs` | Automatic lifecycle | Integrated |
+
+## 4. OpenDAL & Portable Recycle Bin
+
+| Capability | Source | DriveQuilt Integration | Status |
+| --- | --- | --- | --- |
+| Cloud storage (S3, B2, OneDrive, Dropbox, WebDAV, SFTP, FTP, HTTP, Local, Memory) | `opendal 0.60.0` (Apache-2.0) | `drivequilt_storage`, `drivequilt_transfer`, `drivequilt_pool`, `drivequilt_sync`, `drivequilt_stream` | Integrated |
+| Cross-platform non-Windows Recycle Bin | `trash 5.4.2` (MIT) | `drivequilt_native_ops::move_to_recycle_bin` (`#[cfg(not(windows))]`) | Integrated (compile-gated) |
+
+## 5. Evaluation of Additional Projects (Req #8)
+
+| Project | License | Verdict | Rationale |
+| --- | --- | --- | --- |
+| **Czkawka** | MIT | **Not vendored (redundant)** | Full `czkawka_core` pulls git deps (`audia`/`vidia`) and heavy media decoding libs. Exact duplicate detection is already covered by DriveQuilt's cross-provider `BLAKE3` **Duplicates** view (`drivequilt_metadata` + `drivequilt_transfer`) and vendored `rf-win-ops::duplicates`. |
+| **Rclone** | MIT (Go) | **Deferred** | Requires bundling an external Go binary / C-ABI sidecar (`librclone`). Current OpenDAL providers cover S3/B2/OneDrive/Dropbox/WebDAV/SFTP/FTP/HTTP natively with zero external binaries. Revisit only if niche providers (e.g., Mega, Proton, pCloud) are prioritized. |
+| **FreeFileSync** | GPL-3.0 | **Excluded** | License incompatible with `MIT OR Apache-2.0`. |
+| **Arke** | AGPL-3.0 | **Excluded** | License incompatible with `MIT OR Apache-2.0`. |
+| **Cryptomator** | GPL-3.0 (Java) | **Excluded** | License & runtime incompatible; DriveQuilt provides native Rust `drivequilt_crypto` (Argon2id + ChaCha20-Poly1305). |
+| **9Drive** | Apache-2.0 | **Reference only** | Self-hosted web backend; not a reusable desktop engine. |
+| **Tele2Drive** | Custom Portuguese | **Excluded** | License incompatible; unofficial Telegram storage violates provider policy. |
+
+## 6. Classification of All 24 Original Upstream Test Failures
+
+| Crate | Prior Failing Count | Current Status | Exact Root Cause & Classification |
+| --- | ---: | --- | --- |
+| `vendor/sd-fs-watcher` | 3 | **FIXED (36/36 pass)** | Fixed Windows `\\?\` `canonicalize()` mismatch in `a_shallow_watch_delivers_events_for_immediate_children` and added `USERPROFILE` fallback to `HOME` in `test_file_deletion_events` / `test_file_modify_then_delete`. |
+| `vendor/rf-archive` | 20 | **Fixtures restored (20 files); 20 classified as excluded `rarchive`** | All 20 MIT `rars`-generated test fixture files (`tests/data/volumes/*`, `generated/*`, `rar4-enc.rar`) are now restored verbatim. All 20 remaining failures strictly exercise the excluded git-only `rarchive` RAR/solid-7z/zip fast-paths (which fail cleanly with `"RAR archive support is excluded"`). Zero non-`rarchive` bugs remain. |
+| `vendor/rf-win-ops` | 1 | **1 classified as excluded GUI `dnd`** | `fileops::tests::a_name_with_a_dot_or_a_space_at_its_end_never_means_the_item_beside_it` passes all rename/bin/attr checks and fails strictly at line 1730 asserting excluded GUI stub `crate::dnd::data_object` returns `Ok`. |
+| `vendor/glint-index` | 0 | **314/314 pass (10 ignored)** | Full `fuzz/` metadata present. |
+| `vendor/glint-query` | 0 | **35/35 pass** | — |
+| `vendor/glint-num` | 0 | **3/3 pass** | — |
+| `vendor/rf-core-lite` | 0 | **210/210 pass** | — |

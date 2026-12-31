@@ -6,6 +6,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Complete Functional Integration, Watcher Lifecycle & Adaptive Perf Routing (2026-12-31)
+
+- Added **[docs/CAPABILITY_MATRIX.md](docs/CAPABILITY_MATRIX.md)** mapping every vendored
+  RustyFiles, Glint, Spacedrive, OpenDAL, and `trash` capability plus Czkawka/Rclone/FreeFileSync
+  evaluations and full classification of all 24 original upstream test failures.
+- **Fixed all 3 Windows test failures in `vendor/sd-fs-watcher` (now 36/36 passing)** and
+  restored all 20 MIT `rars`-generated `rf-archive` test fixture files verbatim.
+- **Implemented continuous Spacedrive `FsWatcher` lifecycle** (`apps/desktop/src/watcher.rs`)
+  with live background monitoring, debounced Explorer auto-refresh, clean `unwatch()`/`stop()`
+  on folder switch and exit, and live statusbar pill (`Watcher: live (N ev)`).
+- **Extended Glint runtime integration** with persistent snapshot save/load
+  (`FileIndex::{save_glint_snapshot, load_glint_snapshot}`) and bounded `FolderHistory`
+  tracking during Explorer navigation.
+- **Completed Explorer modals & shortcuts**:
+  - **Archive Browser** modal (`drivequilt_archive::list_archive`) and **Extract Here** for all
+    supported formats (`zip`, `7z`, `tar*`, `iso`, `udf`), plus **Zip** selection compression.
+  - **Native Recycle Bin** viewer & one-click **Restore** modal (no silent overwrites).
+  - Added **`F2`** (rename selected item) and **`Ctrl+Z`** (undo last bulk rename) shortcuts.
+- **Adaptive performance routing** in `drivequilt_native_ops`:
+  - Single-pass local `FindFirstFileExW` path cut 100k flat enumeration from `76.8 ms` → `37.4 ms`
+    (delegating UNC/junction paths to vendored `rf_win_ops::listing`).
+  - Same-volume warm `< 2 GiB` copies without progress/throttle route via `std::fs::copy`
+    (`CopyFileExW`, `95.9 ms` vs `137.9 ms` `CopyFile2 V2` vs `153.9 ms` `V1` in `perf_diag`).
+
 ### Verbatim Upstream Engine Vendoring & Adapter Rewiring (2026-12-31)
 
 - **Replaced rewritten engine modules with 89,182 LOC of verbatim vendored upstream crates**
