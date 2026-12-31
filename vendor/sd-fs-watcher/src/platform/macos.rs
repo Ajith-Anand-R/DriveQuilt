@@ -234,6 +234,9 @@ impl MacOsHandler {
 
 	/// Process remove events, buffering for rename detection
 	async fn process_remove(&self, path: PathBuf) -> Result<Vec<FsEvent>> {
+		// Even a rapid create/delete that cancels out must retire buffered writes.
+		self.discard_updates(&path).await;
+
 		// Try to get the inode from our pending creates (the file might already be gone)
 		// If we can't get the inode, emit immediately as a remove
 		let inode = {
@@ -319,6 +322,11 @@ impl MacOsHandler {
 		Ok(vec![FsEvent::remove(path)])
 	}
 
+	async fn discard_updates(&self, path: &Path) {
+		self.pending_updates.write().await.remove(path);
+		self.reincident_updates.write().await.remove(path);
+	}
+
 	/// Process modify events with stabilization buffering
 	async fn process_modify(&self, path: PathBuf) -> Result<Vec<FsEvent>> {
 		let mut updates = self.pending_updates.write().await;
@@ -358,6 +366,8 @@ impl MacOsHandler {
 
 		// Process evictions without holding the creates lock
 		for pending in to_process {
+			// The create already covers writes received before it was published.
+			self.discard_updates(&pending.path).await;
 			// Check if this path was already emitted as a directory
 			// (handles race condition where directory got buffered initially)
 			let skip = {
@@ -447,8 +457,7 @@ impl MacOsHandler {
 
 			if timestamp.elapsed() > effective_timeout {
 				to_remove.push(path.clone());
-				// Emit as Create for files - the responder will detect if it's an update via inode
-				events.push(FsEvent::create_file(path.clone()));
+				events.push(FsEvent::modify_file(path.clone()));
 				trace!(
 					"Evicting update (stabilized after {}ms): {}",
 					timestamp.elapsed().as_millis(),
@@ -547,10 +556,9 @@ impl EventHandler for MacOsHandler {
 
 		let mut events = Vec::new();
 
-		// Evict in order: updates first, then creates, then removes
-		// This ensures proper ordering for related events
-		events.extend(self.evict_updates(stabilization_timeout).await);
+		// Coalesce initial writes before flushing independent modifications.
 		events.extend(self.evict_creates(rename_timeout).await);
+		events.extend(self.evict_updates(stabilization_timeout).await);
 		events.extend(self.evict_removes(rename_timeout).await);
 
 		// Clean up old entries from recent_dirs cache
@@ -576,6 +584,60 @@ impl EventHandler for MacOsHandler {
 mod tests {
 	use super::*;
 	use std::path::PathBuf;
+
+	#[tokio::test]
+	async fn buffered_writes_do_not_create_a_second_file_event() {
+		let handler = MacOsHandler::new();
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("document.txt");
+		std::fs::write(&path, b"initial").unwrap();
+		assert!(handler.process_create(path.clone()).await.unwrap().is_empty());
+		handler.process_modify(path.clone()).await.unwrap();
+
+		// Expire both buffers on the same tick without relying on timer scheduling.
+		let past = Instant::now() - Duration::from_secs(1);
+		for create in handler.pending_creates.write().await.values_mut() {
+			create.timestamp = past;
+		}
+		handler.pending_updates.write().await.insert(path.clone(), past);
+		let events = handler.tick().await.unwrap();
+		assert_eq!(events.len(), 1, "{events:?}");
+		assert!(events[0].kind.is_create());
+
+		handler.process_modify(path.clone()).await.unwrap();
+		handler.pending_updates.write().await.insert(path.clone(), past);
+		let events = handler.tick().await.unwrap();
+		assert_eq!(events.len(), 1);
+		assert!(events[0].kind.is_modify());
+
+		handler.process_modify(path.clone()).await.unwrap();
+		handler.process_modify(path.clone()).await.unwrap();
+		std::fs::remove_file(&path).unwrap();
+		let mut events = handler.process_remove(path.clone()).await.unwrap();
+		for remove in handler.pending_removes.write().await.values_mut() {
+			remove.timestamp = past;
+		}
+		events.extend(handler.tick().await.unwrap());
+		assert_eq!(events.len(), 1);
+		assert!(events[0].kind.is_remove());
+		assert_eq!(events[0].path, path);
+		assert!(handler.pending_updates.read().await.is_empty());
+		assert!(handler.reincident_updates.read().await.is_empty());
+	}
+
+	#[tokio::test]
+	async fn rapid_delete_cancels_the_initial_write() {
+		let handler = MacOsHandler::new();
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("short-lived.txt");
+		std::fs::write(&path, b"data").unwrap();
+		assert!(handler.process_create(path.clone()).await.unwrap().is_empty());
+		handler.process_modify(path.clone()).await.unwrap();
+		std::fs::remove_file(&path).unwrap();
+		assert!(handler.process_remove(path).await.unwrap().is_empty());
+		assert!(handler.pending_creates.read().await.is_empty());
+		assert!(handler.pending_updates.read().await.is_empty());
+	}
 
 	#[tokio::test]
 	async fn test_handler_creation() {

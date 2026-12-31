@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- The macOS filesystem watcher now reports edits as modifications and discards
+  buffered writes on deletion, preventing duplicate file creation events.
+
 - Glint search now returns native paths for nested files on Linux and macOS,
   preserving literal backslashes in Unix filenames.
 - The desktop app polls tray actions only on Windows.
