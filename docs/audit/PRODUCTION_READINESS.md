@@ -75,19 +75,19 @@ Current Windows release executables (`0.1.0-alpha.5`, `tiny-skia` default render
   - Separate upgrade run (`0.1.0 → 0.1.1`): `WS = 53.32 MiB`, `Peak = 53.64 MiB`, `Private = 34.07 MiB`, `CPU_10s = 0.219 s`, `Title = 'DriveQuilt — Protection'`, `Responding = True`, `ConfigSurvived = True`.
 
 ### RustyFiles Add-on Lifecycle & Clean Windows Sidecar Verification
-- **Core add-on ZIP (`dist/addon/drivequilt-0.1.0-x64.zip`)**: `14,119,907 B (13.47 MiB)`, SHA-256 `781c65cd79195cad83d9e8a2949fd63c0d71e99f0425fa9d759b7a4312919582` (`drivequilt.exe`, `LICENSE`, `THIRD_PARTY_NOTICES.md` at ZIP root).
-- **Full sidecar ZIP (`dist/addon-beta-full/drivequilt-0.1.0-x64.zip`, with `rclone.exe`)**: `68,857,211 B (65.67 MiB)`, SHA-256 `1475e5764c19fb289cf859d8349da020bc0ec129e1d09f2648848e51e1425da2`.
-- Verified via `local-addons.json` hash/size match, live atomic `.tmp` → rename `look.json` swap (`WS` flat at `51.59 MiB`), single-instance second launch (exit `0`, primary running), `--uninstall` (exit `0`, primary stopped, `dataDir` preserved), `0.1.0 → 0.1.1` upgrade config survival, and clean Windows folder sidecar auto-discovery of `rclone.exe` (`v1.75.2-DEV`, `in-memory (NUL)`) with `DRIVEQUILT_RCLONE_BIN` unset.
-- **Note on latest working-tree edit:** A final `dialog.into()` type fix in `apps/desktop/src/views/storage.rs` (`f25395e`) was followed by release rebuild verification; ensure the next tagged CI build generates the canonical published ZIPs.
+- **Release binary (`target/release/drivequilt-desktop.exe`, `task-534`)**: `30,663,168 B (29.24 MiB)`.
+- **Repackaged core add-on ZIP (`dist/addon-beta/drivequilt-0.1.0-x64.zip`, `task-534`)**: `14,121,565 B (13.47 MiB)`, SHA-256 `b4adb8aae7b24fc8ba1a1f888ebd6bd5368879310ffceef570871e53262ff48c` (`drivequilt.exe`, `LICENSE`, `THIRD_PARTY_NOTICES.md` at ZIP root).
+- **Repackaged full sidecar ZIP (`dist/addon-beta-full/drivequilt-0.1.0-x64.zip`, with `rclone.exe`, `task-534`)**: `68,858,869 B (65.67 MiB)`, SHA-256 `95dade33fd5d3d05a7ba33aab8ca76b2336f4bf2b1e798a08fb82c3c8d8446fc`.
+- Verified lifecycle run (`task-466`, `task-470`, pre-Reconnect ZIP `14,119,907 B` SHA-256 `781c65cd79195cad83d9e8a2949fd63c0d71e99f0425fa9d759b7a4312919582`): `local-addons.json` hash/size match, live atomic `.tmp` → rename `look.json` swap (`WS` flat at `51.59 MiB`), single-instance second launch (exit `0`, primary running), `--uninstall` (exit `0`, primary stopped, `dataDir` preserved), `0.1.0 → 0.1.1` upgrade config survival, and clean Windows folder sidecar auto-discovery of `rclone.exe` (`v1.75.2-DEV`, `in-memory (NUL)`) with `DRIVEQUILT_RCLONE_BIN` unset.
+- Repackaged local beta outputs (`dist/addon-beta/`, `dist/addon-beta-full/`) are updated locally from `task-534` and left uncommitted; ensure the next tagged CI build generates canonical published ZIPs.
 
 ### Tests, Formatting, Clippy & Audits
-- `rustfmt --edition 2024 --check` on all touched `.rs` files: **passed** (exit `0`; `vendor/` untouched).
-- `cargo test -p drivequilt_core`: **10/10 passed**.
-- `cargo test -p drivequilt_metadata`: **17/17 passed** (1 unit + 7 `content_identity` + 9 `metadata_integration`).
-- `cargo test -p drivequilt_sync --lib --tests`: **26/26 passed** (9 unit + 9 `sync_integration` + 3 `backup_recovery_integration` + **5/5 `failure_cases`**: cancelled backup recovery, unwritable destination preservation, removable drive disconnect/retry/reconnect, concurrent edits preserving previous snapshot, 200-file snapshot/prune/restore).
-- `cargo test -p drivequilt_desktop --bin drivequilt-desktop`: **23/23 passed** (incl. `addon_look`, `single_instance`, `rclone_backend::tests::parses_kv_option_lines`).
-- `cargo clippy --no-deps -p drivequilt_desktop -p drivequilt_sync -- -D warnings`: **exit `0`** (0 errors/warnings in DriveQuilt lib/bin targets). Note: `cargo clippy --all-targets` on `drivequilt_sync` integration tests flags `expect_used` / `too_many_lines` / `needless_borrows_for_generic_args` (pre-existing test-style lints).
-- `cargo deny check`: **exit `0`** (`advisories ok, bans ok, licenses ok, sources ok`).
-- `cargo audit`: **exit `0`** (8 pre-existing allowed warnings; `lru 0.16.4` `RUSTSEC-2026-0253` unreachable under `tiny-skia`).
+- `rustfmt --check` on all 11 modified/new non-vendor `.rs` files (`task-534`) plus `views/sync.rs`: **passed** (exit `0`; `vendor/` untouched).
+- `cargo test` workspace unit tests (`task-495`, exit `0`): `drivequilt_archive` (`4/4`), `drivequilt_auth` (`6/6`), `drivequilt_core` (`10/10`), `drivequilt_crypto` (`0`), `drivequilt_metadata` (`1/1` unit; prior `17/17` incl. `v6`), `drivequilt_native_index` (`7/7`), `drivequilt_native_ops` (`6/6`), `drivequilt_pool` (`1/1`), `drivequilt_search` (`6/6`), `drivequilt_storage` (`5/5` unit), `drivequilt_storage_analysis` (`1/1`), `drivequilt_stream` (`13/13`), `drivequilt_transfer` (`3/3`).
+- `cargo test -p drivequilt_sync --test failure_cases` (`task-534`): **5/5 passed** (`6.39 s`: unwritable destination preservation, cancelled backup recovery, removable drive disconnect/retry/reconnect, concurrent edits preserving previous snapshot, 200-file snapshot/prune/restore).
+- `cargo test -p drivequilt_desktop --bin drivequilt-desktop` (`task-534`): **23/23 passed** (`0.01 s`).
+- `cargo clippy --no-deps -p drivequilt_desktop -- -D warnings` (`task-534`): **exit `0`** (0 errors/warnings).
+- `cargo deny check` (`task-521`): **exit `0`** (`advisories ok, bans ok, licenses ok, sources ok`).
+- `cargo audit` (`task-521`): **exit `0`** (8 pre-existing allowed warnings; `lru 0.16.4` `RUSTSEC-2026-0253` unreachable under `tiny-skia`).
 
 **Release recommendation:** ready for controlled community beta testing and independent Codex re-audit. Do not tag, publish, or submit to Rustyard without explicit owner authorization.
