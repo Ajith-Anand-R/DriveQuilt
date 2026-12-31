@@ -673,7 +673,10 @@ impl BackupRecoveryStore {
 
     /// Lists all backup schedules whose `next_run_at` is overdue (`<= now_ms`)
     /// for honest missed-schedule detection on startup/resume.
-    pub async fn list_overdue_schedules(&self, now_ms: i64) -> SyncResult<Vec<BackupScheduleConfig>> {
+    pub async fn list_overdue_schedules(
+        &self,
+        now_ms: i64,
+    ) -> SyncResult<Vec<BackupScheduleConfig>> {
         let all = self.list_schedules().await?;
         Ok(all
             .into_iter()

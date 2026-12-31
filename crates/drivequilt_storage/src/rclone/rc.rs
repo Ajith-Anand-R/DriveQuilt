@@ -463,7 +463,11 @@ impl RcloneDaemon {
         body: Value,
         extra_timeout: Option<Duration>,
     ) -> DriveQuiltResult<Value> {
-        let url = format!("{}/{}", self.inner.base_url, endpoint.trim_start_matches('/'));
+        let url = format!(
+            "{}/{}",
+            self.inner.base_url,
+            endpoint.trim_start_matches('/')
+        );
         let mut req = self
             .inner
             .client
@@ -473,12 +477,13 @@ impl RcloneDaemon {
         if let Some(t) = extra_timeout {
             req = req.timeout(t);
         }
-        let resp = req.send().await.map_err(|err| {
-            DriveQuiltError::ProviderUnavailable {
+        let resp = req
+            .send()
+            .await
+            .map_err(|err| DriveQuiltError::ProviderUnavailable {
                 provider: "rclone".to_owned(),
                 reason: self.redact(&format!("RC call '{endpoint}' transport failed: {err}")),
-            }
-        })?;
+            })?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
@@ -487,9 +492,9 @@ impl RcloneDaemon {
         if text.trim().is_empty() {
             return Ok(json!({}));
         }
-        serde_json::from_str(&text).map_err(|err| DriveQuiltError::Internal(format!(
-            "invalid JSON from rclone RC '{endpoint}': {err}"
-        )))
+        serde_json::from_str(&text).map_err(|err| {
+            DriveQuiltError::Internal(format!("invalid JSON from rclone RC '{endpoint}': {err}"))
+        })
     }
 
     async fn call_raw_with_job(
@@ -497,7 +502,11 @@ impl RcloneDaemon {
         endpoint: &str,
         body: Value,
     ) -> DriveQuiltResult<(Option<i64>, Value)> {
-        let url = format!("{}/{}", self.inner.base_url, endpoint.trim_start_matches('/'));
+        let url = format!(
+            "{}/{}",
+            self.inner.base_url,
+            endpoint.trim_start_matches('/')
+        );
         let resp = self
             .inner
             .client
@@ -536,7 +545,11 @@ impl RcloneDaemon {
     fn map_rc_error(&self, endpoint: &str, status: u16, body: &str) -> DriveQuiltError {
         let msg = serde_json::from_str::<Value>(body)
             .ok()
-            .and_then(|v| v.get("error").and_then(Value::as_str).map(ToOwned::to_owned))
+            .and_then(|v| {
+                v.get("error")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+            })
             .unwrap_or_else(|| body.trim().to_owned());
         let clean = self.redact(&msg);
         let lower = clean.to_ascii_lowercase();
@@ -827,7 +840,10 @@ impl RcloneDaemon {
             .map(|seg| url::form_urlencoded::byte_serialize(seg.as_bytes()).collect::<String>())
             .collect::<Vec<_>>()
             .join("/");
-        let encoded_fs = fs_spec.replace('%', "%25").replace('#', "%23").replace('?', "%3F");
+        let encoded_fs = fs_spec
+            .replace('%', "%25")
+            .replace('#', "%23")
+            .replace('?', "%3F");
         let url = format!("{}/[{encoded_fs}]/{encoded_path}", self.inner.base_url);
 
         let mut req = self
@@ -954,10 +970,7 @@ impl RcloneDaemon {
             return Ok(RcloneTransferStats::default());
         };
         let status = self.wait_for_job(job_id, cancel).await?;
-        let transfer_stats = self
-            .job_stats(&status.group)
-            .await
-            .unwrap_or_default();
+        let transfer_stats = self.job_stats(&status.group).await.unwrap_or_default();
         if !status.success {
             return Err(DriveQuiltError::Io {
                 context: format!("rclone:{endpoint}"),
@@ -1008,9 +1021,7 @@ impl RcloneDaemon {
                     bytes_transferred: 0,
                 });
             }
-            let val = self
-                .call("job/status", json!({ "jobid": job_id }))
-                .await?;
+            let val = self.call("job/status", json!({ "jobid": job_id })).await?;
             let status: RcloneJobStatus = serde_json::from_value(val).map_err(|err| {
                 DriveQuiltError::Internal(format!("failed to parse job/status: {err}"))
             })?;
@@ -1038,18 +1049,14 @@ impl RcloneDaemon {
     /// Fetches transfer statistics for a job group (e.g. `job/1`).
     pub async fn job_stats(&self, group: &str) -> DriveQuiltResult<RcloneTransferStats> {
         let val = self.call("core/stats", json!({ "group": group })).await?;
-        serde_json::from_value(val).map_err(|err| {
-            DriveQuiltError::Internal(format!("failed to parse core/stats: {err}"))
-        })
+        serde_json::from_value(val)
+            .map_err(|err| DriveQuiltError::Internal(format!("failed to parse core/stats: {err}")))
     }
 
     /// Gracefully stops the supervised `rclone rcd` subprocess via `core/quit`.
     pub async fn shutdown(&self) {
-        let _ = tokio::time::timeout(
-            Duration::from_secs(2),
-            self.call("core/quit", json!({})),
-        )
-        .await;
+        let _ =
+            tokio::time::timeout(Duration::from_secs(2), self.call("core/quit", json!({}))).await;
         if let Some(mut child) = self.inner.child.lock().await.take() {
             let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
             let _ = child.start_kill();
@@ -1060,10 +1067,11 @@ impl RcloneDaemon {
 }
 
 fn pick_loopback_port() -> DriveQuiltResult<u16> {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|err| DriveQuiltError::Io {
-        context: "bind loopback port for rclone rcd".to_owned(),
-        message: err.to_string(),
-    })?;
+    let listener =
+        std::net::TcpListener::bind("127.0.0.1:0").map_err(|err| DriveQuiltError::Io {
+            context: "bind loopback port for rclone rcd".to_owned(),
+            message: err.to_string(),
+        })?;
     let port = listener
         .local_addr()
         .map_err(|err| DriveQuiltError::Io {

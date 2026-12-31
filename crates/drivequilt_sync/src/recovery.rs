@@ -162,7 +162,10 @@ pub async fn archive_version_blob(
         return Err(SyncError::Storage(DriveQuiltError::IntegrityMismatch {
             path: blob_rel,
             expected: format!("{digest} (size {known_size:?})"),
-            actual: format!("existing blob size mismatch ({:?})", existing_meta.size_bytes),
+            actual: format!(
+                "existing blob size mismatch ({:?})",
+                existing_meta.size_bytes
+            ),
         }));
     }
 

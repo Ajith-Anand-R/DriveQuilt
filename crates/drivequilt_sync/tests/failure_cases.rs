@@ -1,3 +1,6 @@
+// Test fixtures use `expect` so failures identify the setup or assertion step.
+#![allow(clippy::expect_used)]
+
 //! Realistic failure-case, reliability, and scale tests for the Automatic Backup
 //! & Recovery Engine:
 //! - Interrupted / cancelled backup leaves zero corrupt snapshots & cleans up
@@ -113,7 +116,7 @@ async fn cancelled_backup_records_no_corrupt_snapshot_and_recovers_cleanly() {
     std::fs::create_dir_all(&dst).expect("mkdir dst");
     std::fs::write(src.join("a.txt"), b"alpha").expect("write a");
 
-    let db = MetadataDb::open(&tmp.path().join("meta.db"), true).expect("db");
+    let db = MetadataDb::open(tmp.path().join("meta.db"), true).expect("db");
     let (pair, local) = setup_pair_db(&db, &src, &dst).await;
     let rec_store = BackupRecoveryStore::from_metadata_db(&db);
     let scheduler = BackupScheduler::new(
@@ -165,7 +168,7 @@ async fn removable_drive_disconnect_retries_and_recovers_on_reconnect() {
     std::fs::write(src.join("passport.txt"), b"critical-scan").expect("write");
     // NOTE: `dst` does NOT exist yet — simulates unplugged external drive!
 
-    let db = MetadataDb::open(&tmp.path().join("meta.db"), true).expect("db");
+    let db = MetadataDb::open(tmp.path().join("meta.db"), true).expect("db");
     let (pair, local) = setup_pair_db(&db, &src, &dst).await;
     let rec_store = BackupRecoveryStore::from_metadata_db(&db);
 
@@ -246,7 +249,7 @@ async fn large_200_file_dataset_snapshot_prune_and_restore() {
         .expect("write");
     }
 
-    let db = MetadataDb::open(&tmp.path().join("meta.db"), true).expect("db");
+    let db = MetadataDb::open(tmp.path().join("meta.db"), true).expect("db");
     let (pair, local) = setup_pair_db(&db, &src, &dst).await;
     let rec_store = BackupRecoveryStore::from_metadata_db(&db);
     let remote =
@@ -341,7 +344,7 @@ async fn concurrent_edits_during_backup_preserve_previous_verified_snapshot() {
         .expect("write v1");
     }
 
-    let db = MetadataDb::open(&tmp.path().join("meta.db"), true).expect("db");
+    let db = MetadataDb::open(tmp.path().join("meta.db"), true).expect("db");
     let (pair, local) = setup_pair_db(&db, &src, &dst).await;
     let rec_store = BackupRecoveryStore::from_metadata_db(&db);
     let remote =
@@ -424,7 +427,7 @@ async fn unwritable_destination_fails_cleanly_without_corrupting_existing_snapsh
     std::fs::create_dir_all(&dst).expect("mkdir dst");
     std::fs::write(src.join("report.txt"), b"original-good-data").expect("write v1");
 
-    let db = MetadataDb::open(&tmp.path().join("meta.db"), true).expect("db");
+    let db = MetadataDb::open(tmp.path().join("meta.db"), true).expect("db");
     let (pair, local) = setup_pair_db(&db, &src, &dst).await;
     let rec_store = BackupRecoveryStore::from_metadata_db(&db);
     let remote =

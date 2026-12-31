@@ -1,3 +1,6 @@
+// Test fixtures use `expect` so failures identify the setup or assertion step.
+#![allow(clippy::expect_used)]
+
 //! End-to-end integration tests for the Automatic Backup & Recovery Engine:
 //! schedules, immutable snapshots, deep BLAKE3 verification, corruption detection,
 //! safe retention pruning, full/selective restore, path-traversal defense, and
@@ -95,6 +98,7 @@ async fn setup_pair(
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn backup_snapshot_verify_bitrot_prune_and_restore_end_to_end() {
     let tmp = tempfile::TempDir::new().expect("tmp");
     let local_dir = tmp.path().join("src");
@@ -107,7 +111,7 @@ async fn backup_snapshot_verify_bitrot_prune_and_restore_end_to_end() {
     std::fs::write(local_dir.join("notes.md"), b"notes-content").expect("write notes");
     std::fs::write(local_dir.join("scratch.tmp"), b"ignored").expect("write tmp");
 
-    let db = MetadataDb::open(&tmp.path().join("meta.db"), true).expect("db");
+    let db = MetadataDb::open(tmp.path().join("meta.db"), true).expect("db");
     let (mut pair, local, remote) = setup_pair(&db, &local_dir, &remote_dir).await;
     pair.ignore_patterns = vec!["*.tmp".to_owned()];
     SyncStore::from_metadata_db(&db)
@@ -330,7 +334,7 @@ async fn previous_file_versions_remain_independently_recoverable_and_deduplicate
     std::fs::create_dir_all(&local_dir).expect("mkdir src");
     std::fs::create_dir_all(&remote_dir).expect("mkdir remote");
 
-    let db = MetadataDb::open(&tmp.path().join("meta.db"), true).expect("db");
+    let db = MetadataDb::open(tmp.path().join("meta.db"), true).expect("db");
     let (pair, local, remote) = setup_pair(&db, &local_dir, &remote_dir).await;
     let rec_store = BackupRecoveryStore::from_metadata_db(&db);
     let resolver = Arc::new(TestResolver {
@@ -433,7 +437,10 @@ async fn previous_file_versions_remain_independently_recoverable_and_deduplicate
         .await
         .expect("restore");
         assert_eq!(r.run.state, "completed");
-        assert_eq!(std::fs::read(out_dir.join("doc.txt")).expect("read"), expected);
+        assert_eq!(
+            std::fs::read(out_dir.join("doc.txt")).expect("read"),
+            expected
+        );
     }
 
     // Pruning to keep=2 removes v1 blob ONLY, keeps shared static.txt blob & v2/v3 intact

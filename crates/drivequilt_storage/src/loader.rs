@@ -327,9 +327,9 @@ pub fn load_configured_registry(
                     }
                 }
             }
-                    Err(_) => unavailable.push(needs_reauth(&entry.id, &entry.name, "ftp", &loc)),
-                }
-            }
+            Err(_) => unavailable.push(needs_reauth(&entry.id, &entry.name, "ftp", &loc)),
+        }
+    }
 
     let mut rclone_daemons: std::collections::BTreeMap<
         Option<std::path::PathBuf>,
@@ -342,36 +342,36 @@ pub fn load_configured_registry(
         } else {
             format!("rclone://{}/{}", entry.backend, entry.root)
         };
-        let secret_options: std::collections::BTreeMap<String, SecretString> =
-            if let Some(cid) = &entry.credential_ref {
-                if let Ok(raw) = store.load(cid) {
-                    if let Ok(map) = serde_json::from_str::<
-                        std::collections::BTreeMap<String, String>,
-                    >(raw.expose_secret())
-                    {
-                        map.into_iter()
-                            .map(|(k, v)| (k, SecretString::from(v)))
-                            .collect()
-                    } else {
-                        unavailable.push(unavail(
-                            &entry.id,
-                            &entry.name,
-                            &kind,
-                            &loc,
-                            &DriveQuiltError::InvalidConfig {
-                                reason: "stored rclone credential bundle could not be parsed"
-                                    .to_owned(),
-                            },
-                        ));
-                        continue;
-                    }
+        let secret_options: std::collections::BTreeMap<String, SecretString> = if let Some(cid) =
+            &entry.credential_ref
+        {
+            if let Ok(raw) = store.load(cid) {
+                if let Ok(map) = serde_json::from_str::<std::collections::BTreeMap<String, String>>(
+                    raw.expose_secret(),
+                ) {
+                    map.into_iter()
+                        .map(|(k, v)| (k, SecretString::from(v)))
+                        .collect()
                 } else {
-                    unavailable.push(needs_reauth(&entry.id, &entry.name, &kind, &loc));
+                    unavailable.push(unavail(
+                        &entry.id,
+                        &entry.name,
+                        &kind,
+                        &loc,
+                        &DriveQuiltError::InvalidConfig {
+                            reason: "stored rclone credential bundle could not be parsed"
+                                .to_owned(),
+                        },
+                    ));
                     continue;
                 }
             } else {
-                std::collections::BTreeMap::new()
-            };
+                unavailable.push(needs_reauth(&entry.id, &entry.name, &kind, &loc));
+                continue;
+            }
+        } else {
+            std::collections::BTreeMap::new()
+        };
         let daemon = rclone_daemons
             .entry(entry.rclone_binary.clone())
             .or_insert_with(|| SharedRcloneDaemon::new(entry.rclone_binary.clone()))

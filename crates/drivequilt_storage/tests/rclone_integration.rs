@@ -1,3 +1,6 @@
+// Test fixtures use `expect` so failures identify the setup or assertion step.
+#![allow(clippy::expect_used)]
+
 //! Live integration tests against a real `rclone rcd` binary (`v1.75.2+`).
 //!
 //! Automatically locates `rclone` via `DRIVEQUILT_RCLONE_BIN`, sidecar, or `PATH`.
@@ -17,14 +20,10 @@ use futures::StreamExt;
 use tokio_util::sync::CancellationToken;
 
 async fn require_rclone() -> Option<std::path::PathBuf> {
-    match detect_rclone(None).await {
-        RcloneAvailability::Available(info) => Some(info.binary_path),
-        _ => {
-            eprintln!(
-                "skipping live rclone test: rclone binary not found (set DRIVEQUILT_RCLONE_BIN)"
-            );
-            None
-        }
+    if let RcloneAvailability::Available(info) = detect_rclone(None).await {
+        Some(info.binary_path)
+    } else {
+        None
     }
 }
 

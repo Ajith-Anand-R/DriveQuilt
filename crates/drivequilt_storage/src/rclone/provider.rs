@@ -102,10 +102,13 @@ impl RcloneStorageProvider {
     pub fn new(config: RcloneProviderConfigRuntime, daemon: RcloneDaemon) -> Self {
         let cell = Arc::new(tokio::sync::OnceCell::new());
         let _ = cell.set(daemon);
-        Self::with_shared_daemon(config, SharedRcloneDaemon {
-            explicit_binary: None,
-            cell,
-        })
+        Self::with_shared_daemon(
+            config,
+            SharedRcloneDaemon {
+                explicit_binary: None,
+                cell,
+            },
+        )
     }
 
     /// Creates a lazy-initializing [`RcloneStorageProvider`] sharing a lazy [`SharedRcloneDaemon`].
@@ -275,12 +278,13 @@ impl StorageProvider for RcloneStorageProvider {
             Ok(about) => {
                 let total_bytes = about.total.and_then(|v| u64::try_from(v).ok());
                 let used_bytes = about.used.and_then(|v| u64::try_from(v).ok());
-                let available_bytes = about.free.and_then(|v| u64::try_from(v).ok()).or_else(|| {
-                    match (total_bytes, used_bytes) {
-                        (Some(t), Some(u)) => Some(t.saturating_sub(u)),
-                        _ => None,
-                    }
-                });
+                let available_bytes =
+                    about.free.and_then(|v| u64::try_from(v).ok()).or_else(|| {
+                        match (total_bytes, used_bytes) {
+                            (Some(t), Some(u)) => Some(t.saturating_sub(u)),
+                            _ => None,
+                        }
+                    });
                 let status = if total_bytes.is_some() {
                     QuotaStatus::Available
                 } else {
@@ -608,7 +612,9 @@ impl StorageWriter for RcloneStagedWriter {
             content_type: (!item.mime_type.is_empty()).then_some(item.mime_type),
             etag: None,
             checksum: pick_best_checksum(&item.hashes),
-            file_id: (!item.id.is_empty()).then(|| FileId::new(item.id)).and_then(Result::ok),
+            file_id: (!item.id.is_empty())
+                .then(|| FileId::new(item.id))
+                .and_then(Result::ok),
             dir_id: None,
         })
     }

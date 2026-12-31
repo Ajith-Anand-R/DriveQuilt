@@ -365,22 +365,31 @@ impl BackupScheduler {
         runtime: &BackupPairRuntime,
         cancel: &CancellationToken,
     ) -> SyncResult<Option<String>> {
-        let daemon = self.resolver.rclone_daemon().await.ok_or_else(|| {
-            SyncError::InvalidConfig {
-                reason: "rclone engine requested for backup, but no rclone binary/daemon is available"
-                    .to_owned(),
+        let daemon =
+            self.resolver
+                .rclone_daemon()
+                .await
+                .ok_or_else(|| {
+                    SyncError::InvalidConfig {
+                reason:
+                    "rclone engine requested for backup, but no rclone binary/daemon is available"
+                        .to_owned(),
             }
-        })?;
-        let src_fs = runtime.local_fs_path.clone().ok_or_else(|| {
-            SyncError::InvalidConfig {
+                })?;
+        let src_fs = runtime
+            .local_fs_path
+            .clone()
+            .ok_or_else(|| SyncError::InvalidConfig {
                 reason: "rclone backup requires a local filesystem source path".to_owned(),
-            }
-        })?;
-        let dst_fs = runtime.remote_rclone_spec.clone().ok_or_else(|| {
-            SyncError::InvalidConfig {
-                reason: "rclone backup requires a configured rclone remote destination".to_owned(),
-            }
-        })?;
+            })?;
+        let dst_fs =
+            runtime
+                .remote_rclone_spec
+                .clone()
+                .ok_or_else(|| SyncError::InvalidConfig {
+                    reason: "rclone backup requires a configured rclone remote destination"
+                        .to_owned(),
+                })?;
         let op = if runtime.pair.delete_policy == DeletePolicy::Mirror {
             "sync"
         } else {

@@ -12,6 +12,14 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: "1"
+  VENDOR_EXCLUDES: >-
+    --exclude glint-num
+    --exclude glint-query
+    --exclude glint-index
+    --exclude rf-archive
+    --exclude rf-core-lite
+    --exclude rf-win-ops
+    --exclude sd-fs-watcher
 
 jobs:
   format-and-lint:
@@ -23,6 +31,13 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libx11-dev libxkbcommon-dev libwayland-dev \
+            libfontconfig1-dev libdbus-1-dev libgtk-3-dev
+
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
@@ -31,16 +46,34 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
+      - name: Check formatting (DriveQuilt crates)
+        run: >-
+          cargo fmt --check
+          -p drivequilt_core
+          -p drivequilt_native_ops
+          -p drivequilt_native_index
+          -p drivequilt_storage_analysis
+          -p drivequilt_archive
+          -p drivequilt_auth
+          -p drivequilt_storage
+          -p drivequilt_metadata
+          -p drivequilt_search
+          -p drivequilt_transfer
+          -p drivequilt_pool
+          -p drivequilt_sync
+          -p drivequilt_stream
+          -p drivequilt_crypto
+          -p drivequilt_testkit
+          -p drivequilt_cli
+          -p drivequilt_desktop
 
-      - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run Clippy (DriveQuilt crates)
+        run: cargo clippy --no-deps --workspace $VENDOR_EXCLUDES --all-targets -- -D warnings
 
-      - name: Check documentation build
+      - name: Check documentation build (DriveQuilt crates)
         env:
           RUSTDOCFLAGS: "-D warnings"
-        run: cargo doc --workspace --no-deps
+        run: cargo doc --workspace $VENDOR_EXCLUDES --no-deps
 
   test-matrix:
     name: Test (${{ matrix.os }})
@@ -55,6 +88,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libx11-dev libxkbcommon-dev libwayland-dev \
+            libfontconfig1-dev libdbus-1-dev libgtk-3-dev
+
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
@@ -64,8 +105,8 @@ jobs:
       - name: Check workspace
         run: cargo check --workspace --all-targets
 
-      - name: Run workspace tests
-        run: cargo test --workspace
+      - name: Run workspace tests (excluding upstream rarchive/dnd stubs)
+        run: cargo test --workspace --exclude rf-archive --exclude rf-win-ops
 
   msrv-check:
     name: MSRV Check (1.95)
@@ -75,6 +116,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libx11-dev libxkbcommon-dev libwayland-dev \
+            libfontconfig1-dev libdbus-1-dev libgtk-3-dev
 
       - name: Install Rust 1.95
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
