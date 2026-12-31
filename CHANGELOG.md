@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Final Product Completion Pass: Favorites, Clipboard, Tabs, ACL Properties & Treemap Drill-Down (2026-12-31)
+
+- **Persisted Favorites / Bookmarks** (`apps/desktop/src/{backend,state,views/explorer,views/mod}.rs`):
+  added `favorites` to `UiPreferences` (`ui_prefs.toml`), toolbar Pin/Unpin toggle, and sidebar
+  `FAVORITES` section with one-click navigation.
+- **In-app Explorer Clipboard (`Ctrl+C`/`Ctrl+X`/`Ctrl+V`)**: copies/moves selected entries via
+  real `drivequilt_transfer` queue jobs with context menu entries and dynamic toolbar Paste button.
+- **Tabbed Explorer Browsing (`Ctrl+T`)**: independent `ExplorerTab` state (`path`, `back`,
+  `forward`), tab bar with `+`/`×` controls, and switch/close handling.
+- **Read-only Windows Owner & ACL properties**: wired vendored `rf_win_ops::security::read` via
+  `native_backend::read_local_security_summary` into the Explorer Details panel.
+- **Interactive Analytics treemap drill-down**: folder treemap tiles trigger
+  `Message::AnalyzePath(path)` for direct subdirectory analysis.
+- **Glint `FolderHistory` UI**: added **Recently Visited Folders** one-click chips to Recent Files.
+- Added unit test `favorites_tabs_and_clipboard_state_transitions_work`.
+
 ### Complete Functional Integration, Watcher Lifecycle & Adaptive Perf Routing (2026-12-31)
 
 - Added **[docs/CAPABILITY_MATRIX.md](docs/CAPABILITY_MATRIX.md)** mapping every vendored

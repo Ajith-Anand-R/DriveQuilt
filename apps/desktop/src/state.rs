@@ -499,6 +499,24 @@ pub(crate) struct DriveQuiltApp {
     pub(crate) folder_history: drivequilt_native_index::FolderHistory,
     /// Last seen Spacedrive `FsWatcher` refresh sequence counter.
     pub(crate) watcher_last_seq: u64,
+    /// Pinned favorite virtual paths persisted in `ui_prefs.toml`.
+    pub(crate) favorites: Vec<String>,
+    /// Explorer in-app clipboard `(items, is_cut)` backed by the transfer queue.
+    pub(crate) clipboard: Option<(Vec<String>, bool)>,
+    /// Lightweight tabbed browsing state inside Explorer `(path, back, forward)`.
+    pub(crate) explorer_tabs: Vec<ExplorerTab>,
+    /// Active tab index inside `explorer_tabs`.
+    pub(crate) active_explorer_tab: usize,
+    /// Cached read-only Windows security/ACL summary `(owner, summary)` for `active_entry`.
+    pub(crate) active_entry_security: Option<(String, String)>,
+}
+
+/// One independent Explorer browsing tab.
+#[derive(Debug, Clone)]
+pub(crate) struct ExplorerTab {
+    pub(crate) path: String,
+    pub(crate) back: Vec<String>,
+    pub(crate) forward: Vec<String>,
 }
 
 impl DriveQuiltApp {
@@ -557,6 +575,7 @@ impl DriveQuiltApp {
             } else {
                 "shallow".to_owned()
             },
+            favorites: self.favorites.clone(),
         }
     }
 
@@ -699,6 +718,15 @@ impl Default for DriveQuiltApp {
             recycle_bin: crate::views::recycle_bin::RecycleBinState::default(),
             folder_history: drivequilt_native_index::FolderHistory::new(100),
             watcher_last_seq: 0,
+            favorites: prefs.favorites,
+            clipboard: None,
+            explorer_tabs: vec![ExplorerTab {
+                path: "/".to_owned(),
+                back: Vec::new(),
+                forward: Vec::new(),
+            }],
+            active_explorer_tab: 0,
+            active_entry_security: None,
         }
     }
 }
@@ -808,6 +836,14 @@ pub(crate) enum Message {
     RestoreRecycleItem(drivequilt_native_ops::RecycleItem),
     RecycleRestored(Result<String, String>),
     WatcherTick,
+    AnalyzePath(PathBuf),
+    ToggleFavorite(String),
+    ClipboardCopy(Vec<String>),
+    ClipboardCut(Vec<String>),
+    ClipboardPaste,
+    NewExplorerTab,
+    SwitchExplorerTab(usize),
+    CloseExplorerTab(usize),
     RunNativeAnalysis,
     NativeAnalysisLoaded(Result<crate::native_backend::NativeAnalysisResult, String>),
     ToggleSearchTypoTolerant,
@@ -2071,6 +2107,118 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
                 Message::NativeAnalysisLoaded,
             )
         }
+        Message::AnalyzePath(path) => {
+            app.native_analysis_loading = true;
+            set_status(app, format!("Analyzing '{}'…", path.display()), false, true);
+            Task::perform(
+                crate::native_backend::run_native_storage_analysis(Some(path)),
+                Message::NativeAnalysisLoaded,
+            )
+        }
+        Message::ToggleFavorite(vp) => {
+            if let Some(pos) = app.favorites.iter().position(|p| p == &vp) {
+                app.favorites.remove(pos);
+                set_status(app, format!("Removed '{vp}' from favorites."), false, false);
+            } else {
+                app.favorites.push(vp.clone());
+                set_status(app, format!("Pinned '{vp}' to favorites."), false, false);
+            }
+            save_prefs_task(app)
+        }
+        Message::ClipboardCopy(paths) => {
+            if paths.is_empty() {
+                return Task::none();
+            }
+            let n = paths.len();
+            app.clipboard = Some((paths, false));
+            push_notice(
+                app,
+                NoticeSeverity::Info,
+                format!("Copied {n} item(s). Navigate to destination and press Ctrl+V."),
+            )
+        }
+        Message::ClipboardCut(paths) => {
+            if paths.is_empty() {
+                return Task::none();
+            }
+            let n = paths.len();
+            app.clipboard = Some((paths, true));
+            push_notice(
+                app,
+                NoticeSeverity::Info,
+                format!("Cut {n} item(s). Navigate to destination and press Ctrl+V to move."),
+            )
+        }
+        Message::ClipboardPaste => {
+            let Some((sources, is_cut)) = app.clipboard.clone() else {
+                return Task::none();
+            };
+            if app.current_path == "/" || app.explorer_offline {
+                return push_notice(
+                    app,
+                    NoticeSeverity::Warning,
+                    "Open an online storage folder to paste items.".to_owned(),
+                );
+            }
+            if is_cut {
+                app.clipboard = None;
+            }
+            let dst_dir = app.current_path.trim_end_matches('/').to_owned();
+            let op = if is_cut {
+                TransferOpKind::Move
+            } else {
+                TransferOpKind::Copy
+            };
+            let mut tasks = Vec::with_capacity(sources.len());
+            for src in sources {
+                let leaf = src.rsplit('/').next().unwrap_or("item");
+                let dst = format!("{dst_dir}/{leaf}");
+                tasks.push(Task::perform(
+                    backend::enqueue_transfer(op, src, dst),
+                    Message::ActionDone,
+                ));
+            }
+            let verb = if is_cut { "moving" } else { "copying" };
+            set_status(app, format!("Queued paste ({verb})…"), false, true);
+            Task::batch(tasks)
+        }
+        Message::NewExplorerTab => {
+            app.explorer_tabs.push(ExplorerTab {
+                path: app.current_path.clone(),
+                back: Vec::new(),
+                forward: Vec::new(),
+            });
+            app.active_explorer_tab = app.explorer_tabs.len() - 1;
+            Task::none()
+        }
+        Message::SwitchExplorerTab(idx) => {
+            if idx >= app.explorer_tabs.len() || idx == app.active_explorer_tab {
+                return Task::none();
+            }
+            if let Some(cur) = app.explorer_tabs.get_mut(app.active_explorer_tab) {
+                cur.path.clone_from(&app.current_path);
+                cur.back.clone_from(&app.nav_back);
+                cur.forward.clone_from(&app.nav_forward);
+            }
+            app.active_explorer_tab = idx;
+            let next = app.explorer_tabs[idx].clone();
+            app.nav_back = next.back;
+            app.nav_forward = next.forward;
+            navigate_to(app, next.path)
+        }
+        Message::CloseExplorerTab(idx) => {
+            if app.explorer_tabs.len() <= 1 || idx >= app.explorer_tabs.len() {
+                return Task::none();
+            }
+            app.explorer_tabs.remove(idx);
+            if app.active_explorer_tab >= app.explorer_tabs.len() {
+                app.active_explorer_tab = app.explorer_tabs.len() - 1;
+            }
+            let next = app.explorer_tabs[app.active_explorer_tab].clone();
+            app.nav_back = next.back;
+            app.nav_forward = next.forward;
+            navigate_to(app, next.path)
+        }
         Message::NativeAnalysisLoaded(res) => {
             app.native_analysis_loading = false;
             match res {
@@ -2240,6 +2388,8 @@ fn handle_key(app: &mut DriveQuiltApp, key: &Key) -> Task<Message> {
             .cloned()
     {
         app.active_entry = Some(sel.clone());
+        app.active_entry_security =
+            crate::native_backend::read_local_security_summary(&sel.virtual_path);
         app.rename_input = sel.name;
         app.details_panel_open = true;
         return Task::none();
@@ -2277,6 +2427,20 @@ fn handle_key(app: &mut DriveQuiltApp, key: &Key) -> Task<Message> {
                 }
                 "z" if app.active_tab == NavTab::Files && app.last_rename_undo.is_some() => {
                     return update(app, Message::UndoBulkRename);
+                }
+                "c" if app.active_tab == NavTab::Files && !app.selected_paths.is_empty() => {
+                    let paths: Vec<String> = app.selected_paths.iter().cloned().collect();
+                    return update(app, Message::ClipboardCopy(paths));
+                }
+                "x" if app.active_tab == NavTab::Files && !app.selected_paths.is_empty() => {
+                    let paths: Vec<String> = app.selected_paths.iter().cloned().collect();
+                    return update(app, Message::ClipboardCut(paths));
+                }
+                "v" if app.active_tab == NavTab::Files && app.clipboard.is_some() => {
+                    return update(app, Message::ClipboardPaste);
+                }
+                "t" if app.active_tab == NavTab::Files => {
+                    return update(app, Message::NewExplorerTab);
                 }
                 "1" => return update(app, Message::SwitchTab(NavTab::Home)),
                 "2" => return update(app, Message::SwitchTab(NavTab::Files)),
@@ -2516,6 +2680,7 @@ fn handle_explorer(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
             app.file_preview = None;
             let should_preview = is_previewable_text(&entry.name);
             let vp = entry.virtual_path.clone();
+            app.active_entry_security = crate::native_backend::read_local_security_summary(&vp);
             app.active_entry = Some(entry);
             app.details_panel_open = true;
             if should_preview {
@@ -2759,6 +2924,10 @@ fn navigate_to(app: &mut DriveQuiltApp, path: String) -> Task<Message> {
     app.context_menu_entry = None;
     app.explorer_loading = true;
     app.current_path.clone_from(&path);
+    app.active_entry_security = None;
+    if let Some(tab) = app.explorer_tabs.get_mut(app.active_explorer_tab) {
+        tab.path.clone_from(&path);
+    }
     app.folder_history.record(path.clone());
     // Update continuous Spacedrive `FsWatcher` target for local provider directories.
     let watch_target = if path == "/" {
@@ -3608,6 +3777,37 @@ mod tests {
         assert!(app.copies_loading);
         assert!(app.notifications.is_empty());
         assert!(app.file_copies.is_none());
+    }
+
+    #[test]
+    fn favorites_tabs_and_clipboard_state_transitions_work() {
+        let mut app = DriveQuiltApp::default();
+        assert_eq!(app.explorer_tabs.len(), 1);
+        let _ = update(&mut app, Message::ToggleFavorite("/local/docs".to_owned()));
+        assert_eq!(app.favorites, vec!["/local/docs".to_owned()]);
+        let _ = update(&mut app, Message::ToggleFavorite("/local/docs".to_owned()));
+        assert_eq!(app.favorites, Vec::<String>::new());
+
+        let _ = update(&mut app, Message::NewExplorerTab);
+        assert_eq!(app.explorer_tabs.len(), 2);
+        assert_eq!(app.active_explorer_tab, 1);
+        let _ = update(&mut app, Message::CloseExplorerTab(1));
+        assert_eq!(app.explorer_tabs.len(), 1);
+        assert_eq!(app.active_explorer_tab, 0);
+
+        let _ = update(
+            &mut app,
+            Message::ClipboardCopy(vec!["/local/a.txt".to_owned()]),
+        );
+        assert_eq!(
+            app.clipboard,
+            Some((vec!["/local/a.txt".to_owned()], false))
+        );
+        let _ = update(
+            &mut app,
+            Message::ClipboardCut(vec!["/local/b.txt".to_owned()]),
+        );
+        assert_eq!(app.clipboard, Some((vec!["/local/b.txt".to_owned()], true)));
     }
 
     #[test]

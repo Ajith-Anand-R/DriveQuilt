@@ -367,11 +367,42 @@ fn build_sidebar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
         .into()
     };
 
+    let mut favorites_section = column![].spacing(2);
+    if !collapsed && !app.favorites.is_empty() {
+        favorites_section = favorites_section
+            .push(container(text("FAVORITES").size(FS_MICRO).color(t.text_muted)).padding([8, 10]));
+        for fav in &app.favorites {
+            let label = fav
+                .rsplit('/')
+                .find(|s| !s.is_empty())
+                .unwrap_or("All Files")
+                .to_owned();
+            let active = app.active_tab == NavTab::Files && app.current_path == *fav;
+            favorites_section = favorites_section.push(
+                button(
+                    row![
+                        icons::icon(Icon::Sparkles, 13.0, t.accent),
+                        text(label)
+                            .size(FS_CAPTION)
+                            .color(if active { t.accent } else { t.text_primary })
+                            .width(Length::Fill),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([5, 10])
+                .style(theme::btn_nav(dark, active))
+                .on_press(Message::NavigateTo(fav.clone())),
+            );
+        }
+    }
+
     let inner = column![
         brand_header,
         h_divider(dark),
         components::slim_scroll(
-            column![nav_col, h_divider(dark), storage_section]
+            column![nav_col, favorites_section, h_divider(dark), storage_section]
                 .spacing(SP_SM)
                 .padding([10, 8]),
             dark,

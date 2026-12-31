@@ -29,10 +29,62 @@ const OVERSCAN_ROWS: usize = 6;
 
 /// Renders the Unified File Explorer screen.
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
     let t = theme::tokens(dark);
 
     let toolbar = build_action_toolbar(app, dark);
+
+    let tab_bar: Element<'_, Message> = if app.explorer_tabs.len() > 1 {
+        let mut r = row![].spacing(4).align_y(Alignment::Center);
+        for (i, tab) in app.explorer_tabs.iter().enumerate() {
+            let active = i == app.active_explorer_tab;
+            let label = tab
+                .path
+                .rsplit('/')
+                .find(|s| !s.is_empty())
+                .unwrap_or("All Files")
+                .to_owned();
+            r = r.push(
+                container(
+                    row![
+                        button(text(label).size(FS_MICRO).color(if active {
+                            t.accent
+                        } else {
+                            t.text_secondary
+                        }))
+                        .padding([3, 8])
+                        .style(theme::btn_ghost(dark, active))
+                        .on_press(Message::SwitchExplorerTab(i)),
+                        button(icons::icon(Icon::Close, 11.0, t.text_muted))
+                            .padding([2, 4])
+                            .style(theme::btn_ghost(dark, false))
+                            .on_press(Message::CloseExplorerTab(i)),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .style(theme::flat_surface(
+                    if active {
+                        t.accent_soft
+                    } else {
+                        t.surface_elevated
+                    },
+                    t.border_subtle,
+                    R_SM,
+                )),
+            );
+        }
+        r = r.push(icon_btn(
+            Icon::Plus,
+            "New Tab (Ctrl+T)",
+            dark,
+            false,
+            Some(Message::NewExplorerTab),
+        ));
+        r.into()
+    } else {
+        space().height(0).into()
+    };
 
     let new_folder_bar: Element<'_, Message> = if app.new_folder_open {
         card_compact(
@@ -124,6 +176,7 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
 
     let content_area: Element<'_, Message> = container(
         column![
+            tab_bar,
             toolbar,
             new_folder_bar,
             offline_banner,
@@ -183,6 +236,29 @@ fn build_action_toolbar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message>
             false,
             (app.current_path != "/").then_some(Message::NavigateUp),
         ),
+        icon_btn(
+            Icon::Plus,
+            "New Tab (Ctrl+T)",
+            dark,
+            false,
+            Some(Message::NewExplorerTab),
+        ),
+        if app.current_path == "/" {
+            space().width(0).into()
+        } else {
+            let pinned = app.favorites.contains(&app.current_path);
+            icon_btn(
+                Icon::Sparkles,
+                if pinned {
+                    "Unpin Favorite"
+                } else {
+                    "Pin Folder to Favorites"
+                },
+                dark,
+                pinned,
+                Some(Message::ToggleFavorite(app.current_path.clone())),
+            )
+        },
     ]
     .spacing(2)
     .align_y(Alignment::Center);
@@ -250,6 +326,22 @@ fn build_action_toolbar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message>
                     "Undo Rename",
                     dark,
                     Some(Message::UndoBulkRename),
+                )
+            } else {
+                space().width(0).into()
+            },
+            if let Some((ref items, is_cut)) = app.clipboard {
+                components::secondary_btn(
+                    Icon::Copy,
+                    if is_cut {
+                        "Paste Move"
+                    } else if items.len() > 1 {
+                        "Paste Copy"
+                    } else {
+                        "Paste"
+                    },
+                    dark,
+                    Some(Message::ClipboardPaste),
                 )
             } else {
                 space().width(0).into()
@@ -733,6 +825,11 @@ fn build_details_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> 
         ]
         .spacing(SP_SM);
 
+        if let Some((ref owner, ref acl)) = app.active_entry_security {
+            col = col.push(kv_row("Owner", owner, dark));
+            col = col.push(kv_row("Access (ACL)", acl, dark));
+        }
+
         if entry.kind_label == "file" {
             col = col.push(h_divider(dark));
             col = col.push(components::secondary_btn(
@@ -1197,6 +1294,21 @@ pub(crate) fn context_menu_overlay(
             Icon::Copy,
             "Queue Copy (in Details)",
             Message::ClickEntry(entry.clone()),
+            false,
+        ));
+    }
+
+    items = items.push(menu_btn(
+        Icon::Copy,
+        "Copy (Ctrl+C)",
+        Message::ClipboardCopy(vec![entry.virtual_path.clone()]),
+        false,
+    ));
+    if can_modify {
+        items = items.push(menu_btn(
+            Icon::MoveFile,
+            "Cut (Ctrl+X)",
+            Message::ClipboardCut(vec![entry.virtual_path.clone()]),
             false,
         ));
     }

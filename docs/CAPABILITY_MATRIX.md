@@ -24,13 +24,14 @@ engines to its actual runtime status, desktop UI access, and verified test statu
 | Exact `\\?\` long-path handling | `rf-win-ops::wide` | `drivequilt_native_ops::win::wide` | All local file ops | Integrated |
 | Natural filename sorting (`file2 < file10`) | `rf-core-lite::sort` | `drivequilt_core::natural_cmp` | Explorer Name sort | Integrated |
 | Bulk rename (find/replace, regex, pattern, case, prefix/suffix, swap-safe plan, undo) | `rf-core-lite::rename` | `drivequilt_native_ops::rename` | Explorer **Bulk Rename** modal + `Undo` (`Ctrl+Z`) | Integrated |
-| Squarified treemap layout | `rf-core-lite::treemap` | `drivequilt_storage_analysis::squarify` | Analytics treemap strip | Integrated |
+| Squarified treemap layout & drill-down | `rf-core-lite::treemap` | `drivequilt_storage_analysis::squarify` | Analytics interactive clickable folder treemap (`AnalyzePath`) | Integrated |
 | Archive browse / list (ZIP, 7z, tar, tar.gz/zst/xz/bz2, ISO, UDF) | `rf-archive` | `drivequilt_archive::list_archive` | Explorer **Browse Archive** modal | Integrated |
 | Archive extract (Zip Slip checks, cooperative cancel) | `rf-archive` | `drivequilt_archive::extract_archive` | Explorer **Extract Here** | Integrated |
 | Archive create (ZIP) | `rf-archive` | `drivequilt_archive::create_zip` | Explorer **Zip** selection button | Integrated |
 | Archive editing / conversion / 7z & tar.zst create | `rf-archive` | Re-exported in `drivequilt_archive` | API ready | Adapter |
 | RAR / CBR decoding (`rarchive`, git-only dep) | `rf-archive/no_rarchive.rs` | Explicit error returned | Disabled (clear error) | Excluded (`deny.toml` `allow-git = []`) |
-| Disk usage / folder size cache / duplicates / hashing / security ACLs | `rf-win-ops::{diskusage, foldersize, duplicates, hash, security}` | Re-exported in `drivequilt_native_ops` | API ready (verified duplicates use `BLAKE3` in `drivequilt_metadata`) | Adapter |
+| Disk usage / folder size cache / duplicates / hashing | `rf-win-ops::{diskusage, foldersize, duplicates, hash}` | Re-exported in `drivequilt_native_ops` | API ready (verified duplicates use `BLAKE3` in `drivequilt_metadata`) | Adapter |
+| Windows file owner & ACL properties (read-only) | `rf-win-ops::security::read` | `drivequilt_native_ops::upstream_security::read` | Explorer Details panel (**Owner** & **Access (ACL)**) | Integrated |
 | GUI context menu, drag-drop, SendTo, shell namespace, media converter | `rf-win` excluded modules | Explicit-error stubs | Intentionally excluded | Excluded |
 
 ## 2. Glint (`shadijhade/glint` @ `fec9eff0`, MIT)
@@ -42,7 +43,7 @@ engines to its actual runtime status, desktop UI access, and verified test statu
 | Compact in-memory `Tree` index | `glint-index::tree::Tree` | `FileIndex::to_glint_tree` / `search_glint` | Analytics Glint badge & index | Integrated |
 | Persistent index snapshot save/load | `glint-index::snapshot` | `FileIndex::{save_glint_snapshot, load_glint_snapshot}` | Analytics persists snapshots automatically | Integrated |
 | NTFS MFT / USN journal record parsers | `glint-index::{record, usn}` | Re-exported + `drivequilt_native_index::{mft, usn}` | Admin NTFS fast path / non-admin walk fallback | Integrated |
-| Bounded folder visit history | `glint-index::history` (concept + `FolderHistory`) | `drivequilt_native_index::FolderHistory` | Explorer navigation records visits | Integrated |
+| Bounded folder visit history | `glint-index::history` (concept + `FolderHistory`) | `drivequilt_native_index::FolderHistory` | Recent Files **Recently Visited Folders** chips + Explorer recording | Integrated |
 | Growth tracking / shadow / store / WTF-8 | `glint-index::{growth, shadow, store, wtf8}` | Re-exported in `drivequilt_native_index` | API ready | Adapter |
 | Elevated Windows Service / Named Pipe IPC / Self-Updater | `glint-index` excluded | Excluded per security & no-self-update rules | Intentionally excluded | Excluded |
 

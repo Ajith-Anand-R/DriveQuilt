@@ -274,6 +274,9 @@ pub(crate) struct UiPreferences {
     /// `"shallow"` or `"content"`.
     #[serde(default = "default_index_pref")]
     pub(crate) index_mode: String,
+    /// Pinned favorite virtual paths shown in the sidebar.
+    #[serde(default)]
+    pub(crate) favorites: Vec<String>,
 }
 
 fn default_theme_pref() -> String {
@@ -293,6 +296,7 @@ impl Default for UiPreferences {
             sidebar_collapsed: false,
             explorer_view: default_view_pref(),
             index_mode: default_index_pref(),
+            favorites: Vec::new(),
         }
     }
 }

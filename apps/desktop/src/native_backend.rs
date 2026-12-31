@@ -307,6 +307,39 @@ pub(crate) async fn restore_local_recycle_item(item: RecycleItem) -> Result<Stri
     Ok(format!("Restored '{}'.", restored.display()))
 }
 
+/// Reads read-only Windows file owner & ACL summary via vendored `rf_win_ops::security::read`.
+pub(crate) fn read_local_security_summary(virtual_path: &str) -> Option<(String, String)> {
+    #[cfg(windows)]
+    {
+        let os_path = resolve_local_os_path_for_watch(virtual_path)?;
+        let sec = drivequilt_native_ops::upstream_security::read(&os_path).ok()?;
+        let owner = sec.owner.unwrap_or_else(|| "Unknown".to_owned());
+        let acl_summary = if sec.null_dacl {
+            "Unrestricted (null DACL)".to_owned()
+        } else {
+            let names: Vec<&str> = sec
+                .entries
+                .iter()
+                .take(3)
+                .map(|e| e.name.as_str())
+                .collect();
+            if sec.entries.len() > 3 {
+                format!("{} (+{} more)", names.join(", "), sec.entries.len() - 3)
+            } else if names.is_empty() {
+                "No explicit ACEs".to_owned()
+            } else {
+                names.join(", ")
+            }
+        };
+        Some((owner, acl_summary))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = virtual_path;
+        None
+    }
+}
+
 /// Resolves a local OS path synchronously for feeding the continuous Spacedrive `FsWatcher`.
 pub(crate) fn resolve_local_os_path_for_watch(virtual_path: &str) -> Option<PathBuf> {
     let (cfg, _, _) = load_runtime().ok()?;

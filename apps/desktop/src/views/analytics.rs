@@ -569,24 +569,40 @@ fn build_native_analysis_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, M
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let weight = ((tile.bytes.saturating_mul(100)) / total).max(4) as u16;
             let color = CAT_COLORS[i % CAT_COLORS.len()];
-            tiles_row = tiles_row.push(
-                container(
-                    column![
-                        text(&tile.name)
-                            .size(FS_MICRO)
-                            .wrapping(text::Wrapping::None)
-                            .color(Color::WHITE),
-                        text(format_bytes(tile.bytes))
-                            .size(FS_MICRO)
-                            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.85)),
-                    ]
-                    .spacing(1),
-                )
-                .width(Length::FillPortion(weight))
-                .height(64)
-                .padding([6, 8])
-                .style(theme::flat_surface(color, Color::TRANSPARENT, 6.0)),
-            );
+            let inner = column![
+                text(&tile.name)
+                    .size(FS_MICRO)
+                    .wrapping(text::Wrapping::None)
+                    .color(Color::WHITE),
+                text(format_bytes(tile.bytes))
+                    .size(FS_MICRO)
+                    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.85)),
+            ]
+            .spacing(1);
+            let tile_el: Element<'_, Message> = if tile.is_dir
+                && let Some(ref p) = tile.path
+            {
+                iced::widget::button(inner)
+                    .width(Length::FillPortion(weight))
+                    .height(64)
+                    .padding([6, 8])
+                    .style(move |_theme, _status| iced::widget::button::Style {
+                        background: Some(iced::Background::Color(color)),
+                        text_color: Color::WHITE,
+                        border: iced::Border::default().rounded(6.0),
+                        ..iced::widget::button::Style::default()
+                    })
+                    .on_press(Message::AnalyzePath(p.clone()))
+                    .into()
+            } else {
+                container(inner)
+                    .width(Length::FillPortion(weight))
+                    .height(64)
+                    .padding([6, 8])
+                    .style(theme::flat_surface(color, Color::TRANSPARENT, 6.0))
+                    .into()
+            };
+            tiles_row = tiles_row.push(tile_el);
         }
         content = content.push(tiles_row);
     }

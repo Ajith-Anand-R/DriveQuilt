@@ -12,6 +12,7 @@ use crate::theme::{self, FS_CAPTION, FS_MICRO, FS_SMALL, FS_TITLE, R_SM, SP_LG, 
 
 /// Renders the Recent Files timeline screen.
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
     let t = theme::tokens(dark);
     let now_ms = now_epoch_ms();
@@ -87,10 +88,59 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
         sections.into()
     };
 
+    let recent_folders: Element<'_, Message> = {
+        let history = app.folder_history.recent(8);
+        if history.is_empty() {
+            iced::widget::space().height(0).into()
+        } else {
+            let mut chips = row![].spacing(6);
+            for item in history {
+                let label = item
+                    .path
+                    .rsplit('/')
+                    .find(|s| !s.is_empty())
+                    .unwrap_or("All Files")
+                    .to_owned();
+                let target = item.path.clone();
+                chips = chips.push(
+                    button(
+                        row![
+                            crate::icons::icon(Icon::Folder, 12.0, t.accent),
+                            text(format!("{label} ({})", item.visits))
+                                .size(FS_MICRO)
+                                .color(t.text_primary),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([4, 9])
+                    .style(theme::btn_ghost(dark, false))
+                    .on_press(Message::NavigateTo(target)),
+                );
+            }
+            card(
+                column![
+                    text("Recently Visited Folders (Glint FolderHistory)")
+                        .size(FS_CAPTION)
+                        .color(t.text_secondary),
+                    chips.wrap(),
+                ]
+                .spacing(6),
+                dark,
+            )
+            .width(Length::Fill)
+            .into()
+        }
+    };
+
     components::slim_scroll(
-        container(column![header, body].spacing(SP_LG).width(Length::Fill))
-            .padding([20, 24])
-            .width(Length::Fill),
+        container(
+            column![header, recent_folders, body]
+                .spacing(SP_LG)
+                .width(Length::Fill),
+        )
+        .padding([20, 24])
+        .width(Length::Fill),
         dark,
     )
     .height(Length::Fill)
