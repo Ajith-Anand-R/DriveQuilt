@@ -12,6 +12,7 @@ mod capture;
 mod charts;
 mod components;
 mod copy_backend;
+mod dual_pane;
 mod format;
 mod icons;
 mod native_backend;

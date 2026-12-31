@@ -13,16 +13,24 @@ use crate::theme::{
     SP_MD, SP_SM, ThemeMode,
 };
 
-const SHORTCUTS: [(&str, &str); 9] = [
+const SHORTCUTS: [(&str, &str); 14] = [
     ("Ctrl + K / Ctrl + F", "Focus universal search bar"),
     ("Ctrl + B", "Collapse or expand sidebar"),
-    ("Ctrl + R", "Refresh storage status & files"),
+    ("Ctrl + R / F5", "Refresh storage status & files"),
     ("Ctrl + A", "Select all entries in Explorer"),
+    ("Ctrl + T", "Open a new Explorer tab"),
+    ("Ctrl + Shift + D", "Toggle dual-pane Explorer mode"),
+    ("F6", "Switch active pane in dual-pane mode"),
+    (
+        "Ctrl + C / X / V",
+        "Copy, cut, and paste via transfer queue",
+    ),
+    ("F2", "Rename selected file or folder"),
+    ("Ctrl + Z", "Undo last bulk rename"),
+    ("Alt + Left/Right/Up", "Back, forward, or parent folder"),
     ("Delete", "Confirm delete selected items"),
     ("Escape", "Close menus, dialogs, or modals"),
-    ("Ctrl + 1 .. 9, 0", "Jump between primary views"),
-    ("Ctrl + ,", "Open Settings"),
-    ("Right-click / ⋮", "Open file context menu"),
+    ("Ctrl + 1 .. 9, 0 / ,", "Jump between views or Settings"),
 ];
 
 /// Renders the Settings screen.
@@ -91,6 +99,12 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
             .spacing(SP_SM)
             .align_y(Alignment::Center),
             h_divider(dark),
+            checkbox(app.dual_pane_enabled)
+                .label("Enable dual-pane side-by-side browsing in Explorer (Ctrl+Shift+D)")
+                .size(15)
+                .text_size(FS_SMALL)
+                .style(theme::styled_checkbox(dark))
+                .on_toggle(|_| Message::ToggleDualPane),
             checkbox(app.sidebar_collapsed)
                 .label("Start with compact icon-only sidebar")
                 .size(15)

@@ -43,6 +43,37 @@ pub(crate) struct NativeAnalysisResult {
     pub(crate) treemap_tiles: Vec<TreemapTile>,
     /// True when a persisted Glint snapshot was written (or updated) for reuse on next start.
     pub(crate) snapshot_persisted: bool,
+    /// Real byte delta compared to the previous recorded scan for the same root.
+    pub(crate) growth_delta_bytes: Option<i64>,
+    /// Number of historical scans stored for this root.
+    pub(crate) growth_points: usize,
+}
+
+/// Summary of background Glint snapshot loading performed at application startup.
+#[derive(Debug, Clone)]
+pub(crate) struct GlintStartupSummary {
+    /// Valid persisted snapshots loaded cleanly without blocking startup.
+    pub(crate) loaded_snapshots: usize,
+    /// Total indexed file records loaded from snapshots.
+    pub(crate) total_files: u64,
+    /// Snapshots older than 24 hours (eligible for background reconciliation).
+    pub(crate) stale_count: usize,
+    /// Corrupt or incompatible snapshots safely removed.
+    pub(crate) corrupt_removed: usize,
+    /// Background load wall time in milliseconds.
+    pub(crate) elapsed_ms: u64,
+    /// Total growth-history records loaded across roots.
+    pub(crate) reconciled_roots: usize,
+}
+
+/// One persisted storage growth observation for a real local scan.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct GrowthPoint {
+    pub(crate) root: String,
+    pub(crate) total_bytes: u64,
+    pub(crate) file_count: u64,
+    pub(crate) dir_count: u64,
+    pub(crate) recorded_at_ms: i64,
 }
 
 /// Resolves a virtual path to its validated local OS filesystem path (only for `LocalFsProvider`).
@@ -220,17 +251,83 @@ pub(crate) async fn extract_local_archive(virtual_path: String) -> Result<String
 }
 
 /// Lists entries inside a local archive using vendored `rf-archive` (ZIP, 7z, tar*, ISO/UDF).
+/// Returns `(entries, is_editable)`.
 pub(crate) async fn list_archive_entries(
     virtual_path: String,
-) -> Result<Vec<drivequilt_archive::ArchiveEntry>, String> {
+) -> Result<(Vec<drivequilt_archive::ArchiveEntry>, bool), String> {
     let (cfg, _, _) = load_runtime()?;
     let archive_path = resolve_local_os_path(&cfg, &virtual_path)?
         .ok_or_else(|| "Archive browsing currently supports local storage files.".to_owned())?;
     tokio::task::spawn_blocking(move || {
-        drivequilt_archive::list_archive(&archive_path).map_err(|e| e.to_string())
+        let editable = drivequilt_archive::is_archive_editable(&archive_path);
+        let entries = drivequilt_archive::list_archive(&archive_path).map_err(|e| e.to_string())?;
+        Ok((entries, editable))
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Deletes a single entry inside an editable local archive via vendored `rf-archive::delete`.
+pub(crate) async fn delete_local_archive_entry(
+    archive_vp: String,
+    inner_path: String,
+) -> Result<String, String> {
+    let (cfg, _, _) = load_runtime()?;
+    let archive_path = resolve_local_os_path(&cfg, &archive_vp)?
+        .ok_or_else(|| "Archive editing currently supports local storage files.".to_owned())?;
+    let deleted_name = inner_path.clone();
+    tokio::task::spawn_blocking(move || {
+        let cancel = AtomicBool::new(false);
+        drivequilt_archive::delete_archive_entries(&archive_path, &[inner_path], &cancel)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(format!("Removed '{deleted_name}' from archive."))
+}
+
+/// Creates a directory inside an editable local archive via vendored `rf-archive::create_dir`.
+pub(crate) async fn create_local_archive_dir(
+    archive_vp: String,
+    name: String,
+) -> Result<String, String> {
+    let trimmed = name.trim().to_owned();
+    if trimmed.is_empty() {
+        return Err("Enter a folder name.".to_owned());
+    }
+    let (cfg, _, _) = load_runtime()?;
+    let archive_path = resolve_local_os_path(&cfg, &archive_vp)?
+        .ok_or_else(|| "Archive editing currently supports local storage files.".to_owned())?;
+    let created_name = trimmed.clone();
+    tokio::task::spawn_blocking(move || {
+        let cancel = AtomicBool::new(false);
+        drivequilt_archive::create_folder_in_archive(&archive_path, "", &trimmed, &cancel)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(format!("Created folder '{created_name}' inside archive."))
+}
+
+/// Picks a local file and adds it into an editable archive via vendored `rf-archive::add`.
+pub(crate) async fn add_local_file_to_archive(archive_vp: String) -> Result<String, String> {
+    let picked = crate::backend::pick_upload_file()
+        .await
+        .ok_or_else(|| "Cancelled.".to_owned())?;
+    let (cfg, _, _) = load_runtime()?;
+    let archive_path = resolve_local_os_path(&cfg, &archive_vp)?
+        .ok_or_else(|| "Archive editing currently supports local storage files.".to_owned())?;
+    let fname = picked
+        .file_name()
+        .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
+    tokio::task::spawn_blocking(move || {
+        let cancel = AtomicBool::new(false);
+        drivequilt_archive::add_files_to_archive(&archive_path, &[picked], "", &cancel)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(format!("Added '{fname}' to archive."))
 }
 
 /// Compresses selected local items into a sibling `.zip` archive via vendored `rf-archive`.
@@ -238,46 +335,77 @@ pub(crate) async fn create_zip_from_selection(
     dir_virtual_path: String,
     target_paths: Vec<String>,
 ) -> Result<String, String> {
+    create_archive_from_selection(
+        dir_virtual_path,
+        target_paths,
+        drivequilt_archive::ArchiveFormat::Zip,
+    )
+    .await
+}
+
+/// Compresses selected local items into a `.zip`, `.7z`, or `.tar.zst` archive via `rf-archive`.
+pub(crate) async fn create_archive_from_selection(
+    dir_virtual_path: String,
+    target_paths: Vec<String>,
+    format: drivequilt_archive::ArchiveFormat,
+) -> Result<String, String> {
     let (cfg, _, _) = load_runtime()?;
     let os_dir = resolve_local_os_path(&cfg, &dir_virtual_path)?
-        .ok_or_else(|| "ZIP creation currently supports local storage folders.".to_owned())?;
+        .ok_or_else(|| "Archive creation currently supports local storage folders.".to_owned())?;
     let mut os_sources = Vec::with_capacity(target_paths.len());
     for vp in &target_paths {
         let Some(p) = resolve_local_os_path(&cfg, vp)? else {
-            return Err(format!("Cannot zip remote path '{vp}'."));
+            return Err(format!("Cannot archive remote path '{vp}'."));
         };
         os_sources.push(p);
     }
     if os_sources.is_empty() {
         return Err("Select at least one local file or folder to compress.".to_owned());
     }
-    let archive_name = if os_sources.len() == 1 {
-        let stem = os_sources[0].file_stem().map_or_else(
+    let ext = format.extension();
+    let stem = if os_sources.len() == 1 {
+        os_sources[0].file_stem().map_or_else(
             || "archive".to_owned(),
             |s| s.to_string_lossy().into_owned(),
-        );
-        format!("{stem}.zip")
+        )
     } else {
-        "selection.zip".to_owned()
+        "selection".to_owned()
     };
-    let mut zip_path = os_dir.join(&archive_name);
-    if zip_path.exists() {
+    let mut out_path = os_dir.join(format!("{stem}.{ext}"));
+    if out_path.exists() {
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        zip_path = os_dir.join(format!("archive_{ts}.zip"));
+        out_path = os_dir.join(format!("archive_{ts}.{ext}"));
     }
-    let zip_out = zip_path.clone();
+    let archive_out = out_path.clone();
     let count = tokio::task::spawn_blocking(move || {
         let cancel = AtomicBool::new(false);
-        drivequilt_archive::create_zip(&zip_out, &os_sources, &cancel).map_err(|e| e.to_string())
+        drivequilt_archive::create_archive(&archive_out, &os_sources, format, 6, &cancel)
+            .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())??;
     Ok(format!(
         "Created '{}' ({count} file(s)).",
-        zip_path.file_name().unwrap_or_default().to_string_lossy()
+        out_path.file_name().unwrap_or_default().to_string_lossy()
     ))
+}
+
+/// Computes a full `BLAKE3` checksum for a local file via `drivequilt_native_ops::blake3_file`.
+pub(crate) async fn compute_local_blake3_hash(
+    virtual_path: String,
+) -> Result<(String, u64, String), String> {
+    let (cfg, _, _) = load_runtime()?;
+    let os_path = resolve_local_os_path(&cfg, &virtual_path)?
+        .ok_or_else(|| "Checksum computation currently supports local files.".to_owned())?;
+    let (len, hex) = tokio::task::spawn_blocking(move || {
+        let ctrl = OpControl::new();
+        drivequilt_native_ops::blake3_file(&os_path, &ctrl).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok((virtual_path, len, hex))
 }
 
 /// Lists recoverable items from the Windows Recycle Bin for the active local drive.
@@ -357,15 +485,173 @@ fn drive_root_of(path: &Path) -> Option<PathBuf> {
     }
 }
 
+fn snapshots_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map_or_else(
+            || std::env::temp_dir().join("drivequilt_glint_snapshots"),
+            |p| p.join("DriveQuilt").join("glint_snapshots"),
+        );
+    let _ = std::fs::create_dir_all(&base);
+    base
+}
+
 fn snapshot_file_for_root(root: &Path) -> PathBuf {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in root.to_string_lossy().as_bytes() {
         hash ^= u64::from(*b);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
-    let dir = std::env::temp_dir().join("drivequilt_glint_snapshots");
-    let _ = std::fs::create_dir_all(&dir);
-    dir.join(format!("glint_{hash:016x}.idx"))
+    snapshots_dir().join(format!("glint_{hash:016x}.idx"))
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+struct GrowthHistoryFile {
+    #[serde(default)]
+    points: Vec<GrowthPoint>,
+}
+
+fn growth_history_path() -> PathBuf {
+    snapshots_dir().join("growth_history.toml")
+}
+
+fn record_growth_point(
+    root: &Path,
+    total_bytes: u64,
+    file_count: u64,
+    dir_count: u64,
+) -> (Option<i64>, usize) {
+    let path = growth_history_path();
+    let mut history: Vec<GrowthPoint> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| toml::from_str::<GrowthHistoryFile>(&s).ok())
+        .map_or_else(Vec::new, |f| f.points);
+    let root_key = root.to_string_lossy().into_owned();
+    let prev = history
+        .iter()
+        .rev()
+        .find(|p| p.root == root_key)
+        .map(|p| p.total_bytes);
+    let delta = prev.map(|p| {
+        i64::try_from(total_bytes)
+            .unwrap_or(i64::MAX)
+            .saturating_sub(i64::try_from(p).unwrap_or(i64::MAX))
+    });
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0);
+    history.push(GrowthPoint {
+        root: root_key.clone(),
+        total_bytes,
+        file_count,
+        dir_count,
+        recorded_at_ms: now_ms,
+    });
+    if history.len() > 60 {
+        let drop_n = history.len() - 60;
+        history.drain(..drop_n);
+    }
+    let root_points = history.iter().filter(|p| p.root == root_key).count();
+    if let Ok(encoded) = toml::to_string(&GrowthHistoryFile { points: history }) {
+        let _ = std::fs::write(&path, encoded);
+    }
+    (delta, root_points)
+}
+
+/// Validates and loads persisted Glint snapshots in the background during startup.
+/// Corrupt/incompatible files are safely removed; stale (> 24h) roots are reconciled cleanly.
+pub(crate) async fn load_startup_glint_snapshots() -> GlintStartupSummary {
+    let started = std::time::Instant::now();
+    let Ok((cfg, _, _)) = load_runtime() else {
+        return GlintStartupSummary {
+            loaded_snapshots: 0,
+            total_files: 0,
+            stale_count: 0,
+            corrupt_removed: 0,
+            elapsed_ms: 0,
+            reconciled_roots: 0,
+        };
+    };
+    let roots: Vec<PathBuf> = cfg
+        .local_providers
+        .iter()
+        .map(|p| PathBuf::from(&p.root_path))
+        .collect();
+    tokio::task::spawn_blocking(move || {
+        const STALE_MS: i64 = 24 * 60 * 60 * 1000;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_millis()).ok())
+            .unwrap_or(0);
+        let mut loaded = 0usize;
+        let mut total_files = 0u64;
+        let mut stale = 0usize;
+        let mut corrupt_removed = 0usize;
+        let mut reconciled = 0usize;
+
+        for root in roots {
+            if !root.exists() {
+                continue;
+            }
+            let snap_path = snapshot_file_for_root(&root);
+            if snap_path.exists() {
+                match FileIndex::load_glint_snapshot(&snap_path) {
+                    Ok((tree, meta)) => {
+                        loaded += 1;
+                        total_files = total_files.saturating_add(tree.stats().files);
+                        let age_ms = now_ms.saturating_sub(meta.saved_at);
+                        if meta.saved_at <= 0 || age_ms > STALE_MS {
+                            stale += 1;
+                            let rebuilt = FileIndex::build(&root);
+                            if rebuilt.save_glint_snapshot(&snap_path).is_ok() {
+                                reconciled += 1;
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            path = %snap_path.display(),
+                            error = %err,
+                            "Removing corrupt or incompatible Glint snapshot"
+                        );
+                        if std::fs::remove_file(&snap_path).is_ok() {
+                            corrupt_removed += 1;
+                        }
+                        let rebuilt = FileIndex::build(&root);
+                        if rebuilt.save_glint_snapshot(&snap_path).is_ok() {
+                            reconciled += 1;
+                        }
+                    }
+                }
+            } else {
+                let rebuilt = FileIndex::build(&root);
+                if rebuilt.save_glint_snapshot(&snap_path).is_ok() {
+                    total_files = total_files.saturating_add(rebuilt.len() as u64);
+                    reconciled += 1;
+                }
+            }
+        }
+        GlintStartupSummary {
+            loaded_snapshots: loaded,
+            total_files,
+            stale_count: stale,
+            corrupt_removed,
+            elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(0),
+            reconciled_roots: reconciled,
+        }
+    })
+    .await
+    .unwrap_or(GlintStartupSummary {
+        loaded_snapshots: 0,
+        total_files: 0,
+        stale_count: 0,
+        corrupt_removed: 0,
+        elapsed_ms: 0,
+        reconciled_roots: 0,
+    })
 }
 
 /// Runs native NTFS/USN (or graceful native walk fallback) indexing + parallel disk analysis
@@ -391,6 +677,12 @@ pub(crate) async fn run_native_storage_analysis(
         let snap_path = snapshot_file_for_root(&root);
         let snapshot_persisted = index.save_glint_snapshot(&snap_path).is_ok();
         let report = analyze_directory(&root, 15, 12);
+        let (growth_delta_bytes, growth_points) = record_growth_point(
+            &root,
+            report.total_bytes,
+            report.file_count,
+            report.dir_count,
+        );
         let treemap_tiles = layout_treemap(&report.children, Rect::new(0.0, 0.0, 960.0, 340.0), 18);
         let backend_label = match idx_stats.backend {
             IndexBackend::NtfsUsn => "NTFS USN/MFT",
@@ -406,6 +698,8 @@ pub(crate) async fn run_native_storage_analysis(
             report,
             treemap_tiles,
             snapshot_persisted,
+            growth_delta_bytes,
+            growth_points,
         })
     })
     .await

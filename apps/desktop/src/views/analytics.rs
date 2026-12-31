@@ -519,6 +519,32 @@ fn build_native_analysis_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, M
         ));
     }
 
+    let growth_label = match res.growth_delta_bytes {
+        Some(0) => format!("No change ({} scans)", res.growth_points),
+        Some(d) if d > 0 => format!(
+            "+{} since last scan ({} scans)",
+            format_bytes(d.cast_unsigned()),
+            res.growth_points
+        ),
+        Some(d) => format!(
+            "-{} since last scan ({} scans)",
+            format_bytes(d.unsigned_abs()),
+            res.growth_points
+        ),
+        None => format!("Baseline recorded ({} scan)", res.growth_points),
+    };
+    let startup_line = app.glint_startup.as_ref().map(|s| {
+        format!(
+            "Startup Glint snapshots: {} loaded ({} files, {} stale, {} corrupt removed, {} reconciled) in {} ms",
+            s.loaded_snapshots,
+            s.total_files,
+            s.stale_count,
+            s.corrupt_removed,
+            s.reconciled_roots,
+            s.elapsed_ms,
+        )
+    });
+
     content = content.push(
         row![
             text(format!("Root: {}", res.report.root.display()))
@@ -526,7 +552,7 @@ fn build_native_analysis_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, M
                 .color(t.text_secondary)
                 .width(Length::Fill),
             text(format!(
-                "{} entries · {} ({analysis_ms:.1} ms scan)",
+                "{} entries · {} ({analysis_ms:.1} ms scan) · {growth_label}",
                 res.indexed_entries,
                 format_bytes(res.report.total_bytes),
             ))
@@ -535,6 +561,9 @@ fn build_native_analysis_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, M
         ]
         .align_y(Alignment::Center),
     );
+    if let Some(ref line) = startup_line {
+        content = content.push(text(line.clone()).size(FS_MICRO).color(t.text_muted));
+    }
 
     if let Some(ref vol) = res.report.volume {
         #[allow(clippy::cast_precision_loss)]

@@ -509,6 +509,18 @@ pub(crate) struct DriveQuiltApp {
     pub(crate) active_explorer_tab: usize,
     /// Cached read-only Windows security/ACL summary `(owner, summary)` for `active_entry`.
     pub(crate) active_entry_security: Option<(String, String)>,
+    /// Cached `BLAKE3` checksum `(virtual_path, bytes, hex)` for `active_entry`.
+    pub(crate) active_entry_hash: Option<(String, u64, String)>,
+    /// True while computing a `BLAKE3` checksum in the background.
+    pub(crate) active_entry_hash_loading: bool,
+    /// Dual-pane side-by-side browsing toggle (persisted in `ui_prefs.toml`).
+    pub(crate) dual_pane_enabled: bool,
+    /// Currently focused pane (`0` = primary/left, `1` = secondary/right).
+    pub(crate) active_pane: u8,
+    /// Independent right-hand pane state for dual-pane mode.
+    pub(crate) secondary_pane: crate::dual_pane::SecondaryPaneState,
+    /// Background Glint snapshot startup validation summary.
+    pub(crate) glint_startup: Option<crate::native_backend::GlintStartupSummary>,
 }
 
 /// One independent Explorer browsing tab.
@@ -576,6 +588,7 @@ impl DriveQuiltApp {
                 "shallow".to_owned()
             },
             favorites: self.favorites.clone(),
+            dual_pane_enabled: self.dual_pane_enabled,
         }
     }
 
@@ -727,6 +740,12 @@ impl Default for DriveQuiltApp {
             }],
             active_explorer_tab: 0,
             active_entry_security: None,
+            active_entry_hash: None,
+            active_entry_hash_loading: false,
+            dual_pane_enabled: prefs.dual_pane_enabled,
+            active_pane: 0,
+            secondary_pane: crate::dual_pane::SecondaryPaneState::default(),
+            glint_startup: None,
         }
     }
 }
@@ -827,9 +846,38 @@ pub(crate) enum Message {
     UndoBulkRename,
     ExtractArchive(String),
     OpenArchiveBrowser(String),
-    ArchiveEntriesLoaded(Result<Vec<drivequilt_archive::ArchiveEntry>, String>),
+    ArchiveEntriesLoaded(Result<(Vec<drivequilt_archive::ArchiveEntry>, bool), String>),
     CloseArchiveBrowser,
+    ArchiveNewFolderInput(String),
+    ArchiveCreateDir,
+    ArchiveAddFile,
+    ArchiveDeleteEntry(String),
+    ArchiveEditDone(Result<String, String>),
     CompressSelectedZip(Vec<ExplorerEntry>),
+    CompressSelectedFormat(Vec<ExplorerEntry>, drivequilt_archive::ArchiveFormat),
+    ComputeEntryHash(String),
+    EntryHashLoaded(Result<(String, u64, String), String>),
+    AnalyzeFolderVirtual(String),
+    GlintStartupLoaded(crate::native_backend::GlintStartupSummary),
+    ToggleDualPane,
+    FocusPane(u8),
+    SecondaryNavigateBack,
+    SecondaryNavigateForward,
+    SecondaryNavigateUp,
+    SecondaryRefresh,
+    SecondaryListingLoaded(Result<ExplorerListing, String>),
+    SecondaryToggleSort(SortColumn),
+    SecondaryScrolled(scrollable::Viewport),
+    SecondaryClickEntry(ExplorerEntry),
+    SecondaryToggleSelect(ExplorerEntry),
+    SecondarySelectAll,
+    SecondaryNewTab,
+    SecondarySwitchTab(usize),
+    SecondaryCloseTab(usize),
+    CrossPaneTransfer {
+        from_secondary: bool,
+        move_op: bool,
+    },
     OpenRecycleBin,
     RecycleBinLoaded(Result<(String, Vec<drivequilt_native_ops::RecycleItem>), String>),
     CloseRecycleBin,
@@ -1024,6 +1072,10 @@ pub(crate) fn boot() -> (DriveQuiltApp, Task<Message>) {
             Message::ListingLoaded,
         ),
         Task::perform(backend::list_transfers(), Message::TransfersLoaded),
+        Task::perform(
+            crate::native_backend::load_startup_glint_snapshots(),
+            Message::GlintStartupLoaded,
+        ),
     ]);
     (app, task)
 }
@@ -1991,6 +2043,9 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
                 open: true,
                 virtual_path: vp.clone(),
                 loading: true,
+                editable: false,
+                busy: false,
+                new_folder_name: String::new(),
                 entries: Vec::new(),
                 error: None,
             };
@@ -2001,9 +2056,11 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
         }
         Message::ArchiveEntriesLoaded(res) => {
             app.archive_browser.loading = false;
+            app.archive_browser.busy = false;
             match res {
-                Ok(entries) => {
+                Ok((entries, editable)) => {
                     app.archive_browser.entries = entries;
+                    app.archive_browser.editable = editable;
                     app.archive_browser.error = None;
                 }
                 Err(e) => {
@@ -2016,6 +2073,64 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
             app.archive_browser.open = false;
             Task::none()
         }
+        Message::ArchiveNewFolderInput(s) => {
+            app.archive_browser.new_folder_name = s;
+            Task::none()
+        }
+        Message::ArchiveCreateDir => {
+            let name = app.archive_browser.new_folder_name.trim().to_owned();
+            if name.is_empty() || app.archive_browser.busy {
+                return Task::none();
+            }
+            app.archive_browser.busy = true;
+            app.archive_browser.new_folder_name.clear();
+            let vp = app.archive_browser.virtual_path.clone();
+            Task::perform(
+                crate::native_backend::create_local_archive_dir(vp, name),
+                Message::ArchiveEditDone,
+            )
+        }
+        Message::ArchiveAddFile => {
+            if app.archive_browser.busy {
+                return Task::none();
+            }
+            app.archive_browser.busy = true;
+            let vp = app.archive_browser.virtual_path.clone();
+            Task::perform(
+                crate::native_backend::add_local_file_to_archive(vp),
+                Message::ArchiveEditDone,
+            )
+        }
+        Message::ArchiveDeleteEntry(inner) => {
+            if app.archive_browser.busy {
+                return Task::none();
+            }
+            app.archive_browser.busy = true;
+            let vp = app.archive_browser.virtual_path.clone();
+            Task::perform(
+                crate::native_backend::delete_local_archive_entry(vp, inner),
+                Message::ArchiveEditDone,
+            )
+        }
+        Message::ArchiveEditDone(res) => {
+            app.archive_browser.busy = false;
+            match res {
+                Ok(msg) => {
+                    let vp = app.archive_browser.virtual_path.clone();
+                    app.archive_browser.loading = true;
+                    set_status(app, msg.clone(), false, false);
+                    let refresh = Task::perform(
+                        crate::native_backend::list_archive_entries(vp),
+                        Message::ArchiveEntriesLoaded,
+                    );
+                    Task::batch([refresh, push_notice(app, NoticeSeverity::Success, msg)])
+                }
+                Err(err) => {
+                    set_status(app, err.clone(), true, false);
+                    push_notice(app, NoticeSeverity::Error, err)
+                }
+            }
+        }
         Message::CompressSelectedZip(entries) => {
             let paths: Vec<String> = entries.into_iter().map(|e| e.virtual_path).collect();
             let dir_vp = app.current_path.clone();
@@ -2024,6 +2139,288 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
                 crate::native_backend::create_zip_from_selection(dir_vp, paths),
                 Message::ActionDone,
             )
+        }
+        Message::CompressSelectedFormat(entries, format) => {
+            let paths: Vec<String> = entries.into_iter().map(|e| e.virtual_path).collect();
+            let dir_vp = app.current_path.clone();
+            set_status(app, format!("Creating {format:?} archive…"), false, true);
+            Task::perform(
+                crate::native_backend::create_archive_from_selection(dir_vp, paths, format),
+                Message::ActionDone,
+            )
+        }
+        Message::ComputeEntryHash(vp) => {
+            app.active_entry_hash_loading = true;
+            app.active_entry_hash = None;
+            set_status(
+                app,
+                format!("Computing BLAKE3 checksum for '{vp}'…"),
+                false,
+                true,
+            );
+            Task::perform(
+                crate::native_backend::compute_local_blake3_hash(vp),
+                Message::EntryHashLoaded,
+            )
+        }
+        Message::EntryHashLoaded(res) => {
+            app.active_entry_hash_loading = false;
+            match res {
+                Ok((vp, len, hex)) => {
+                    let short = hex.get(..16).unwrap_or(&hex);
+                    set_status(
+                        app,
+                        format!("BLAKE3 ready: {short}… ({len} bytes)"),
+                        false,
+                        false,
+                    );
+                    app.active_entry_hash = Some((vp, len, hex));
+                    Task::none()
+                }
+                Err(err) => {
+                    set_status(app, err.clone(), true, false);
+                    push_notice(app, NoticeSeverity::Error, err)
+                }
+            }
+        }
+        Message::AnalyzeFolderVirtual(vp) => {
+            let Some(os_path) = crate::native_backend::resolve_local_os_path_for_watch(&vp) else {
+                return push_notice(
+                    app,
+                    NoticeSeverity::Warning,
+                    "Native disk analysis is available for local storage folders.".to_owned(),
+                );
+            };
+            app.active_tab = NavTab::Analytics;
+            app.context_menu_entry = None;
+            update(app, Message::AnalyzePath(os_path))
+        }
+        Message::GlintStartupLoaded(summary) => {
+            app.glint_startup = Some(summary);
+            Task::none()
+        }
+        Message::ToggleDualPane => {
+            app.dual_pane_enabled = !app.dual_pane_enabled;
+            let save = save_prefs_task(app);
+            if app.dual_pane_enabled && app.secondary_pane.entries.is_empty() {
+                app.secondary_pane.loading = true;
+                let target = app.secondary_pane.current_path.clone();
+                let load = Task::perform(
+                    backend::list_virtual_dir(target),
+                    Message::SecondaryListingLoaded,
+                );
+                return Task::batch([save, load]);
+            }
+            save
+        }
+        Message::FocusPane(idx) => {
+            app.active_pane = idx.min(1);
+            Task::none()
+        }
+        Message::SecondaryNavigateBack => {
+            let Some(prev) = app.secondary_pane.nav_back.pop() else {
+                return Task::none();
+            };
+            app.secondary_pane
+                .nav_forward
+                .push(app.secondary_pane.current_path.clone());
+            app.secondary_pane.set_active_path(&prev);
+            Task::perform(
+                backend::list_virtual_dir(prev),
+                Message::SecondaryListingLoaded,
+            )
+        }
+        Message::SecondaryNavigateForward => {
+            let Some(next) = app.secondary_pane.nav_forward.pop() else {
+                return Task::none();
+            };
+            app.secondary_pane
+                .nav_back
+                .push(app.secondary_pane.current_path.clone());
+            app.secondary_pane.set_active_path(&next);
+            Task::perform(
+                backend::list_virtual_dir(next),
+                Message::SecondaryListingLoaded,
+            )
+        }
+        Message::SecondaryNavigateUp => {
+            let parent = parent_virtual_path(&app.secondary_pane.current_path);
+            app.secondary_pane.begin_navigate(&parent);
+            Task::perform(
+                backend::list_virtual_dir(parent),
+                Message::SecondaryListingLoaded,
+            )
+        }
+        Message::SecondaryRefresh => {
+            let p = app.secondary_pane.current_path.clone();
+            app.secondary_pane.loading = true;
+            Task::perform(
+                backend::list_virtual_dir(p),
+                Message::SecondaryListingLoaded,
+            )
+        }
+        Message::SecondaryListingLoaded(res) => {
+            app.secondary_pane.loading = false;
+            match res {
+                Ok(mut listing) => {
+                    sort_entries(
+                        &mut listing.entries,
+                        app.secondary_pane.sort_col,
+                        app.secondary_pane.sort_dir,
+                    );
+                    app.secondary_pane.current_path = listing.path;
+                    app.secondary_pane.offline = listing.is_offline_cache;
+                    app.secondary_pane.entries = listing.entries;
+                    app.secondary_pane.scroll_y = 0.0;
+                    Task::none()
+                }
+                Err(err) => push_notice(app, NoticeSeverity::Error, err),
+            }
+        }
+        Message::SecondaryToggleSort(col) => {
+            if app.secondary_pane.sort_col == col {
+                app.secondary_pane.sort_dir = if app.secondary_pane.sort_dir == SortDir::Asc {
+                    SortDir::Desc
+                } else {
+                    SortDir::Asc
+                };
+            } else {
+                app.secondary_pane.sort_col = col;
+                app.secondary_pane.sort_dir = SortDir::Asc;
+            }
+            sort_entries(
+                &mut app.secondary_pane.entries,
+                app.secondary_pane.sort_col,
+                app.secondary_pane.sort_dir,
+            );
+            Task::none()
+        }
+        Message::SecondaryScrolled(vp) => {
+            app.secondary_pane.scroll_y = vp.absolute_offset().y;
+            Task::none()
+        }
+        Message::SecondaryClickEntry(entry) => {
+            app.active_pane = 1;
+            if entry.is_dir {
+                app.secondary_pane.begin_navigate(&entry.virtual_path);
+                let target = entry.virtual_path;
+                return Task::perform(
+                    backend::list_virtual_dir(target),
+                    Message::SecondaryListingLoaded,
+                );
+            }
+            if app
+                .secondary_pane
+                .selected_paths
+                .contains(&entry.virtual_path)
+            {
+                app.secondary_pane
+                    .selected_paths
+                    .remove(&entry.virtual_path);
+            } else {
+                app.secondary_pane.selected_paths.insert(entry.virtual_path);
+            }
+            Task::none()
+        }
+        Message::SecondaryToggleSelect(entry) => {
+            app.active_pane = 1;
+            if app
+                .secondary_pane
+                .selected_paths
+                .contains(&entry.virtual_path)
+            {
+                app.secondary_pane
+                    .selected_paths
+                    .remove(&entry.virtual_path);
+            } else {
+                app.secondary_pane.selected_paths.insert(entry.virtual_path);
+            }
+            Task::none()
+        }
+        Message::SecondarySelectAll => {
+            if app.secondary_pane.selected_paths.len() == app.secondary_pane.entries.len() {
+                app.secondary_pane.selected_paths.clear();
+            } else {
+                app.secondary_pane.selected_paths = app
+                    .secondary_pane
+                    .entries
+                    .iter()
+                    .map(|e| e.virtual_path.clone())
+                    .collect();
+            }
+            Task::none()
+        }
+        Message::SecondaryNewTab => {
+            app.secondary_pane.new_tab();
+            Task::none()
+        }
+        Message::SecondarySwitchTab(idx) => {
+            if let Some(target) = app.secondary_pane.switch_tab(idx) {
+                return Task::perform(
+                    backend::list_virtual_dir(target),
+                    Message::SecondaryListingLoaded,
+                );
+            }
+            Task::none()
+        }
+        Message::SecondaryCloseTab(idx) => {
+            if let Some(target) = app.secondary_pane.close_tab(idx) {
+                return Task::perform(
+                    backend::list_virtual_dir(target),
+                    Message::SecondaryListingLoaded,
+                );
+            }
+            Task::none()
+        }
+        Message::CrossPaneTransfer {
+            from_secondary,
+            move_op,
+        } => {
+            let (sources, dst_dir, dst_offline): (Vec<String>, String, bool) = if from_secondary {
+                (
+                    app.secondary_pane.selected_paths.iter().cloned().collect(),
+                    app.current_path.clone(),
+                    app.explorer_offline,
+                )
+            } else {
+                (
+                    app.selected_paths.iter().cloned().collect(),
+                    app.secondary_pane.current_path.clone(),
+                    app.secondary_pane.offline,
+                )
+            };
+            if sources.is_empty() {
+                return push_notice(
+                    app,
+                    NoticeSeverity::Info,
+                    "Select one or more items in the source pane first.".to_owned(),
+                );
+            }
+            if dst_dir == "/" || dst_offline {
+                return push_notice(
+                    app,
+                    NoticeSeverity::Warning,
+                    "Open an online destination folder in the target pane first.".to_owned(),
+                );
+            }
+            let op = if move_op {
+                TransferOpKind::Move
+            } else {
+                TransferOpKind::Copy
+            };
+            let dst_base = dst_dir.trim_end_matches('/');
+            let mut tasks = Vec::with_capacity(sources.len());
+            for src in sources {
+                let name = basename(&src);
+                let dst = format!("{dst_base}/{name}");
+                tasks.push(Task::perform(
+                    backend::enqueue_transfer(op, src, dst),
+                    Message::ActionDone,
+                ));
+            }
+            let verb = if move_op { "moving" } else { "copying" };
+            set_status(app, format!("Queued cross-pane {verb}…"), false, true);
+            Task::batch(tasks)
         }
         Message::OpenRecycleBin => {
             app.recycle_bin = crate::views::recycle_bin::RecycleBinState {
@@ -2374,6 +2771,7 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn handle_key(app: &mut DriveQuiltApp, key: &Key) -> Task<Message> {
     if matches!(key, Key::Named(keyboard::key::Named::Escape)) {
         app.context_menu_entry = None;
@@ -2391,6 +2789,14 @@ fn handle_key(app: &mut DriveQuiltApp, key: &Key) -> Task<Message> {
 
     if matches!(key, Key::Named(keyboard::key::Named::F5)) {
         return update(app, Message::RefreshAll);
+    }
+
+    if matches!(key, Key::Named(keyboard::key::Named::F6))
+        && app.active_tab == NavTab::Files
+        && app.dual_pane_enabled
+    {
+        app.active_pane = u8::from(app.active_pane == 0);
+        return Task::none();
     }
 
     if matches!(key, Key::Named(keyboard::key::Named::F2))
@@ -2457,6 +2863,9 @@ fn handle_key(app: &mut DriveQuiltApp, key: &Key) -> Task<Message> {
                 }
                 "t" if app.active_tab == NavTab::Files => {
                     return update(app, Message::NewExplorerTab);
+                }
+                "d" if app.modifiers.shift() && app.active_tab == NavTab::Files => {
+                    return update(app, Message::ToggleDualPane);
                 }
                 "1" => return update(app, Message::SwitchTab(NavTab::Home)),
                 "2" => return update(app, Message::SwitchTab(NavTab::Files)),
@@ -2697,6 +3106,8 @@ fn handle_explorer(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
             let should_preview = is_previewable_text(&entry.name);
             let vp = entry.virtual_path.clone();
             app.active_entry_security = crate::native_backend::read_local_security_summary(&vp);
+            app.active_entry_hash = None;
+            app.active_entry_hash_loading = false;
             app.active_entry = Some(entry);
             app.details_panel_open = true;
             if should_preview {
@@ -2941,6 +3352,8 @@ fn navigate_to(app: &mut DriveQuiltApp, path: String) -> Task<Message> {
     app.explorer_loading = true;
     app.current_path.clone_from(&path);
     app.active_entry_security = None;
+    app.active_entry_hash = None;
+    app.active_entry_hash_loading = false;
     if let Some(tab) = app.explorer_tabs.get_mut(app.active_explorer_tab) {
         tab.path.clone_from(&path);
     }
@@ -3828,28 +4241,30 @@ mod tests {
 
     #[test]
     fn close_explorer_tab_preserves_active_index_and_history_in_all_scenarios() {
-        let mut app = DriveQuiltApp::default();
-        app.explorer_tabs = vec![
-            ExplorerTab {
-                path: "/local/a".to_owned(),
-                back: vec!["/".to_owned()],
-                forward: Vec::new(),
-            },
-            ExplorerTab {
-                path: "/local/b".to_owned(),
-                back: vec!["/".to_owned(), "/local".to_owned()],
-                forward: Vec::new(),
-            },
-            ExplorerTab {
-                path: "/local/c".to_owned(),
-                back: vec!["/".to_owned()],
-                forward: vec!["/local/c/sub".to_owned()],
-            },
-        ];
-        app.active_explorer_tab = 2;
-        app.current_path = "/local/c".to_owned();
-        app.nav_back = vec!["/".to_owned()];
-        app.nav_forward = vec!["/local/c/sub".to_owned()];
+        let mut app = DriveQuiltApp {
+            explorer_tabs: vec![
+                ExplorerTab {
+                    path: "/local/a".to_owned(),
+                    back: vec!["/".to_owned()],
+                    forward: Vec::new(),
+                },
+                ExplorerTab {
+                    path: "/local/b".to_owned(),
+                    back: vec!["/".to_owned(), "/local".to_owned()],
+                    forward: Vec::new(),
+                },
+                ExplorerTab {
+                    path: "/local/c".to_owned(),
+                    back: vec!["/".to_owned()],
+                    forward: vec!["/local/c/sub".to_owned()],
+                },
+            ],
+            active_explorer_tab: 2,
+            current_path: "/local/c".to_owned(),
+            nav_back: vec!["/".to_owned()],
+            nav_forward: vec!["/local/c/sub".to_owned()],
+            ..DriveQuiltApp::default()
+        };
 
         // Out-of-bounds close is a no-op.
         let _ = update(&mut app, Message::CloseExplorerTab(9));
@@ -3881,10 +4296,7 @@ mod tests {
         assert_eq!(app.explorer_tabs.len(), 1);
         assert_eq!(app.active_explorer_tab, 0);
         assert_eq!(app.current_path, "/local/b");
-        assert_eq!(
-            app.nav_back,
-            vec!["/".to_owned(), "/local".to_owned()]
-        );
+        assert_eq!(app.nav_back, vec!["/".to_owned(), "/local".to_owned()]);
 
         // Closing the sole remaining tab is a no-op.
         let _ = update(&mut app, Message::CloseExplorerTab(0));

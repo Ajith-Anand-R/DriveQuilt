@@ -277,6 +277,9 @@ pub(crate) struct UiPreferences {
     /// Pinned favorite virtual paths shown in the sidebar.
     #[serde(default)]
     pub(crate) favorites: Vec<String>,
+    /// Whether dual-pane browsing is enabled in Explorer.
+    #[serde(default)]
+    pub(crate) dual_pane_enabled: bool,
 }
 
 fn default_theme_pref() -> String {
@@ -297,6 +300,7 @@ impl Default for UiPreferences {
             explorer_view: default_view_pref(),
             index_mode: default_index_pref(),
             favorites: Vec::new(),
+            dual_pane_enabled: false,
         }
     }
 }

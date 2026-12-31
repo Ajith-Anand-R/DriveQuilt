@@ -174,20 +174,82 @@ pub(crate) fn view(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
         }
     };
 
-    let content_area: Element<'_, Message> = container(
-        column![
-            tab_bar,
-            toolbar,
-            new_folder_bar,
-            offline_banner,
-            container(main_listing)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(theme::card_style(dark)),
+    let pane_view: Element<'_, Message> = if app.dual_pane_enabled {
+        let left_pane = container(main_listing)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(theme::card_style(dark));
+        let transfer_strip = column![
+            space().height(Length::Fill),
+            icon_btn(
+                Icon::ArrowRight,
+                "Copy selected → Right Pane",
+                dark,
+                false,
+                (!app.selected_paths.is_empty()).then_some(Message::CrossPaneTransfer {
+                    from_secondary: false,
+                    move_op: false,
+                }),
+            ),
+            icon_btn(
+                Icon::MoveFile,
+                "Move selected → Right Pane",
+                dark,
+                false,
+                (!app.selected_paths.is_empty()).then_some(Message::CrossPaneTransfer {
+                    from_secondary: false,
+                    move_op: true,
+                }),
+            ),
+            h_divider(dark),
+            icon_btn(
+                Icon::ArrowLeft,
+                "Copy selected ← Left Pane",
+                dark,
+                false,
+                (!app.secondary_pane.selected_paths.is_empty()).then_some(
+                    Message::CrossPaneTransfer {
+                        from_secondary: true,
+                        move_op: false,
+                    },
+                ),
+            ),
+            icon_btn(
+                Icon::MoveFile,
+                "Move selected ← Left Pane",
+                dark,
+                false,
+                (!app.secondary_pane.selected_paths.is_empty()).then_some(
+                    Message::CrossPaneTransfer {
+                        from_secondary: true,
+                        move_op: true,
+                    },
+                ),
+            ),
+            space().height(Length::Fill),
         ]
-        .spacing(SP_SM)
-        .width(Length::Fill)
-        .height(Length::Fill),
+        .width(38)
+        .spacing(4)
+        .align_x(Alignment::Center);
+        let right_pane = build_secondary_pane(app, dark);
+        row![left_pane, transfer_strip, right_pane]
+            .spacing(SP_SM)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    } else {
+        container(main_listing)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(theme::card_style(dark))
+            .into()
+    };
+
+    let content_area: Element<'_, Message> = container(
+        column![tab_bar, toolbar, new_folder_bar, offline_banner, pane_view,]
+            .spacing(SP_SM)
+            .width(Length::Fill)
+            .height(Length::Fill),
     )
     .padding([16, 20])
     .width(Length::Fill)
@@ -283,6 +345,24 @@ fn build_action_toolbar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message>
                     "Zip",
                     dark,
                     Some(Message::CompressSelectedZip(selected_entries.clone())),
+                ),
+                components::secondary_btn(
+                    Icon::FileArchive,
+                    "7z",
+                    dark,
+                    Some(Message::CompressSelectedFormat(
+                        selected_entries.clone(),
+                        drivequilt_archive::ArchiveFormat::SevenZ,
+                    )),
+                ),
+                components::secondary_btn(
+                    Icon::FileArchive,
+                    "tar.zst",
+                    dark,
+                    Some(Message::CompressSelectedFormat(
+                        selected_entries.clone(),
+                        drivequilt_archive::ArchiveFormat::TarZst,
+                    )),
                 ),
                 components::danger_btn(
                     Icon::Trash,
@@ -401,6 +481,13 @@ fn build_action_toolbar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message>
         space().width(Length::Fill),
         ctx_actions,
         view_toggle,
+        icon_btn(
+            Icon::Layers,
+            "Toggle Dual-Pane Mode (Ctrl+Shift+D)",
+            dark,
+            app.dual_pane_enabled,
+            Some(Message::ToggleDualPane),
+        ),
         icon_btn(
             Icon::InspectorPanel,
             "Toggle Details Panel",
@@ -830,8 +917,35 @@ fn build_details_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> 
             col = col.push(kv_row("Access (ACL)", acl, dark));
         }
 
+        if entry.is_dir && !app.explorer_offline {
+            col = col.push(components::secondary_btn(
+                Icon::BarChart,
+                "Analyze Folder Size",
+                dark,
+                Some(Message::AnalyzeFolderVirtual(entry.virtual_path.clone())),
+            ));
+        }
+
         if entry.kind_label == "file" {
             col = col.push(h_divider(dark));
+            if let Some((ref hp, len, ref hex)) = app.active_entry_hash
+                && hp == &entry.virtual_path
+            {
+                col = col.push(kv_row("BLAKE3", hex.clone(), dark));
+                col = col.push(kv_row("Hashed Bytes", format!("{len}"), dark));
+            } else {
+                col = col.push(components::secondary_btn(
+                    Icon::Shield,
+                    if app.active_entry_hash_loading {
+                        "Hashing…"
+                    } else {
+                        "Compute BLAKE3"
+                    },
+                    dark,
+                    (!app.active_entry_hash_loading)
+                        .then(|| Message::ComputeEntryHash(entry.virtual_path.clone())),
+                ));
+            }
             col = col.push(components::secondary_btn(
                 Icon::Search,
                 "Find duplicates",
@@ -1298,6 +1412,15 @@ pub(crate) fn context_menu_overlay(
         ));
     }
 
+    if entry.is_dir && can_modify {
+        items = items.push(menu_btn(
+            Icon::BarChart,
+            "Analyze Folder Size",
+            Message::AnalyzeFolderVirtual(entry.virtual_path.clone()),
+            false,
+        ));
+    }
+
     items = items.push(menu_btn(
         Icon::Copy,
         "Copy (Ctrl+C)",
@@ -1348,5 +1471,221 @@ pub(crate) fn context_menu_overlay(
     ]
     .width(Length::Fill)
     .height(Length::Fill)
+    .into()
+}
+
+/// Renders the independent right-hand pane for Dual-Pane Explorer mode.
+#[allow(clippy::too_many_lines)]
+fn build_secondary_pane(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
+    let t = theme::tokens(dark);
+    let sp = &app.secondary_pane;
+    let is_focused = app.active_pane == 1;
+
+    let mut tab_row = row![].spacing(4).align_y(Alignment::Center);
+    for (i, tab) in sp.tabs.iter().enumerate() {
+        let active = i == sp.active_tab;
+        let label = tab
+            .path
+            .rsplit('/')
+            .find(|s| !s.is_empty())
+            .unwrap_or("All Files")
+            .to_owned();
+        tab_row = tab_row.push(
+            container(
+                row![
+                    button(text(label).size(FS_MICRO).color(if active {
+                        t.accent
+                    } else {
+                        t.text_secondary
+                    }))
+                    .padding([2, 6])
+                    .style(theme::btn_ghost(dark, active))
+                    .on_press(Message::SecondarySwitchTab(i)),
+                    button(icons::icon(Icon::Close, 10.0, t.text_muted))
+                        .padding([2, 3])
+                        .style(theme::btn_ghost(dark, false))
+                        .on_press(Message::SecondaryCloseTab(i)),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .style(theme::flat_surface(
+                if active {
+                    t.accent_soft
+                } else {
+                    t.surface_elevated
+                },
+                t.border_subtle,
+                R_SM,
+            )),
+        );
+    }
+    tab_row = tab_row.push(icon_btn(
+        Icon::Plus,
+        "New tab in right pane",
+        dark,
+        false,
+        Some(Message::SecondaryNewTab),
+    ));
+
+    let nav_bar = row![
+        icon_btn(
+            Icon::ArrowLeft,
+            "Back",
+            dark,
+            false,
+            (!sp.nav_back.is_empty()).then_some(Message::SecondaryNavigateBack),
+        ),
+        icon_btn(
+            Icon::ArrowRight,
+            "Forward",
+            dark,
+            false,
+            (!sp.nav_forward.is_empty()).then_some(Message::SecondaryNavigateForward),
+        ),
+        icon_btn(
+            Icon::ArrowUp,
+            "Parent",
+            dark,
+            false,
+            (sp.current_path != "/").then_some(Message::SecondaryNavigateUp),
+        ),
+        icon_btn(
+            Icon::Refresh,
+            "Refresh right pane",
+            dark,
+            false,
+            Some(Message::SecondaryRefresh),
+        ),
+        text(&sp.current_path)
+            .size(FS_MICRO)
+            .color(if is_focused {
+                t.accent
+            } else {
+                t.text_secondary
+            })
+            .wrapping(text::Wrapping::None)
+            .width(Length::Fill),
+        text(format!("{} sel", sp.selected_paths.len()))
+            .size(FS_MICRO)
+            .color(t.text_muted),
+    ]
+    .spacing(3)
+    .align_y(Alignment::Center);
+
+    let all_sel = !sp.entries.is_empty() && sp.selected_paths.len() == sp.entries.len();
+    let header = container(
+        row![
+            checkbox(all_sel)
+                .size(14)
+                .style(theme::styled_checkbox(dark))
+                .on_toggle(|_| Message::SecondarySelectAll),
+            button(text("Name").size(FS_MICRO).color(t.text_muted))
+                .width(Length::Fill)
+                .padding([2, 4])
+                .style(theme::btn_ghost(dark, false))
+                .on_press(Message::SecondaryToggleSort(SortColumn::Name)),
+            button(text("Size").size(FS_MICRO).color(t.text_muted))
+                .width(72)
+                .padding([2, 4])
+                .style(theme::btn_ghost(dark, false))
+                .on_press(Message::SecondaryToggleSort(SortColumn::Size)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .padding([6, 10])
+    .style(theme::flat_surface(
+        t.surface_subtle,
+        Color::TRANSPARENT,
+        0.0,
+    ));
+
+    let listing: Element<'_, Message> = if sp.loading {
+        container(components::skeleton_rows(6, dark))
+            .padding(8)
+            .into()
+    } else if sp.entries.is_empty() {
+        container(text("Empty folder").size(FS_CAPTION).color(t.text_muted))
+            .padding(16)
+            .align_x(Alignment::Center)
+            .width(Length::Fill)
+            .into()
+    } else {
+        let mut rows = Column::new().width(Length::Fill);
+        for entry in sp.entries.iter().take(400) {
+            let selected = sp.selected_paths.contains(&entry.virtual_path);
+            let e_toggle = entry.clone();
+            let e_click = entry.clone();
+            rows = rows.push(
+                container(
+                    row![
+                        checkbox(selected)
+                            .size(14)
+                            .style(theme::styled_checkbox(dark))
+                            .on_toggle(move |_| Message::SecondaryToggleSelect(e_toggle.clone())),
+                        button(
+                            row![
+                                file_icon_tile(
+                                    &entry.name,
+                                    entry.is_dir,
+                                    &entry.kind_label,
+                                    20.0,
+                                    dark,
+                                ),
+                                text(&entry.name)
+                                    .size(FS_CAPTION)
+                                    .wrapping(text::Wrapping::None)
+                                    .color(if selected { t.accent } else { t.text_primary })
+                                    .width(Length::Fill),
+                                text(if entry.is_dir {
+                                    "—".to_owned()
+                                } else {
+                                    format_opt_bytes(entry.size_bytes)
+                                })
+                                .size(FS_MICRO)
+                                .color(t.text_muted)
+                                .width(68),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                        )
+                        .width(Length::Fill)
+                        .padding([4, 4])
+                        .style(theme::btn_ghost(dark, selected))
+                        .on_press(Message::SecondaryClickEntry(e_click)),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([1, 8]),
+            );
+        }
+        scrollable(rows)
+            .height(Length::Fill)
+            .width(Length::Fill)
+            .style(theme::styled_scrollable(dark))
+            .on_scroll(Message::SecondaryScrolled)
+            .into()
+    };
+
+    mouse_area(
+        container(
+            column![
+                container(tab_row).padding([6, 8]),
+                container(nav_bar).padding([0, 8]),
+                h_divider(dark),
+                header,
+                h_divider(dark),
+                listing,
+            ]
+            .spacing(4)
+            .width(Length::Fill)
+            .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::card_style(dark)),
+    )
+    .on_press(Message::FocusPane(1))
     .into()
 }

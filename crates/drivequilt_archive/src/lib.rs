@@ -181,18 +181,93 @@ pub fn create_zip(
     sources: &[PathBuf],
     cancel: &AtomicBool,
 ) -> Result<usize, ArchiveError> {
+    create_archive(zip_path, sources, ArchiveFormat::Zip, 6, cancel)
+}
+
+/// Creates an archive in any format supported by vendored `rf-archive` (`Zip`, `SevenZ`, `TarZst`, `TarGz`, `Tar`).
+pub fn create_archive(
+    archive_path: &Path,
+    sources: &[PathBuf],
+    format: ArchiveFormat,
+    level: u32,
+    cancel: &AtomicBool,
+) -> Result<usize, ArchiveError> {
     let mut noop = |_p: ArchiveProgress| {};
     let stats = rf_archive::compress_with(
         sources,
-        zip_path,
-        ArchiveFormat::Zip,
-        6,
+        archive_path,
+        format,
+        level,
         &CompressOptions::default(),
         &mut noop,
         &|| cancel.load(Ordering::Acquire),
     )
     .map_err(|e| map_rf_error(&e))?;
     Ok(usize::try_from(stats.files).unwrap_or(usize::MAX))
+}
+
+/// Returns `true` when `path` is an editable archive format (`zip`, `7z`, `tar*`).
+#[must_use]
+pub fn is_archive_editable(path: &Path) -> bool {
+    is_supported_archive(path) && rf_archive::is_editable(path)
+}
+
+/// Deletes one or more entries inside an editable archive via vendored `rf-archive::delete`.
+pub fn delete_archive_entries(
+    archive_path: &Path,
+    inner_paths: &[String],
+    cancel: &AtomicBool,
+) -> Result<(), ArchiveError> {
+    let mut noop = |_p: ArchiveProgress| {};
+    rf_archive::delete(
+        archive_path,
+        inner_paths,
+        &ArchiveOptions::default(),
+        &mut noop,
+        &|| cancel.load(Ordering::Acquire),
+    )
+    .map(|_| ())
+    .map_err(|e| map_rf_error(&e))
+}
+
+/// Adds local files/folders to an editable archive via vendored `rf-archive::add`.
+pub fn add_files_to_archive(
+    archive_path: &Path,
+    sources: &[PathBuf],
+    inner_dir: &str,
+    cancel: &AtomicBool,
+) -> Result<(), ArchiveError> {
+    let mut noop = |_p: ArchiveProgress| {};
+    rf_archive::add(
+        archive_path,
+        sources,
+        inner_dir,
+        &ArchiveOptions::default(),
+        &mut noop,
+        &|| cancel.load(Ordering::Acquire),
+    )
+    .map(|_| ())
+    .map_err(|e| map_rf_error(&e))
+}
+
+/// Creates a directory inside an editable archive via vendored `rf-archive::create_dir`.
+pub fn create_folder_in_archive(
+    archive_path: &Path,
+    inner_dir: &str,
+    name: &str,
+    cancel: &AtomicBool,
+) -> Result<(), ArchiveError> {
+    let mut noop = |_p: ArchiveProgress| {};
+    rf_archive::create_dir(
+        archive_path,
+        inner_dir,
+        name,
+        &ArchiveOptions::default(),
+        &mut noop,
+        &|| cancel.load(Ordering::Acquire),
+    )
+    .map(|_| ())
+    .map_err(|e| map_rf_error(&e))
 }
 
 #[cfg(test)]
@@ -239,5 +314,58 @@ mod tests {
         assert!(!is_supported_archive(path));
         let err = list_archive(path).expect_err("rar should fail cleanly");
         assert!(err.to_string().to_ascii_lowercase().contains("rar"));
+    }
+
+    #[test]
+    fn zip_edit_add_mkdir_delete_and_multi_format_create() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let f1 = dir.path().join("first.txt");
+        let f2 = dir.path().join("second.txt");
+        std::fs::write(&f1, b"one").expect("write f1");
+        std::fs::write(&f2, b"two").expect("write f2");
+        let zip_path = dir.path().join("edit.zip");
+        let cancel = AtomicBool::new(false);
+
+        create_zip(&zip_path, std::slice::from_ref(&f1), &cancel).expect("create zip");
+        assert!(is_archive_editable(&zip_path));
+        add_files_to_archive(&zip_path, std::slice::from_ref(&f2), "", &cancel).expect("add");
+        create_folder_in_archive(&zip_path, "", "sub", &cancel).expect("mkdir");
+        let list = list_archive(&zip_path).expect("list after edit");
+        assert!(list.iter().any(|e| e.name == "first.txt"));
+        assert!(list.iter().any(|e| e.name == "second.txt"));
+        assert!(list.iter().any(|e| e.is_dir && e.name.contains("sub")));
+
+        delete_archive_entries(&zip_path, &["first.txt".to_owned()], &cancel).expect("delete");
+        let list2 = list_archive(&zip_path).expect("list after delete");
+        assert!(!list2.iter().any(|e| e.name == "first.txt"));
+        assert!(list2.iter().any(|e| e.name == "second.txt"));
+
+        // Multi-format creation: 7z & tar.zst
+        let z7 = dir.path().join("out.7z");
+        let tz = dir.path().join("out.tar.zst");
+        assert_eq!(
+            create_archive(
+                &z7,
+                std::slice::from_ref(&f2),
+                ArchiveFormat::SevenZ,
+                5,
+                &cancel
+            )
+            .expect("create 7z"),
+            1
+        );
+        assert_eq!(
+            create_archive(
+                &tz,
+                std::slice::from_ref(&f2),
+                ArchiveFormat::TarZst,
+                3,
+                &cancel
+            )
+            .expect("create tar.zst"),
+            1
+        );
+        assert_eq!(list_archive(&z7).expect("list 7z").len(), 1);
+        assert_eq!(list_archive(&tz).expect("list tar.zst").len(), 1);
     }
 }
