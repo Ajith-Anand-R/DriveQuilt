@@ -200,3 +200,163 @@ fn long_path_copy_list_and_delete_work() {
     assert!(del.failures.is_empty(), "{:?}", del.failures);
     assert_eq!(del.files_deleted, 2);
 }
+
+#[test]
+fn bulk_rename_swap_and_undo_round_trip() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("a.txt"), b"alpha").expect("write a");
+    std::fs::write(dir.path().join("b.txt"), b"beta").expect("write b");
+
+    let pairs = vec![
+        ("a.txt".to_owned(), "b.txt".to_owned()),
+        ("b.txt".to_owned(), "a.txt".to_owned()),
+    ];
+    let undo = drivequilt_native_ops::apply_bulk_rename(dir.path(), &pairs).expect("swap rename");
+    assert_eq!(std::fs::read(dir.path().join("a.txt")).expect("read a"), b"beta");
+    assert_eq!(std::fs::read(dir.path().join("b.txt")).expect("read b"), b"alpha");
+
+    let restored = drivequilt_native_ops::undo_bulk_rename(&undo).expect("undo swap");
+    assert_eq!(restored, 2);
+    assert_eq!(std::fs::read(dir.path().join("a.txt")).expect("read a"), b"alpha");
+    assert_eq!(std::fs::read(dir.path().join("b.txt")).expect("read b"), b"beta");
+}
+
+#[test]
+fn move_conflict_policies_never_destroy_source_or_existing_dst() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = dir.path().join("src.txt");
+    let dst = dir.path().join("dst.txt");
+    std::fs::write(&src, b"source-bytes").expect("write src");
+    std::fs::write(&dst, b"existing-dst").expect("write dst");
+
+    let ctrl = OpControl::new();
+    let fail_opts = CopyOptions {
+        conflict: ConflictPolicy::Fail,
+        ..CopyOptions::default()
+    };
+    let err = move_path(&src, &dst, &fail_opts, &ctrl, None).expect_err("must fail");
+    assert!(err.is_already_exists());
+    assert_eq!(std::fs::read(&src).expect("src intact"), b"source-bytes");
+    assert_eq!(std::fs::read(&dst).expect("dst intact"), b"existing-dst");
+
+    let skip_opts = CopyOptions {
+        conflict: ConflictPolicy::Skip,
+        ..CopyOptions::default()
+    };
+    let skipped = move_path(&src, &dst, &skip_opts, &ctrl, None).expect("skip");
+    assert!(skipped.skipped);
+    assert_eq!(std::fs::read(&src).expect("src intact"), b"source-bytes");
+    assert_eq!(std::fs::read(&dst).expect("dst intact"), b"existing-dst");
+
+    let both_opts = CopyOptions {
+        conflict: ConflictPolicy::KeepBoth,
+        ..CopyOptions::default()
+    };
+    let both = move_path(&src, &dst, &both_opts, &ctrl, None).expect("keep both");
+    assert!(!src.exists());
+    assert_ne!(both.dst, dst);
+    assert_eq!(std::fs::read(&dst).expect("dst intact"), b"existing-dst");
+    assert_eq!(std::fs::read(&both.dst).expect("moved"), b"source-bytes");
+}
+
+#[cfg(windows)]
+#[test]
+fn junction_delete_never_removes_target_contents() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = dir.path().join("real_target");
+    let link_parent = dir.path().join("container");
+    let junction = link_parent.join("junc");
+    std::fs::create_dir_all(&target).expect("mkdir target");
+    std::fs::create_dir_all(&link_parent).expect("mkdir container");
+    std::fs::write(target.join("precious.txt"), b"do not delete").expect("write precious");
+
+    let status = std::process::Command::new("cmd")
+        .args([
+            "/C",
+            "mklink",
+            "/J",
+            &junction.display().to_string(),
+            &target.display().to_string(),
+        ])
+        .status()
+        .expect("mklink /J");
+    assert!(status.success(), "mklink /J failed");
+
+    let ctrl = OpControl::new();
+    let rep = delete_permanent(&[link_parent], &ctrl, 2, None);
+    assert!(rep.failures.is_empty(), "{:?}", rep.failures);
+    assert!(!junction.exists());
+    assert_eq!(
+        std::fs::read(target.join("precious.txt")).expect("target preserved"),
+        b"do not delete"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn recycle_bin_move_list_restore_and_conflict_guard() {
+    use drivequilt_native_ops::{list_recycle_bin, move_to_recycle_bin, restore_recycle_item};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let unique = format!(
+        "dq_recycle_verify_{}.txt",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_nanos()
+    );
+    let file = dir.path().join(&unique);
+    std::fs::write(&file, b"recoverable payload").expect("write");
+
+    let rep = move_to_recycle_bin(std::slice::from_ref(&file)).expect("recycle");
+    assert!(rep.failures.is_empty(), "{:?}", rep.failures);
+    assert!(!file.exists());
+
+    let drive = PathBuf::from(format!("{}\\", dir.path().display().to_string().get(..2).expect("drive")));
+    let items = list_recycle_bin(&drive).expect("list recycle bin");
+    let found = items
+        .into_iter()
+        .find(|i| i.original_path == file)
+        .expect("recycled test item must appear in Recycle Bin");
+
+    // Conflict guard: restore must refuse to overwrite a file recreated at the original path.
+    std::fs::write(&file, b"new blocker").expect("write blocker");
+    let err = restore_recycle_item(&found).expect_err("must refuse overwrite");
+    assert!(err.is_already_exists());
+    assert_eq!(std::fs::read(&file).expect("blocker intact"), b"new blocker");
+
+    // Remove blocker and restore cleanly (leaves Recycle Bin clean).
+    std::fs::remove_file(&file).expect("remove blocker");
+    let restored = restore_recycle_item(&found).expect("restore");
+    assert_eq!(restored, file);
+    assert_eq!(std::fs::read(&file).expect("restored bytes"), b"recoverable payload");
+}
+
+#[cfg(windows)]
+#[test]
+fn locked_file_move_returns_error_without_losing_source() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = dir.path().join("locked.bin");
+    let dst = dir.path().join("locked_moved.bin");
+    std::fs::write(&src, b"held open").expect("write");
+
+    // Hold exclusive handle (share_mode = 0).
+    let _guard = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(&src)
+        .expect("open exclusive");
+
+    let ctrl = OpControl::new();
+    let err = move_path(&src, &dst, &CopyOptions::default(), &ctrl, None)
+        .expect_err("locked file move must fail cleanly");
+    assert!(
+        !dst.exists(),
+        "destination must not be created when locked move fails: {err}"
+    );
+    drop(_guard);
+    assert_eq!(std::fs::read(&src).expect("source intact"), b"held open");
+}

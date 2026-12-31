@@ -366,9 +366,12 @@ pub(crate) fn copy_file(
         })?;
     }
 
-    // Always stage into a sibling temp file when replacing, verifying expected hash, or when
-    // verifying BLAKE3 so an interrupted/corrupt copy never replaces or leaves behind a bad file.
-    let stage_path = if needs_replace || options.expected_blake3.is_some() {
+    // Always stage into a sibling temp file when replacing, verifying expected hash, or performing
+    // full BLAKE3 verification so an interrupted/corrupt copy never leaves behind a bad destination.
+    let stage_path = if needs_replace
+        || options.expected_blake3.is_some()
+        || options.verify == VerifyMode::FullBlake3
+    {
         Some(temp_sibling(&final_dst, seq))
     } else {
         None
@@ -387,6 +390,9 @@ pub(crate) fn copy_file(
     ) {
         if let Some(ref tmp) = stage_path {
             let _ = std::fs::remove_file(exact(tmp));
+        } else if !dst_exists && !err.is_already_exists() {
+            // Best-effort cleanup of a newly-created partial file on failure/cancel.
+            let _ = std::fs::remove_file(exact(target));
         }
         return Err(err);
     }
@@ -501,15 +507,28 @@ pub(crate) fn move_path(
         })?;
     }
 
-    // Attempt instant same-volume rename first.
+    // Attempt instant same-volume rename first. Only fall back to verified cross-volume
+    // copy+delete when Windows specifically reports ERROR_NOT_SAME_DEVICE.
+    let mut is_cross_volume = false;
     let rename_res = if dst_exists && options.conflict == ConflictPolicy::Replace {
-        move_replace(src, &final_dst).map_err(|_| ())
+        move_replace(src, &final_dst).map_err(|err| {
+            if matches!(err, NativeOpError::OsCode { code, .. } if code == ERROR_NOT_SAME_DEVICE.0)
+            {
+                is_cross_volume = true;
+            }
+            err
+        })
     } else {
         move_no_replace(src, &final_dst).map_err(|e| {
             let code = e.code().0.cast_unsigned() & 0xFFFF;
             if code == ERROR_NOT_SAME_DEVICE.0 {
-                // Cross-volume fallback handled below.
+                is_cross_volume = true;
             }
+            map_hresult_error(
+                &e,
+                &final_dst,
+                &format!("move {} -> {}", src.display(), final_dst.display()),
+            )
         })
     };
     if rename_res.is_ok() {
@@ -522,11 +541,29 @@ pub(crate) fn move_path(
             renamed: true,
         });
     }
+    if !is_cross_volume {
+        return Err(rename_res.err().unwrap_or(NativeOpError::Cancelled));
+    }
 
     if src_meta.is_dir() {
+        use std::os::windows::fs::MetadataExt;
+        if src_meta.file_attributes() & attrs::REPARSE_POINT != 0 {
+            return Err(NativeOpError::Io {
+                context: format!(
+                    "refusing cross-volume recursive move of symlink/junction {}",
+                    src.display()
+                ),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "reparse point cannot be moved across volumes recursively",
+                ),
+            });
+        }
+        let mut verified_opts = *options;
+        verified_opts.verify = VerifyMode::FullBlake3;
         let batch = copy_batch(
             &[(src.to_path_buf(), final_dst.clone())],
-            options,
+            &verified_opts,
             control,
             progress,
         );
@@ -537,6 +574,19 @@ pub(crate) fn move_path(
             return Err(NativeOpError::Io {
                 context: format!("cross-volume dir move failed at {}: {msg}", p.display()),
                 source: std::io::Error::other(msg.clone()),
+            });
+        }
+        if batch.skipped > 0 {
+            return Err(NativeOpError::Io {
+                context: format!(
+                    "source directory {} preserved because {} item(s) were skipped at destination",
+                    src.display(),
+                    batch.skipped
+                ),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "partial move skipped colliding entries",
+                ),
             });
         }
         let del = crate::win::fastdelete::delete_permanent(
@@ -685,8 +735,13 @@ pub(crate) fn copy_batch(
 
 /// Checks whether `pairs` maps directly onto `rf_win_ops::fastcopy::copy(sources, dest_dir)`.
 fn resolve_upstream_batch(pairs: &[(PathBuf, PathBuf)]) -> Option<(Vec<PathBuf>, PathBuf)> {
+    use std::os::windows::fs::MetadataExt;
     // Case 1: single directory copy `(src_dir, dst_dir)` -> list children of `src_dir` and copy into `dst_dir`.
-    if pairs.len() == 1 && pairs[0].0.is_dir() && pairs[0].0.file_name() != pairs[0].1.file_name() {
+    if pairs.len() == 1
+        && pairs[0].0.file_name() != pairs[0].1.file_name()
+        && std::fs::symlink_metadata(exact(&pairs[0].0))
+            .is_ok_and(|m| m.is_dir() && m.file_attributes() & attrs::REPARSE_POINT == 0)
+    {
         let mut children = Vec::new();
         for entry in std::fs::read_dir(exact(&pairs[0].0)).ok()? {
             children.push(entry.ok()?.path());

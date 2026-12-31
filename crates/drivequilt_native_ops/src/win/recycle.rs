@@ -108,7 +108,7 @@ pub(crate) fn restore_item(item: &RecycleItem) -> NativeOpResult<PathBuf> {
             path: item.data_path.clone(),
         });
     }
-    if item.original_path.exists() {
+    if std::fs::symlink_metadata(exact(&item.original_path)).is_ok() {
         return Err(NativeOpError::AlreadyExists {
             path: item.original_path.clone(),
         });

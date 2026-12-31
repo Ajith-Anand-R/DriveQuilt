@@ -2183,6 +2183,13 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
             Task::batch(tasks)
         }
         Message::NewExplorerTab => {
+            if let Some(cur) = app.explorer_tabs.get_mut(app.active_explorer_tab) {
+                cur.path.clone_from(&app.current_path);
+                cur.back.clone_from(&app.nav_back);
+                cur.forward.clone_from(&app.nav_forward);
+            }
+            app.nav_back.clear();
+            app.nav_forward.clear();
             app.explorer_tabs.push(ExplorerTab {
                 path: app.current_path.clone(),
                 back: Vec::new(),
@@ -2211,6 +2218,15 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
                 return Task::none();
             }
             app.explorer_tabs.remove(idx);
+            if idx < app.active_explorer_tab {
+                // Closing a preceding tab shifts the active tab left; keep its path & history intact.
+                app.active_explorer_tab -= 1;
+                return Task::none();
+            }
+            if idx > app.active_explorer_tab {
+                // Closing a following tab does not affect the active tab.
+                return Task::none();
+            }
             if app.active_explorer_tab >= app.explorer_tabs.len() {
                 app.active_explorer_tab = app.explorer_tabs.len() - 1;
             }
@@ -3808,6 +3824,72 @@ mod tests {
             Message::ClipboardCut(vec!["/local/b.txt".to_owned()]),
         );
         assert_eq!(app.clipboard, Some((vec!["/local/b.txt".to_owned()], true)));
+    }
+
+    #[test]
+    fn close_explorer_tab_preserves_active_index_and_history_in_all_scenarios() {
+        let mut app = DriveQuiltApp::default();
+        app.explorer_tabs = vec![
+            ExplorerTab {
+                path: "/local/a".to_owned(),
+                back: vec!["/".to_owned()],
+                forward: Vec::new(),
+            },
+            ExplorerTab {
+                path: "/local/b".to_owned(),
+                back: vec!["/".to_owned(), "/local".to_owned()],
+                forward: Vec::new(),
+            },
+            ExplorerTab {
+                path: "/local/c".to_owned(),
+                back: vec!["/".to_owned()],
+                forward: vec!["/local/c/sub".to_owned()],
+            },
+        ];
+        app.active_explorer_tab = 2;
+        app.current_path = "/local/c".to_owned();
+        app.nav_back = vec!["/".to_owned()];
+        app.nav_forward = vec!["/local/c/sub".to_owned()];
+
+        // Out-of-bounds close is a no-op.
+        let _ = update(&mut app, Message::CloseExplorerTab(9));
+        assert_eq!(app.explorer_tabs.len(), 3);
+        assert_eq!(app.active_explorer_tab, 2);
+
+        // Closing a preceding tab (idx 0) shifts active index from 2 -> 1 and stays on tab C.
+        let _ = update(&mut app, Message::CloseExplorerTab(0));
+        assert_eq!(app.explorer_tabs.len(), 2);
+        assert_eq!(app.active_explorer_tab, 1);
+        assert_eq!(app.current_path, "/local/c");
+        assert_eq!(app.nav_forward, vec!["/local/c/sub".to_owned()]);
+
+        // Re-add a tab so we have [B, C, D] and focus middle tab C (idx 1).
+        let _ = update(&mut app, Message::NewExplorerTab);
+        app.explorer_tabs[2].path = "/local/d".to_owned();
+        let _ = update(&mut app, Message::SwitchExplorerTab(1));
+        assert_eq!(app.active_explorer_tab, 1);
+        assert_eq!(app.current_path, "/local/c");
+
+        // Closing a following tab (idx 2) leaves active index and path untouched.
+        let _ = update(&mut app, Message::CloseExplorerTab(2));
+        assert_eq!(app.explorer_tabs.len(), 2);
+        assert_eq!(app.active_explorer_tab, 1);
+        assert_eq!(app.current_path, "/local/c");
+
+        // Closing the active last tab (idx 1) falls back cleanly to tab B (idx 0) with its history.
+        let _ = update(&mut app, Message::CloseExplorerTab(1));
+        assert_eq!(app.explorer_tabs.len(), 1);
+        assert_eq!(app.active_explorer_tab, 0);
+        assert_eq!(app.current_path, "/local/b");
+        assert_eq!(
+            app.nav_back,
+            vec!["/".to_owned(), "/local".to_owned()]
+        );
+
+        // Closing the sole remaining tab is a no-op.
+        let _ = update(&mut app, Message::CloseExplorerTab(0));
+        assert_eq!(app.explorer_tabs.len(), 1);
+        assert_eq!(app.active_explorer_tab, 0);
     }
 
     #[test]
