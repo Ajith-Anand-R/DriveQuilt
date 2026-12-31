@@ -27,10 +27,11 @@ engines to its actual runtime status, desktop UI access, and verified test statu
 | Squarified treemap layout & drill-down | `rf-core-lite::treemap` | `drivequilt_storage_analysis::squarify` | Analytics interactive clickable folder treemap (`AnalyzePath`) | Integrated |
 | Archive browse / list (ZIP, 7z, tar, tar.gz/zst/xz/bz2, ISO, UDF) | `rf-archive` | `drivequilt_archive::list_archive` | Explorer **Browse Archive** modal | Integrated |
 | Archive extract (Zip Slip checks, cooperative cancel) | `rf-archive` | `drivequilt_archive::extract_archive` | Explorer **Extract Here** | Integrated |
-| Archive create (ZIP) | `rf-archive` | `drivequilt_archive::create_zip` | Explorer **Zip** selection button | Integrated |
-| Archive editing / conversion / 7z & tar.zst create | `rf-archive` | Re-exported in `drivequilt_archive` | API ready | Adapter |
+| Archive create (ZIP, 7z, tar.zst) | `rf-archive` | `drivequilt_archive::create_archive` | Explorer **Zip / 7z / tar.zst** selection buttons | Integrated |
+| Archive editing (add file, mkdir, delete entry) | `rf-archive::edit` | `drivequilt_archive::{add_files_to_archive, create_folder_in_archive, delete_archive_entries}` | Explorer **Archive Browser & Editor** modal | Integrated |
 | RAR / CBR decoding (`rarchive`, git-only dep) | `rf-archive/no_rarchive.rs` | Explicit error returned | Disabled (clear error) | Excluded (`deny.toml` `allow-git = []`) |
-| Disk usage / folder size cache / duplicates / hashing | `rf-win-ops::{diskusage, foldersize, duplicates, hash}` | Re-exported in `drivequilt_native_ops` | API ready (verified duplicates use `BLAKE3` in `drivequilt_metadata`) | Adapter |
+| File hashing (`BLAKE3`) & checksum verification | `drivequilt_native_ops::blake3_file` / `rf-win-ops::hash` | `native_backend::compute_local_blake3_hash` | Explorer Details **Compute BLAKE3** button | Integrated |
+| Disk usage / folder size cache / duplicates | `rf-win-ops::{diskusage, foldersize, duplicates}` | Re-exported in `drivequilt_native_ops` | API ready (Explorer **Analyze Folder Size** + **Duplicates** view use `BLAKE3`) | Adapter |
 | Windows file owner & ACL properties (read-only) | `rf-win-ops::security::read` | `drivequilt_native_ops::upstream_security::read` | Explorer Details panel (**Owner** & **Access (ACL)**) | Integrated |
 | GUI context menu, drag-drop, SendTo, shell namespace, media converter | `rf-win` excluded modules | Explicit-error stubs | Intentionally excluded | Excluded |
 
@@ -41,7 +42,7 @@ engines to its actual runtime status, desktop UI access, and verified test statu
 | Search query parser (`ext:`, `size:`, `dm:`, `tag:`, `label:`, `has:`) | `glint-query` | `drivequilt_search` & `drivequilt_native_index` re-exports | Search bar & `search_glint` | Integrated |
 | Typo-tolerant edit budget (`0..=3: 0`, `4..=7: 1`, `8+: 2`) | `glint-query::edits` | `drivequilt_search::{score_filename, typo_edit_budget}` | Search **Typo-Tolerant** toggle | Integrated |
 | Compact in-memory `Tree` index | `glint-index::tree::Tree` | `FileIndex::to_glint_tree` / `search_glint` | Analytics Glint badge & index | Integrated |
-| Persistent index snapshot save/load | `glint-index::snapshot` | `FileIndex::{save_glint_snapshot, load_glint_snapshot}` | Analytics persists snapshots automatically | Integrated |
+| Persistent index snapshot save/load & startup reconciliation | `glint-index::snapshot` | `FileIndex::{save_glint_snapshot, load_glint_snapshot}` + `load_startup_glint_snapshots` | Background startup validation, corrupt cleanup, Analytics persistence | Integrated |
 | NTFS MFT / USN journal record parsers | `glint-index::{record, usn}` | Re-exported + `drivequilt_native_index::{mft, usn}` | Admin NTFS fast path / non-admin walk fallback | Integrated |
 | Bounded folder visit history | `glint-index::history` (concept + `FolderHistory`) | `drivequilt_native_index::FolderHistory` | Recent Files **Recently Visited Folders** chips + Explorer recording | Integrated |
 | Growth tracking / shadow / store / WTF-8 | `glint-index::{growth, shadow, store, wtf8}` | Re-exported in `drivequilt_native_index` | API ready | Adapter |

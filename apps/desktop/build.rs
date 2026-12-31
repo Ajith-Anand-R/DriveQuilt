@@ -48,7 +48,7 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "CompanyName", "Alpha Innovations"
-            VALUE "FileDescription", "DriveQuilt — Universal File Explorer and Intelligent Storage Platform"
+            VALUE "FileDescription", "DriveQuilt - Universal File Explorer and Intelligent Storage Platform"
             VALUE "FileVersion", "{version_str}"
             VALUE "InternalName", "drivequilt-desktop"
             VALUE "LegalCopyright", "Copyright (c) 2026 Alpha Innovations. Licensed under MIT OR Apache-2.0."

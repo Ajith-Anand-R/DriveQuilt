@@ -6,6 +6,36 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Release Candidate Completion Pass (2026-12-31)
+
+- **Phase 1 — Correctness & Safety (`3bc67d5`):**
+  - Fixed `CloseExplorerTab` index bug when closing a preceding tab and preserved history across
+    `NewExplorerTab`; added comprehensive regression tests.
+  - Hardened `drivequilt_native_ops::win::fastcopy`: stages full-`BLAKE3` copies, removes newly
+    created partial files on failure/cancel, propagates non-cross-volume move errors (instead of
+    falling through to copy+delete), refuses recursive cross-volume moves of reparse points, and
+    prevents cross-volume directory moves from deleting skipped source entries.
+  - Hardened Recycle Bin restore against dangling symlink overwrites (`symlink_metadata`).
+  - Added integration tests for bulk rename swap/undo, move conflict policies, junction deletion
+    safety, Recycle Bin move/list/restore + conflict guard, and locked-file move handling.
+- **Phase 2 — Universal Explorer & Engine Wiring (`64b9f60`):**
+  - Added **dual-pane browsing** (`apps/desktop/src/dual_pane.rs`) with independent tabs, history,
+    selection, sorting, scroll state, `Ctrl+Shift+D` toggle, `F6` pane switch, and symmetric
+    cross-pane `Copy`/`Move` backed by `drivequilt_transfer` (default single-pane preserved).
+  - Implemented **automatic background Glint snapshot loading on startup** under
+    `%LOCALAPPDATA%\DriveQuilt\glint_snapshots\` with corruption cleanup and >24h staleness
+    reconciliation, plus persisted **storage growth history** (`growth_history.toml`).
+  - Wired **on-demand `BLAKE3` checksums**, **folder-size analysis drill-down**, **multi-format
+    archive creation (`ZIP`, `7z`, `tar.zst`)**, and **archive editing (`Add`, `Mkdir`, `Delete`)**
+    inside `ArchiveBrowser` via vendored `rf-archive`.
+- **Phase 6 — Windows Packaging & Metadata (`4909b46`):**
+  - Added zero-dependency `apps/desktop/build.rs` embedding multi-resolution quilt `.ico` and
+    `VERSIONINFO` metadata via Windows SDK `rc.exe`.
+  - Added `packaging/windows/DriveQuilt.iss` (Inno Setup 6), `Install-DriveQuilt.ps1` (per-user
+    zero-tool installer/uninstaller), and `INSTALL.md` (unsigned RC disclosure + SHA-256 steps).
+  - Built portable archive `dist/DriveQuilt-0.1.0-alpha.5-x86_64-pc-windows-msvc-portable.zip`
+    with `dist/SHA256SUMS.txt` and all `vendor-licenses/`.
+
 ### Final Product Completion Pass: Favorites, Clipboard, Tabs, ACL Properties & Treemap Drill-Down (2026-12-31)
 
 - **Persisted Favorites / Bookmarks** (`apps/desktop/src/{backend,state,views/explorer,views/mod}.rs`):

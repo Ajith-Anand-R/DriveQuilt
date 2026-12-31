@@ -212,13 +212,25 @@ fn bulk_rename_swap_and_undo_round_trip() {
         ("b.txt".to_owned(), "a.txt".to_owned()),
     ];
     let undo = drivequilt_native_ops::apply_bulk_rename(dir.path(), &pairs).expect("swap rename");
-    assert_eq!(std::fs::read(dir.path().join("a.txt")).expect("read a"), b"beta");
-    assert_eq!(std::fs::read(dir.path().join("b.txt")).expect("read b"), b"alpha");
+    assert_eq!(
+        std::fs::read(dir.path().join("a.txt")).expect("read a"),
+        b"beta"
+    );
+    assert_eq!(
+        std::fs::read(dir.path().join("b.txt")).expect("read b"),
+        b"alpha"
+    );
 
     let restored = drivequilt_native_ops::undo_bulk_rename(&undo).expect("undo swap");
     assert_eq!(restored, 2);
-    assert_eq!(std::fs::read(dir.path().join("a.txt")).expect("read a"), b"alpha");
-    assert_eq!(std::fs::read(dir.path().join("b.txt")).expect("read b"), b"beta");
+    assert_eq!(
+        std::fs::read(dir.path().join("a.txt")).expect("read a"),
+        b"alpha"
+    );
+    assert_eq!(
+        std::fs::read(dir.path().join("b.txt")).expect("read b"),
+        b"beta"
+    );
 }
 
 #[test]
@@ -312,7 +324,10 @@ fn recycle_bin_move_list_restore_and_conflict_guard() {
     assert!(rep.failures.is_empty(), "{:?}", rep.failures);
     assert!(!file.exists());
 
-    let drive = PathBuf::from(format!("{}\\", dir.path().display().to_string().get(..2).expect("drive")));
+    let drive = PathBuf::from(format!(
+        "{}\\",
+        dir.path().display().to_string().get(..2).expect("drive")
+    ));
     let items = list_recycle_bin(&drive).expect("list recycle bin");
     let found = items
         .into_iter()
@@ -323,13 +338,19 @@ fn recycle_bin_move_list_restore_and_conflict_guard() {
     std::fs::write(&file, b"new blocker").expect("write blocker");
     let err = restore_recycle_item(&found).expect_err("must refuse overwrite");
     assert!(err.is_already_exists());
-    assert_eq!(std::fs::read(&file).expect("blocker intact"), b"new blocker");
+    assert_eq!(
+        std::fs::read(&file).expect("blocker intact"),
+        b"new blocker"
+    );
 
     // Remove blocker and restore cleanly (leaves Recycle Bin clean).
     std::fs::remove_file(&file).expect("remove blocker");
     let restored = restore_recycle_item(&found).expect("restore");
     assert_eq!(restored, file);
-    assert_eq!(std::fs::read(&file).expect("restored bytes"), b"recoverable payload");
+    assert_eq!(
+        std::fs::read(&file).expect("restored bytes"),
+        b"recoverable payload"
+    );
 }
 
 #[cfg(windows)]
