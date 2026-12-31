@@ -265,3 +265,22 @@ stays false and managed placement stays blocked for every cloud adapter.
 DQ-029's final source check-to-delete race remains unresolved. Complete these
 data-safety gates before optional explorer/file-intelligence scope. The complete
 application acceptance requirements remain unfinished.
+
+## WebDAV and SFTP legacy conditional commits — 2026-12-31
+
+`WebDAV` legacy streaming `Fail`/`Skip` writers now pass OpenDAL `if_not_exists`
+(`If-None-Match: *`) and `MOVE` passes `if_not_exists` (`Overwrite: F`). Because
+OpenDAL `0.60.0`'s `webdav_copy` hardcodes `Overwrite: T`, non-overwrite `WebDAV`
+`COPY` requests now send RFC 4918 `COPY` with `Overwrite: F` directly using
+percent-encoded root/path URLs, mapping `412`/`401`/`403`/`404` explicitly.
+`SFTP` legacy streaming `Fail`/`Skip` writers now fail fast for existing targets
+and pass OpenDAL `if_not_exists` (`OpenFlags::EXCLUDE`).
+
+Three new loopback `WebDAV` wire tests in `webdav_conditional_writes.rs` cover
+`PUT` (`If-None-Match: *`), `COPY` (`Overwrite: F` with spaces and Unicode paths),
+and `MOVE` (`Overwrite: F`) across `Fail`/`Skip`/`Overwrite` racing-target
+scenarios and unauthorized `COPY` responses. Both adapters keep
+`create_no_replace = false` pending live server/endpoint validation; managed
+placement remains restricted to local/memory. Dropbox, OneDrive, FTP, and Google
+Drive conditional-create contracts remain open (OpenDAL `0.60.0` exposes no
+`if_not_exists` support for Dropbox, OneDrive, or FTP).

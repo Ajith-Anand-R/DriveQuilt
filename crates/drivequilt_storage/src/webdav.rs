@@ -53,6 +53,7 @@ pub struct WebDavProvider {
     id: ProviderId,
     display_name: String,
     endpoint: String,
+    root: String,
     username: String,
     password: SecretString,
     kind: ProviderKind,
@@ -113,10 +114,12 @@ impl WebDavProvider {
             ProviderKind::WebDav
         };
 
+        let root_norm = cfg.root.trim_matches('/').to_owned();
         Ok(Self {
             id: cfg.id,
             display_name: cfg.display_name,
             endpoint: endpoint_norm,
+            root: root_norm,
             username: cfg.username,
             password: cfg.password,
             kind,
@@ -125,6 +128,78 @@ impl WebDavProvider {
             http,
             request_timeout: cfg.network.request_timeout,
         })
+    }
+
+    /// Builds a percent-encoded `WebDAV` URL combining `endpoint`, `root`, and `path`.
+    fn resource_url(&self, path: &ProviderPath) -> DriveQuiltResult<Url> {
+        let mut url = Url::parse(&self.endpoint).map_err(|e| DriveQuiltError::InvalidConfig {
+            reason: format!("invalid WebDAV endpoint '{}': {e}", self.endpoint),
+        })?;
+        {
+            let mut segs =
+                url.path_segments_mut()
+                    .map_err(|()| DriveQuiltError::InvalidConfig {
+                        reason: format!("WebDAV endpoint '{}' cannot be a base URL", self.endpoint),
+                    })?;
+            segs.pop_if_empty();
+            for part in self.root.split('/').filter(|s| !s.is_empty()) {
+                segs.push(part);
+            }
+            for part in path.segments() {
+                segs.push(part);
+            }
+        }
+        Ok(url)
+    }
+
+    /// Executes an RFC 4918 `COPY` with `Overwrite: F` so a racing target is never replaced.
+    async fn copy_no_overwrite(
+        &self,
+        from: &ProviderPath,
+        to: &ProviderPath,
+    ) -> DriveQuiltResult<Option<EntryMetadata>> {
+        if let Some(parent) = to.parent()
+            && !parent.is_root()
+        {
+            self.create_dir(&parent).await?;
+        }
+        let source_url = self.resource_url(from)?;
+        let dest_url = self.resource_url(to)?;
+        let method = reqwest::Method::from_bytes(b"COPY").map_err(|e| DriveQuiltError::Io {
+            context: format!("{}:copy", self.id),
+            message: format!("invalid HTTP method COPY: {e}"),
+        })?;
+        let resp = self
+            .http
+            .request(method, source_url)
+            .basic_auth(&self.username, Some(self.password.expose_secret()))
+            .header("Destination", dest_url.as_str())
+            .header("Overwrite", "F")
+            .timeout(self.request_timeout)
+            .send()
+            .await
+            .map_err(|e| DriveQuiltError::ProviderUnavailable {
+                provider: self.id.to_string(),
+                reason: e.to_string(),
+            })?;
+        match resp.status() {
+            status if status.is_success() => self.stat(to).await.map(Some),
+            reqwest::StatusCode::PRECONDITION_FAILED => Ok(None),
+            reqwest::StatusCode::NOT_FOUND => Err(DriveQuiltError::NotFound {
+                path: from.to_string(),
+            }),
+            reqwest::StatusCode::UNAUTHORIZED => Err(DriveQuiltError::ProviderUnavailable {
+                provider: self.id.to_string(),
+                reason: "re-authentication required: HTTP 401".to_owned(),
+            }),
+            reqwest::StatusCode::FORBIDDEN => Err(DriveQuiltError::PermissionDenied {
+                path: to.to_string(),
+            }),
+            status => Err(DriveQuiltError::Io {
+                context: format!("{}:{}", self.id, to),
+                message: format!("WebDAV conditional COPY returned HTTP {status}"),
+            }),
+        }
     }
 
     /// Probes the `WebDAV` server with an authenticated `OPTIONS` request to inspect `DAV` headers.
@@ -286,14 +361,15 @@ impl StorageProvider for WebDavProvider {
                 path: path.to_string(),
             });
         }
-        if overwrite == OverwritePolicy::Fail && self.exists(path).await? {
+        if overwrite != OverwritePolicy::Overwrite && self.exists(path).await? {
             return Err(DriveQuiltError::AlreadyExists {
                 path: path.to_string(),
             });
         }
         let writer = self
             .op
-            .writer(path.as_str())
+            .writer_with(path.as_str())
+            .if_not_exists(overwrite != OverwritePolicy::Overwrite)
             .await
             .map_err(|e| map_error(self.id.as_str(), path.as_str(), &e))?;
         Ok(Box::new(OpenDalWriter {
@@ -345,6 +421,17 @@ impl StorageProvider for WebDavProvider {
                 OverwritePolicy::Overwrite => {}
             }
         }
+        if overwrite != OverwritePolicy::Overwrite {
+            // OpenDAL's `webdav_copy` hardcodes `Overwrite: T`; issue RFC 4918
+            // `COPY` with `Overwrite: F` directly so racing targets survive.
+            return match self.copy_no_overwrite(from, to).await? {
+                Some(meta) => Ok(meta),
+                None if overwrite == OverwritePolicy::Skip => self.stat(to).await,
+                None => Err(DriveQuiltError::AlreadyExists {
+                    path: to.to_string(),
+                }),
+            };
+        }
         let meta = self
             .op
             .copy(from.as_str(), to.as_str())
@@ -370,9 +457,23 @@ impl StorageProvider for WebDavProvider {
                 OverwritePolicy::Overwrite => {}
             }
         }
-        self.op
-            .rename(from.as_str(), to.as_str())
+        match self
+            .op
+            .rename_with(from.as_str(), to.as_str())
+            .if_not_exists(overwrite != OverwritePolicy::Overwrite)
             .await
-            .map_err(|e| map_error(self.id.as_str(), to.as_str(), &e))
+        {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                let mapped = map_error(self.id.as_str(), to.as_str(), &err);
+                if overwrite == OverwritePolicy::Skip
+                    && matches!(mapped, DriveQuiltError::AlreadyExists { .. })
+                {
+                    Ok(())
+                } else {
+                    Err(mapped)
+                }
+            }
+        }
     }
 }

@@ -6,10 +6,11 @@ report false and are blocked by Manage Copies, even when ordinary writing is
 available. Their conditional-create commits need implementation and contract
 verification before this restriction can be removed. This is distinct from
 native server-side copy support. Local filesystems without hard links fail safely.
-S3 legacy writer/native-copy requests now carry conditional-create options for
-`Fail`/`Skip`, with one-shot and multipart loopback contracts. Its managed-copy
-capability remains false until endpoint-specific validation; other adapters'
-legacy conditional-create contracts are still open.
+S3, WebDAV, and SFTP legacy writer paths (plus S3 native copy and WebDAV
+`COPY`/`MOVE`) now carry conditional-create options for `Fail`/`Skip`. Their
+managed-copy capability remains false until endpoint-specific validation;
+Dropbox, OneDrive, FTP, and Google Drive legacy conditional-create contracts
+remain open.
 
 Distinguishes **implemented DriveQuilt behavior** from **confirmed OpenDAL `0.60.0` availability / planned phases**.
 

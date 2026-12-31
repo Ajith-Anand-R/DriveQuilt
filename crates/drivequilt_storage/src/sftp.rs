@@ -351,14 +351,15 @@ impl StorageProvider for SftpProvider {
                 path: path.to_string(),
             });
         }
-        if overwrite == OverwritePolicy::Fail && self.exists(path).await? {
+        if overwrite != OverwritePolicy::Overwrite && self.exists(path).await? {
             return Err(DriveQuiltError::AlreadyExists {
                 path: path.to_string(),
             });
         }
         let writer = self
             .op
-            .writer(path.as_str())
+            .writer_with(path.as_str())
+            .if_not_exists(overwrite != OverwritePolicy::Overwrite)
             .await
             .map_err(|e| map_error(self.id.as_str(), path.as_str(), &e))?;
         Ok(Box::new(OpenDalWriter {

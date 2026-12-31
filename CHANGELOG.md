@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### WebDAV and SFTP conditional write contracts (2026-12-31)
+
+- `WebDAV` streaming `Fail`/`Skip` writers now send `If-None-Match: *` and `MOVE`
+  requests send `Overwrite: F` via OpenDAL `if_not_exists`. Because OpenDAL's
+  `webdav_copy` hardcodes `Overwrite: T`, non-overwrite `WebDAV` `COPY` requests
+  now issue RFC 4918 `COPY` with `Overwrite: F` directly (preserving percent-encoded
+  root/path segments and mapping `412`/`401`/`403`/`404` explicitly).
+- `SFTP` streaming `Fail`/`Skip` writers now fail fast for existing targets and
+  pass OpenDAL `if_not_exists` (`OpenFlags::EXCLUDE`).
+- Both adapters keep `create_no_replace = false` and stay blocked for managed
+  placement pending live server/endpoint validation. Added loopback `WebDAV`
+  wire tests for `PUT`, `COPY`, and `MOVE` race preservation.
+
 ### S3 conditional write contracts (2026-12-31)
 
 - S3 streaming `Fail`/`Skip` writers and native copies now request commit-time
