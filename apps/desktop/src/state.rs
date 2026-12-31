@@ -29,6 +29,30 @@ pub(crate) struct CopyManagerState {
     pub(crate) queuing: bool,
 }
 
+/// State scoped to verified duplicate management and upload duplicate warnings.
+#[derive(Default)]
+pub(crate) struct DuplicatesState {
+    /// Loaded verified duplicate summary.
+    pub(crate) summary: Option<drivequilt_metadata::VerifiedDuplicateSummary>,
+    /// Whether verified duplicate groups are loading.
+    pub(crate) loading: bool,
+    /// Whether a protection or safe-removal action is executing.
+    pub(crate) busy: bool,
+    /// Upload paused pending user choice after duplicate match.
+    pub(crate) pending_upload_warning: Option<PendingUploadWarning>,
+}
+
+/// Pending local upload paused because an identical verified copy already exists.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingUploadWarning {
+    /// Local OS source path selected for upload.
+    pub(crate) local_path: PathBuf,
+    /// Intended virtual destination path.
+    pub(crate) dst_virtual_path: String,
+    /// Verified index matches discovered by streaming BLAKE3 check.
+    pub(crate) check: drivequilt_transfer::UploadDuplicateCheck,
+}
+
 /// Primary navigation sections inside the collapsible sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum NavTab {
@@ -41,6 +65,8 @@ pub(crate) enum NavTab {
     Recent,
     /// Global `SQLite` FTS5 search with structured filter chips.
     Search,
+    /// Verified BLAKE3 duplicate groups, backup protection, and safe copy removal.
+    Duplicates,
     /// Durable transfer queue manager with live streaming speed & ETA.
     Transfers,
     /// Connected storage accounts and guided connection workflows.
@@ -129,6 +155,15 @@ pub(crate) enum ConfirmDialog {
         id: String,
         /// Human-readable display name.
         name: String,
+    },
+    /// Safely remove one redundant verified copy after live verification.
+    RemoveRedundantCopy {
+        /// SQLite entry row ID.
+        entry_id: i64,
+        /// Virtual display path.
+        path: String,
+        /// Logical file size in bytes.
+        size_bytes: u64,
     },
 }
 
@@ -242,6 +277,10 @@ pub(crate) struct DriveQuiltApp {
     pub(crate) analytics: Option<AnalyticsSnapshot>,
     /// Whether analytics view is loading.
     pub(crate) analytics_loading: bool,
+
+    // Verified duplicate groups & upload warning
+    /// State for the Duplicates smart view and upload duplicate warnings.
+    pub(crate) duplicates: DuplicatesState,
 
     // Explorer state
     /// Current virtual directory path.
@@ -536,17 +575,14 @@ impl Default for DriveQuiltApp {
             recent_loading: false,
             analytics: None,
             analytics_loading: false,
+            duplicates: DuplicatesState::default(),
             current_path: "/".to_owned(),
             nav_back: Vec::new(),
             nav_forward: Vec::new(),
             explorer_entries: Vec::new(),
             explorer_loading: true,
             explorer_offline: false,
-            explorer_view_mode: if prefs.explorer_view == "grid" {
-                ExplorerViewMode::Grid
-            } else {
-                ExplorerViewMode::List
-            },
+            explorer_view_mode: default_view_mode(&prefs),
             sort_col: SortColumn::Name,
             sort_dir: SortDir::Asc,
             details_panel_open: false,
@@ -853,6 +889,26 @@ pub(crate) enum Message {
     MediaStreamStarted(Result<backend::ActiveStream, String>),
     StopMediaStream,
     MediaStreamStopped(Result<String, String>),
+
+    // Verified duplicates, backup protection, safe copy removal & upload warnings
+    RefreshDuplicates,
+    DuplicatesLoaded(Result<drivequilt_metadata::VerifiedDuplicateSummary, String>),
+    ToggleCopyProtected(i64, bool),
+    CopyProtectedDone(Result<String, String>),
+    RequestRemoveRedundantCopy {
+        entry_id: i64,
+        path: String,
+        size_bytes: u64,
+    },
+    RedundantCopyRemoved(Result<drivequilt_transfer::RemovedCopyReport, String>),
+    OpenDuplicateLocation(String, String),
+    UploadDuplicateChecked(
+        PathBuf,
+        String,
+        Result<drivequilt_transfer::UploadDuplicateCheck, String>,
+    ),
+    ConfirmUploadAnyway,
+    CancelPendingUpload,
 }
 
 /// Initializes state and fires non-blocking initial backend loads.
@@ -955,6 +1011,11 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
                     Task::perform(backend::load_recent_files(60), Message::RecentLoaded)
                 } else if app.active_tab == NavTab::Analytics {
                     Task::perform(backend::load_analytics(), Message::AnalyticsLoaded)
+                } else if app.active_tab == NavTab::Duplicates {
+                    Task::perform(
+                        crate::copy_backend::load_duplicate_groups(50, 0),
+                        Message::DuplicatesLoaded,
+                    )
                 } else {
                     Task::none()
                 },
@@ -1710,6 +1771,16 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
         | Message::CopyPlacementLoaded(_, _)
         | Message::QueueCopyPlacement
         | Message::CopyPlacementQueued(_, _) => handle_copy_placement(app, message),
+        Message::RefreshDuplicates
+        | Message::DuplicatesLoaded(_)
+        | Message::ToggleCopyProtected(_, _)
+        | Message::CopyProtectedDone(_)
+        | Message::RequestRemoveRedundantCopy { .. }
+        | Message::RedundantCopyRemoved(_)
+        | Message::OpenDuplicateLocation(_, _)
+        | Message::UploadDuplicateChecked(_, _, _)
+        | Message::ConfirmUploadAnyway
+        | Message::CancelPendingUpload => handle_duplicates(app, message),
         Message::SearchQueryChanged(_)
         | Message::ApplySearchChip(_)
         | Message::RunSearch
@@ -1876,6 +1947,13 @@ fn handle_switch_tab(app: &mut DriveQuiltApp, tab: NavTab) -> Task<Message> {
         NavTab::Analytics => {
             app.analytics_loading = true;
             Task::perform(backend::load_analytics(), Message::AnalyticsLoaded)
+        }
+        NavTab::Duplicates => {
+            app.duplicates.loading = true;
+            Task::perform(
+                crate::copy_backend::load_duplicate_groups(50, 0),
+                Message::DuplicatesLoaded,
+            )
         }
         NavTab::Search | NavTab::Vault | NavTab::Settings => Task::none(),
     }
@@ -2136,10 +2214,17 @@ fn handle_explorer(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
                 |s| s.to_string_lossy().into_owned(),
             );
             let dst = join_virtual_path(&app.current_path, &name);
-            set_status(app, format!("Queueing upload of {name}…"), false, true);
+            set_status(
+                app,
+                format!("Checking index for verified duplicates of {name}…"),
+                false,
+                true,
+            );
+            let check_path = local_path.clone();
+            let check_dst = dst.clone();
             Task::perform(
-                backend::enqueue_upload(local_path, dst),
-                Message::ActionDone,
+                crate::copy_backend::check_upload_duplicates(check_path, check_dst),
+                move |res| Message::UploadDuplicateChecked(local_path.clone(), dst.clone(), res),
             )
         }
         Message::QueueDownloadEntry(entry) => {
@@ -2613,6 +2698,19 @@ fn handle_accounts(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
                     set_status(app, format!("Disconnecting {id}…"), false, true);
                     Task::perform(backend::remove_provider(id), Message::ActionDone)
                 }
+                ConfirmDialog::RemoveRedundantCopy { entry_id, path, .. } => {
+                    app.duplicates.busy = true;
+                    set_status(
+                        app,
+                        format!("Verifying retained copy and removing {path}…"),
+                        false,
+                        true,
+                    );
+                    Task::perform(
+                        crate::copy_backend::remove_redundant_copy(entry_id),
+                        Message::RedundantCopyRemoved,
+                    )
+                }
             }
         }
         Message::TestConnection(id) => {
@@ -2819,6 +2917,177 @@ fn save_prefs_task(app: &DriveQuiltApp) -> Task<Message> {
     Task::perform(backend::save_ui_prefs(app.to_prefs()), Message::PrefsSaved)
 }
 
+fn default_view_mode(prefs: &UiPreferences) -> ExplorerViewMode {
+    if prefs.explorer_view == "grid" {
+        ExplorerViewMode::Grid
+    } else {
+        ExplorerViewMode::List
+    }
+}
+
+fn handle_duplicates(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
+    match message {
+        Message::RefreshDuplicates => {
+            app.duplicates.loading = true;
+            set_status(app, "Loading verified duplicate groups…", false, true);
+            Task::perform(
+                crate::copy_backend::load_duplicate_groups(50, 0),
+                Message::DuplicatesLoaded,
+            )
+        }
+        Message::DuplicatesLoaded(res) => {
+            app.duplicates.loading = false;
+            app.busy = false;
+            match res {
+                Ok(summary) => {
+                    let count = summary.group_count;
+                    app.duplicates.summary = Some(summary);
+                    set_status(
+                        app,
+                        format!("Loaded {count} verified duplicate group(s)."),
+                        false,
+                        false,
+                    );
+                    Task::none()
+                }
+                Err(err) => push_notice(app, NoticeSeverity::Error, err),
+            }
+        }
+        Message::ToggleCopyProtected(entry_id, protected) => {
+            app.duplicates.busy = true;
+            Task::perform(
+                crate::copy_backend::set_copy_protected(entry_id, protected, None),
+                Message::CopyProtectedDone,
+            )
+        }
+        Message::CopyProtectedDone(res) => {
+            app.duplicates.busy = false;
+            match res {
+                Ok(msg) => Task::batch([
+                    push_notice(app, NoticeSeverity::Success, msg),
+                    Task::perform(
+                        crate::copy_backend::load_duplicate_groups(50, 0),
+                        Message::DuplicatesLoaded,
+                    ),
+                ]),
+                Err(err) => push_notice(app, NoticeSeverity::Error, err),
+            }
+        }
+        Message::RequestRemoveRedundantCopy {
+            entry_id,
+            path,
+            size_bytes,
+        } => {
+            app.confirm_dialog = Some(ConfirmDialog::RemoveRedundantCopy {
+                entry_id,
+                path,
+                size_bytes,
+            });
+            Task::none()
+        }
+        Message::RedundantCopyRemoved(res) => handle_redundant_copy_removed(app, res),
+        Message::OpenDuplicateLocation(account_label, logical_path) => {
+            let vp = format!("/{account_label}{logical_path}");
+            app.active_tab = NavTab::Files;
+            update(app, Message::NavigateTo(parent_virtual_path(&vp)))
+        }
+        other => handle_upload_duplicate_event(app, other),
+    }
+}
+
+fn handle_redundant_copy_removed(
+    app: &mut DriveQuiltApp,
+    res: Result<drivequilt_transfer::RemovedCopyReport, String>,
+) -> Task<Message> {
+    app.duplicates.busy = false;
+    match res {
+        Ok(report) => {
+            let (severity, msg) = if let Some(warn) = report.index_warning {
+                (
+                    NoticeSeverity::Warning,
+                    format!(
+                        "Removed {} (retained verified copy at {}). Warning: {warn}",
+                        report.removed, report.retained_verified
+                    ),
+                )
+            } else {
+                (
+                    NoticeSeverity::Success,
+                    format!(
+                        "Removed {} (retained verified copy at {}).",
+                        report.removed, report.retained_verified
+                    ),
+                )
+            };
+            Task::batch([
+                push_notice(app, severity, msg),
+                Task::perform(
+                    crate::copy_backend::load_duplicate_groups(50, 0),
+                    Message::DuplicatesLoaded,
+                ),
+            ])
+        }
+        Err(err) => push_notice(app, NoticeSeverity::Error, err),
+    }
+}
+
+fn handle_upload_duplicate_event(app: &mut DriveQuiltApp, message: Message) -> Task<Message> {
+    match message {
+        Message::UploadDuplicateChecked(local_path, dst, res) => {
+            app.busy = false;
+            match res {
+                Ok(check) if check.has_matches() => {
+                    app.duplicates.pending_upload_warning = Some(PendingUploadWarning {
+                        local_path,
+                        dst_virtual_path: dst,
+                        check,
+                    });
+                    set_status(
+                        app,
+                        "Identical verified copy found; waiting for upload confirmation.",
+                        false,
+                        false,
+                    );
+                    Task::none()
+                }
+                Ok(_) => {
+                    set_status(app, format!("Queueing upload to {dst}…"), false, true);
+                    Task::perform(
+                        backend::enqueue_upload(local_path, dst),
+                        Message::ActionDone,
+                    )
+                }
+                Err(err) => push_notice(
+                    app,
+                    NoticeSeverity::Error,
+                    format!("Could not check upload for duplicates: {err}"),
+                ),
+            }
+        }
+        Message::ConfirmUploadAnyway => {
+            let Some(pending) = app.duplicates.pending_upload_warning.take() else {
+                return Task::none();
+            };
+            set_status(
+                app,
+                format!("Queueing upload to {}…", pending.dst_virtual_path),
+                false,
+                true,
+            );
+            Task::perform(
+                backend::enqueue_upload(pending.local_path, pending.dst_virtual_path),
+                Message::ActionDone,
+            )
+        }
+        Message::CancelPendingUpload => {
+            app.duplicates.pending_upload_warning = None;
+            set_status(app, "Upload skipped.", false, false);
+            Task::none()
+        }
+        _ => Task::none(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2957,5 +3226,50 @@ mod tests {
         sort_entries(&mut items, SortColumn::Name, SortDir::Asc);
         assert!(items[0].is_dir);
         assert_eq!(items[0].name, "z-folder");
+    }
+
+    #[test]
+    fn duplicate_upload_warning_and_redundant_remove_confirmation_guard_state() {
+        let mut app = DriveQuiltApp::default();
+        let check = drivequilt_transfer::UploadDuplicateCheck {
+            local_path: "C:/tmp/a.txt".to_owned(),
+            size_bytes: 42,
+            blake3_hex: "a".repeat(64),
+            at_destination: vec![drivequilt_metadata::ContentCopy {
+                entry_id: 1,
+                account_label: "local".to_owned(),
+                logical_path: "/a.txt".to_owned(),
+                name: "a.txt".to_owned(),
+                health_state: "online".to_owned(),
+                indexed_at: 0,
+                verified_at: Some(1),
+                is_protected: false,
+            }],
+            elsewhere: Vec::new(),
+        };
+        let _ = update(
+            &mut app,
+            Message::UploadDuplicateChecked(
+                PathBuf::from("C:/tmp/a.txt"),
+                "/local/a.txt".to_owned(),
+                Ok(check),
+            ),
+        );
+        assert!(app.duplicates.pending_upload_warning.is_some());
+        let _ = update(&mut app, Message::CancelPendingUpload);
+        assert!(app.duplicates.pending_upload_warning.is_none());
+
+        let _ = update(
+            &mut app,
+            Message::RequestRemoveRedundantCopy {
+                entry_id: 9,
+                path: "/backup/dup.txt".to_owned(),
+                size_bytes: 42,
+            },
+        );
+        assert!(matches!(
+            app.confirm_dialog,
+            Some(ConfirmDialog::RemoveRedundantCopy { entry_id: 9, .. })
+        ));
     }
 }

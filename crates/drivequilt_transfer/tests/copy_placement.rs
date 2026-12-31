@@ -428,3 +428,127 @@ async fn interrupted_guarded_copy_preserves_source_and_aborts_staging() {
     );
     fixture.db.close().await.expect("close");
 }
+
+#[tokio::test]
+async fn safe_redundant_removal_guards_backups_final_copy_and_upload_check() {
+    use drivequilt_transfer::{check_local_upload_duplicates, remove_redundant_copy};
+
+    let fixture = fixture().await.expect("fixture");
+    let cancel = CancellationToken::new();
+
+    // Final copy cannot be removed.
+    assert!(
+        remove_redundant_copy(&fixture.db, &fixture.registry, fixture.source_id, &cancel)
+            .await
+            .is_err()
+    );
+
+    // Duplicate upload check detects the existing verified copy cleanly.
+    let local_src = fixture.temp.path().join("source/file.bin");
+    let same_dest = check_local_upload_duplicates(&fixture.db, &local_src, "source")
+        .await
+        .expect("check same");
+    assert_eq!(same_dest.at_destination.len(), 1);
+    assert!(same_dest.elsewhere.is_empty());
+    let other_dest = check_local_upload_duplicates(&fixture.db, &local_src, "first")
+        .await
+        .expect("check other");
+    assert!(other_dest.at_destination.is_empty());
+    assert_eq!(other_dest.elsewhere.len(), 1);
+
+    // Index `first` so completed verified copies auto-register in its account index.
+    let first_provider = fixture
+        .registry
+        .get(&ProviderId::new("first").expect("id"))
+        .expect("first provider");
+    index_provider(
+        &fixture.db,
+        first_provider.as_ref(),
+        &ProviderPath::root(),
+        &IndexOptions::default(),
+        &cancel,
+    )
+    .await
+    .expect("index first");
+
+    // Create and run a verified copy to /first/copy.bin (auto-registered in SQLite).
+    let preview = preview_copy_placement(
+        &fixture.db,
+        &fixture.registry,
+        fixture.source_id,
+        targets(&["/first/copy.bin"]).expect("path"),
+    )
+    .await
+    .expect("preview");
+    enqueue_copy_placement(&fixture.db, &fixture.registry, &preview)
+        .await
+        .expect("queue");
+    let engine = TransferEngine::new(
+        fixture.db.clone(),
+        Arc::clone(&fixture.registry),
+        TransferEngineConfig::default(),
+    );
+    assert_eq!(
+        engine
+            .run_until_idle(&cancel, None)
+            .await
+            .expect("run")
+            .completed,
+        1
+    );
+    let copy_id = fixture
+        .db
+        .indexed_file_at("first".to_owned(), "/copy.bin".to_owned())
+        .await
+        .expect("copy indexed")
+        .entry
+        .id;
+
+    // Protected copy cannot be removed.
+    fixture
+        .db
+        .set_copy_protected(copy_id, true, Some("do not delete".to_owned()))
+        .await
+        .expect("protect");
+    assert!(
+        remove_redundant_copy(&fixture.db, &fixture.registry, copy_id, &cancel)
+            .await
+            .is_err()
+    );
+    assert!(fixture.temp.path().join("first/copy.bin").exists());
+
+    // Unprotecting and removing while retained copy is offline must still refuse deletion.
+    fixture
+        .db
+        .set_copy_protected(copy_id, false, None)
+        .await
+        .expect("unprotect");
+    let saved_src = fixture
+        .registry
+        .unregister(&ProviderId::new("source").expect("id"))
+        .expect("unregister");
+    assert!(
+        remove_redundant_copy(&fixture.db, &fixture.registry, copy_id, &cancel)
+            .await
+            .is_err()
+    );
+    assert!(fixture.temp.path().join("first/copy.bin").exists());
+
+    // Once the retained copy is online and live-verified, redundant removal succeeds cleanly.
+    fixture.registry.register(saved_src).expect("re-register");
+    let removed = remove_redundant_copy(&fixture.db, &fixture.registry, copy_id, &cancel)
+        .await
+        .expect("remove redundant");
+    assert_eq!(removed.removed.to_string(), "/first/copy.bin");
+    assert_eq!(removed.retained_verified.to_string(), "/source/file.bin");
+    assert!(!fixture.temp.path().join("first/copy.bin").exists());
+    assert!(fixture.temp.path().join("source/file.bin").exists());
+    assert!(
+        fixture
+            .db
+            .indexed_file_at("first".to_owned(), "/copy.bin".to_owned())
+            .await
+            .is_err()
+    );
+    fixture.db.close().await.expect("close");
+}

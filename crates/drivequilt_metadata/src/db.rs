@@ -11,6 +11,7 @@ use tokio::sync::oneshot;
 use crate::content::{
     RemovedIndexedFile, VerifiedContent, VerifiedTransferEntry, VerifiedTransferRegistration,
     exec_record_verified_content, exec_register_verified_transfer, exec_remove_indexed_file,
+    exec_set_copy_protected,
 };
 use crate::error::{MetadataError, MetadataResult};
 use crate::migrations::{apply_migrations, unix_epoch_ms};
@@ -44,6 +45,12 @@ enum WriteCmd {
     RemoveIndexedFile {
         target: RemovedIndexedFile,
         reply: oneshot::Sender<MetadataResult<u64>>,
+    },
+    SetCopyProtected {
+        entry_id: i64,
+        protected: bool,
+        note: Option<String>,
+        reply: oneshot::Sender<MetadataResult<()>>,
     },
     UpsertAccount {
         account: Box<AccountRecord>,
@@ -214,6 +221,21 @@ impl MetadataDb {
     ) -> MetadataResult<u64> {
         let (reply, rx) = oneshot::channel();
         self.send_cmd(WriteCmd::RemoveIndexedFile { target, reply })?;
+        rx.await.map_err(|_| MetadataError::WriterClosed)?
+    }
+    pub(crate) async fn set_copy_protected_cmd(
+        &self,
+        entry_id: i64,
+        protected: bool,
+        note: Option<String>,
+    ) -> MetadataResult<()> {
+        let (reply, rx) = oneshot::channel();
+        self.send_cmd(WriteCmd::SetCopyProtected {
+            entry_id,
+            protected,
+            note,
+            reply,
+        })?;
         rx.await.map_err(|_| MetadataError::WriterClosed)?
     }
     /// Opens (or creates) a WAL metadata database at `path` and runs migrations.
@@ -843,28 +865,59 @@ fn run_writer_loop(mut conn: Connection, rx: &mpsc::Receiver<WriteCmd>) {
     }
 }
 
-fn dispatch_writer_cmd(conn: &mut Connection, cmd: WriteCmd) -> bool {
+fn dispatch_content_cmd(conn: &mut Connection, cmd: WriteCmd) -> Option<WriteCmd> {
     match cmd {
-        WriteCmd::EnqueueTransferBatch { jobs, reply } => {
-            let _ = reply.send(exec_enqueue_batch(conn, &jobs));
-        }
         WriteCmd::InvalidateContent { entry_id, reply } => {
             let result = conn
                 .execute("DELETE FROM entry_content WHERE entry_id = ?1", [entry_id])
                 .map(|_| ())
                 .map_err(MetadataError::from);
             let _ = reply.send(result);
+            None
         }
         WriteCmd::RecordVerifiedContent { content, reply } => {
-            // The receiver may have gone away; the durable operation still runs.
             let _ = reply.send(exec_record_verified_content(conn, &content));
+            None
         }
         WriteCmd::RegisterVerifiedTransfer { entry, reply } => {
             let _ = reply.send(exec_register_verified_transfer(conn, &entry));
+            None
         }
         WriteCmd::RemoveIndexedFile { target, reply } => {
             let _ = reply.send(exec_remove_indexed_file(conn, &target));
+            None
         }
+        WriteCmd::SetCopyProtected {
+            entry_id,
+            protected,
+            note,
+            reply,
+        } => {
+            let _ = reply.send(exec_set_copy_protected(
+                conn,
+                entry_id,
+                protected,
+                note.as_deref(),
+            ));
+            None
+        }
+        other => Some(other),
+    }
+}
+
+fn dispatch_writer_cmd(conn: &mut Connection, cmd: WriteCmd) -> bool {
+    let Some(cmd) = dispatch_content_cmd(conn, cmd) else {
+        return true;
+    };
+    match cmd {
+        WriteCmd::EnqueueTransferBatch { jobs, reply } => {
+            let _ = reply.send(exec_enqueue_batch(conn, &jobs));
+        }
+        WriteCmd::InvalidateContent { .. }
+        | WriteCmd::RecordVerifiedContent { .. }
+        | WriteCmd::RegisterVerifiedTransfer { .. }
+        | WriteCmd::RemoveIndexedFile { .. }
+        | WriteCmd::SetCopyProtected { .. } => {}
         WriteCmd::UpsertAccount { account, reply } => {
             let _ = reply.send(exec_upsert_account(conn, &account));
         }

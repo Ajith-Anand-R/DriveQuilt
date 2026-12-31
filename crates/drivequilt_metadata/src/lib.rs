@@ -12,8 +12,9 @@ mod transfers;
 use std::path::PathBuf;
 
 pub use content::{
-    ContentCopy, FileCopies, IndexedFile, VerifiedTransferRegistration,
-    lookup_file_copies_blocking, verify_indexed_file,
+    ContentCopy, FileCopies, IndexedFile, VerifiedDuplicateGroup, VerifiedDuplicateMember,
+    VerifiedDuplicateSummary, VerifiedTransferRegistration, lookup_file_copies_blocking,
+    verify_indexed_file,
 };
 pub use db::{MetadataDb, OpenReport};
 pub use error::{MetadataError, MetadataResult};

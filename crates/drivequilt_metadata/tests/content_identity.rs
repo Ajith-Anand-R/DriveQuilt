@@ -413,3 +413,87 @@ async fn register_verified_transfer_links_content_and_remove_cleans_source() {
     ));
     db.close().await.expect("close");
 }
+
+#[tokio::test]
+async fn verified_duplicate_groups_respect_backup_protection_and_lookup_by_digest() {
+    let tmp = TempDir::new().expect("temp");
+    let a = provider(&tmp, "a").expect("a");
+    let b = provider(&tmp, "b").expect("b");
+    let payload = b"shared-important-document-bytes";
+    let digest = blake3::hash(payload).to_hex().to_string();
+    std::fs::write(tmp.path().join("a/doc.txt"), payload).expect("write a");
+    std::fs::write(tmp.path().join("b/backup.txt"), payload).expect("write b");
+    // Unverified same-size file must never appear in verified duplicate groups.
+    std::fs::write(
+        tmp.path().join("b/same-size-other.txt"),
+        vec![b'X'; payload.len()],
+    )
+    .expect("write c");
+
+    let db = MetadataDb::open(tmp.path().join("metadata.db"), true).expect("db");
+    index(&db, &a).await.expect("index a");
+    index(&db, &b).await.expect("index b");
+    let id_a = db
+        .indexed_file_at("a".to_owned(), "/doc.txt".to_owned())
+        .await
+        .expect("a row")
+        .entry
+        .id;
+    let id_b = db
+        .indexed_file_at("b".to_owned(), "/backup.txt".to_owned())
+        .await
+        .expect("b row")
+        .entry
+        .id;
+    let cancel = CancellationToken::new();
+    verify_indexed_file(&db, &a, id_a, &cancel)
+        .await
+        .expect("verify a");
+    verify_indexed_file(&db, &b, id_b, &cancel)
+        .await
+        .expect("verify b");
+
+    let summary = db
+        .list_verified_duplicate_groups(10, 0)
+        .await
+        .expect("groups");
+    assert_eq!(summary.group_count, 1);
+    assert_eq!(summary.protected_copy_count, 0);
+    assert_eq!(summary.groups[0].members.len(), 2);
+    assert_eq!(summary.groups[0].reclaimable_bytes, payload.len() as u64);
+    assert_eq!(
+        summary.groups[0].total_occupied_bytes,
+        (payload.len() as u64) * 2
+    );
+
+    // Protect one copy: reclaimable stays 1 copy (the unprotected one).
+    db.set_copy_protected(id_b, true, Some("primary backup".to_owned()))
+        .await
+        .expect("protect b");
+    let after_one = db
+        .list_verified_duplicate_groups(10, 0)
+        .await
+        .expect("groups 1");
+    assert_eq!(after_one.protected_copy_count, 1);
+    assert_eq!(after_one.groups[0].reclaimable_bytes, payload.len() as u64);
+
+    // Protect both copies: reclaimable drops to 0.
+    db.set_copy_protected(id_a, true, None)
+        .await
+        .expect("protect a");
+    let after_both = db
+        .list_verified_duplicate_groups(10, 0)
+        .await
+        .expect("groups 2");
+    assert_eq!(after_both.protected_copy_count, 2);
+    assert_eq!(after_both.groups[0].reclaimable_bytes, 0);
+
+    // Lookup by exact BLAKE3 digest returns both verified copies for upload warnings.
+    let matches = db
+        .find_verified_by_blake3(digest, payload.len() as u64, 10)
+        .await
+        .expect("digest lookup");
+    assert_eq!(matches.len(), 2);
+    assert!(matches.iter().all(|m| m.is_protected));
+    db.close().await.expect("close");
+}

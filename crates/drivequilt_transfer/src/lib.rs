@@ -11,8 +11,9 @@ mod scheduler;
 mod source_guard;
 
 pub use placement::{
-    CopyDestinationPreview, CopyDestinationState, CopyPlacementPreview, enqueue_copy_placement,
-    preview_copy_placement,
+    CopyDestinationPreview, CopyDestinationState, CopyPlacementPreview, RemovedCopyReport,
+    UploadDuplicateCheck, check_local_upload_duplicates, enqueue_copy_placement,
+    preview_copy_placement, remove_redundant_copy,
 };
 
 pub use scheduler::{

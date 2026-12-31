@@ -302,3 +302,29 @@ Regression tests cover unindexed destination skipping, bad-digest and missing-ma
 rejection, nested path registration, cascade source removal, end-to-end `Move`
 index synchronization, and the CLI `manage-copies` → `transfer run` → offline
 `copies` lookup flow with no manual re-index or re-verify.
+
+## Verified Duplicates view, backup protection, safe removal & upload warnings — 2026-12-31
+
+Added migration `0005_backup_protection.sql` (`protected_copies` table),
+`MetadataDb::set_copy_protected`, `list_verified_duplicate_groups` (strictly
+excluding size-only candidates, protected backups, and the final copy from
+reclaimable byte totals), and `find_verified_by_blake3`.
+
+Added `drivequilt_transfer::remove_redundant_copy` (live-verifying both the
+target copy and at least one distinct online retained copy before deleting) and
+`check_local_upload_duplicates` (streaming `BLAKE3` upload check). Wired both
+into the desktop app via a dedicated **Duplicates** smart view
+(`apps/desktop/src/views/duplicates.rs`) with backup-protection toggles,
+two-step removal confirmation, and a **Duplicate Upload Warning** modal.
+
+Remaining external/hardware items:
+- **Tele2Drive / Telegram storage:** Not implemented. Telegram Bot API imposes
+  50 MiB upload / 20 MiB download limits on the hosted API and is not a
+  hierarchical filesystem; implementing a real adapter requires owner approval
+  for an opt-in Bot API provider (and live bot credentials to test beyond mock
+  HTTP).
+- **Native OS drive mounting (WinFsp):** WinFsp is not installed on this machine
+  (`C:\Program Files (x86)\WinFsp` absent), so no Windows drive mount was built
+  or claimed.
+- **Live cloud-provider verification (`DQ-011`):** Requires authorized live
+  OAuth/WebDAV/S3 credentials from the project owner.

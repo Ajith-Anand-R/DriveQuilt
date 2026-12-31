@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Verified Duplicates view, backup protection, safe copy removal & upload warnings (2026-12-31)
+
+- Added SQLite migration `0005_backup_protection.sql` (`protected_copies` table
+  kept separate from `entry_content` so protection survives re-verification).
+- Added `MetadataDb::set_copy_protected`, `list_verified_duplicate_groups`
+  (computing reclaimable bytes strictly excluding protected backups and always
+  retaining at least 1 copy), and `find_verified_by_blake3`.
+- Added `drivequilt_transfer::remove_redundant_copy` (refuses protected backups,
+  unverified entries, final verified copies, or offline retained copies; live-hashes
+  both target and a distinct online retained copy before deletion) and
+  `check_local_upload_duplicates` (streaming `BLAKE3` check before uploading).
+- Added the dedicated **Duplicates** desktop smart view (`views/duplicates.rs`)
+  with backup-protection toggles, two-step safe-removal confirmation, and a
+  **Duplicate Upload Warning** modal when uploading a file that matches an
+  already-verified indexed copy.
+
 ### Automatic verified transfer indexing (2026-12-31)
 
 - Completed `BLAKE3`-verified `Copy`, `Replicate`, `Move`, and `Upload` jobs

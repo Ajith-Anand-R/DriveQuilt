@@ -382,7 +382,7 @@ async fn corrupt_database_is_quarantined_and_rebuilt() {
 
 #[tokio::test]
 async fn migrations_create_pool_sync_and_replica_tables() {
-    assert_eq!(LATEST_SCHEMA_VERSION, 4);
+    assert_eq!(LATEST_SCHEMA_VERSION, 5);
     let tmp = TempDir::new().expect("temp dir");
     let db_path = tmp.path().join("metadata.db");
     let db = MetadataDb::open(&db_path, true).expect("open db");

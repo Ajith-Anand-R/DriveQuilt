@@ -3,6 +3,7 @@
 
 mod analytics;
 mod dashboard;
+mod duplicates;
 mod explorer;
 mod onboarding;
 mod pools;
@@ -52,6 +53,7 @@ pub(crate) fn view(app: &DriveQuiltApp) -> Element<'_, Message> {
         NavTab::Files => explorer::view(app, dark),
         NavTab::Recent => recent::view(app, dark),
         NavTab::Search => search::view(app, dark),
+        NavTab::Duplicates => duplicates::view(app, dark),
         NavTab::Transfers => transfers::view(app, dark),
         NavTab::Storage => storage::view(app, dark),
         NavTab::Pools => pools::view(app, dark),
@@ -111,6 +113,10 @@ pub(crate) fn view(app: &DriveQuiltApp) -> Element<'_, Message> {
 
     if app.create_sync_modal {
         layers.push(sync::create_sync_modal_overlay(app, dark));
+    }
+
+    if let Some(warning) = &app.duplicates.pending_upload_warning {
+        layers.push(build_upload_duplicate_modal(warning, dark));
     }
 
     stack(layers)
@@ -173,11 +179,22 @@ fn build_sidebar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
     };
 
     let active_xfer = app.active_transfer_count();
-    let nav_items: [(NavTab, Icon, &'static str, Option<usize>); 11] = [
+    let dup_groups = app
+        .duplicates
+        .summary
+        .as_ref()
+        .map_or(0, |s| usize::try_from(s.group_count).unwrap_or(0));
+    let nav_items: [(NavTab, Icon, &'static str, Option<usize>); 12] = [
         (NavTab::Home, Icon::Home, "Home", None),
         (NavTab::Files, Icon::Folder, "All Files", None),
         (NavTab::Recent, Icon::Clock, "Recent Files", None),
         (NavTab::Search, Icon::Search, "Global Search", None),
+        (
+            NavTab::Duplicates,
+            Icon::Copy,
+            "Duplicates",
+            (dup_groups > 0).then_some(dup_groups),
+        ),
         (
             NavTab::Transfers,
             Icon::Transfer,
@@ -455,6 +472,7 @@ fn build_topbar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
             NavTab::Files => "All Files",
             NavTab::Recent => "Recent Files",
             NavTab::Search => "Global Search",
+            NavTab::Duplicates => "Verified Duplicates",
             NavTab::Transfers => "Transfers",
             NavTab::Storage => "Connected Storage",
             NavTab::Pools => "Storage Pools",
@@ -776,6 +794,17 @@ fn build_confirm_modal(dialog: &ConfirmDialog, dark: bool) -> Element<'_, Messag
             ),
             "Disconnect Account",
         ),
+        ConfirmDialog::RemoveRedundantCopy {
+            path, size_bytes, ..
+        } => (
+            "Remove Redundant Copy",
+            "Live verification runs before deletion",
+            format!(
+                "Remove '{path}' ({})? DriveQuilt will re-verify both this file's BLAKE3 hash and at least one online retained copy before deleting anything. Protected backups and the final verified copy are never removed.",
+                crate::format::format_bytes(*size_bytes)
+            ),
+            "Verify & Remove",
+        ),
     };
 
     let content = column![
@@ -804,6 +833,92 @@ fn build_confirm_modal(dialog: &ConfirmDialog, dark: bool) -> Element<'_, Messag
     .spacing(SP_MD);
 
     components::modal_overlay(content.into(), 460.0, Message::CancelConfirm, dark)
+}
+
+fn build_upload_duplicate_modal(
+    warning: &crate::state::PendingUploadWarning,
+    dark: bool,
+) -> Element<'_, Message> {
+    let t = theme::tokens(dark);
+    let mut locations = column![].spacing(4);
+    for copy in warning
+        .check
+        .at_destination
+        .iter()
+        .chain(warning.check.elsewhere.iter())
+        .take(6)
+    {
+        let scope = if warning
+            .check
+            .at_destination
+            .iter()
+            .any(|d| d.entry_id == copy.entry_id)
+        {
+            "Same storage"
+        } else {
+            "Other storage"
+        };
+        locations = locations.push(
+            row![
+                text(format!("/{}{}", copy.account_label, copy.logical_path))
+                    .size(FS_SMALL)
+                    .color(t.text_primary)
+                    .width(Length::Fill),
+                badge(
+                    scope,
+                    if scope == "Same storage" {
+                        t.warning
+                    } else {
+                        t.info
+                    },
+                    if scope == "Same storage" {
+                        t.warning_soft
+                    } else {
+                        t.info_soft
+                    },
+                ),
+            ]
+            .spacing(SP_SM)
+            .align_y(Alignment::Center),
+        );
+    }
+    let content = column![
+        components::modal_header(
+            Icon::Copy,
+            "Verified Duplicate Found",
+            "An identical file already exists in your index",
+            Message::CancelPendingUpload,
+            dark,
+        ),
+        h_divider(dark),
+        text(format!(
+            "'{}' ({}) matches verified BLAKE3 content already stored at:",
+            warning.dst_virtual_path,
+            crate::format::format_bytes(warning.check.size_bytes),
+        ))
+        .size(FS_BODY)
+        .color(t.text_secondary),
+        locations,
+        row![
+            space().width(Length::Fill),
+            components::secondary_btn(
+                Icon::Close,
+                "Skip Upload",
+                dark,
+                Some(Message::CancelPendingUpload),
+            ),
+            components::primary_btn(
+                Icon::Upload,
+                "Upload Anyway",
+                dark,
+                Some(Message::ConfirmUploadAnyway),
+            ),
+        ]
+        .spacing(SP_SM),
+    ]
+    .spacing(SP_MD);
+
+    components::modal_overlay(content.into(), 520.0, Message::CancelPendingUpload, dark)
 }
 
 fn severity_style(severity: NoticeSeverity, dark: bool) -> (Icon, Color) {

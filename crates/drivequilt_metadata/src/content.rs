@@ -18,10 +18,12 @@ const FILE_SELECT: &str = "SELECT e.id, e.account_id, e.native_id, e.parent_key,
     e.name, e.name_folded, e.logical_path, e.entry_kind, e.size_bytes, e.mime_type,
     e.extension, e.modified_at, e.checksum_kind, e.checksum_value, e.is_trashed,
     e.is_shared, e.indexed_at, a.label, a.provider_kind, a.health_state,
-    v.content_id, v.verified_at, ci.digest, v.provider_version
+    v.content_id, v.verified_at, ci.digest, v.provider_version,
+    pc.entry_id IS NOT NULL, pc.note
     FROM entries e JOIN accounts a ON a.id = e.account_id
     LEFT JOIN entry_content v ON v.entry_id = e.id
-    LEFT JOIN content_identities ci ON ci.id = v.content_id";
+    LEFT JOIN content_identities ci ON ci.id = v.content_id
+    LEFT JOIN protected_copies pc ON pc.entry_id = e.id";
 
 /// Indexed physical file and its previously verified content identity, if any.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,6 +44,10 @@ pub struct IndexedFile {
     pub blake3_hex: Option<String>,
     /// Provider `ETag` observed during verification, if available.
     pub provider_version: Option<String>,
+    /// Whether this physical copy is explicitly protected as a backup.
+    pub is_protected: bool,
+    /// Optional user note explaining the backup protection.
+    pub protected_note: Option<String>,
 }
 
 /// A physical location shown in a cached copy lookup.
@@ -61,6 +67,8 @@ pub struct ContentCopy {
     pub indexed_at: i64,
     /// Last explicit verification timestamp, if this file was verified.
     pub verified_at: Option<i64>,
+    /// Whether this copy is explicitly protected as a backup.
+    pub is_protected: bool,
 }
 
 impl From<IndexedFile> for ContentCopy {
@@ -73,8 +81,70 @@ impl From<IndexedFile> for ContentCopy {
             health_state: file.health_state,
             indexed_at: file.entry.indexed_at,
             verified_at: file.verified_at,
+            is_protected: file.is_protected,
         }
     }
+}
+
+/// One physical file copy belonging to a verified duplicate group.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifiedDuplicateMember {
+    /// Stable SQLite entry row ID.
+    pub entry_id: i64,
+    /// Owning storage account slug.
+    pub account_label: String,
+    /// Provider kind (`local_fs`, `google_drive`, `webdav`, etc.).
+    pub provider_kind: String,
+    /// Normalized provider-relative path.
+    pub logical_path: String,
+    /// Display filename.
+    pub name: String,
+    /// Last recorded account health state.
+    pub health_state: String,
+    /// Explicit verification timestamp (Unix epoch ms).
+    pub verified_at: i64,
+    /// Last index timestamp (Unix epoch ms).
+    pub indexed_at: i64,
+    /// Optional provider `ETag` captured at verification time.
+    pub provider_version: Option<String>,
+    /// Explicit backup protection flag.
+    pub is_protected: bool,
+    /// Optional user backup protection note.
+    pub protected_note: Option<String>,
+}
+
+/// A group of 2+ non-trashed files sharing an explicitly verified BLAKE3 content identity.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifiedDuplicateGroup {
+    /// Logical content identity row ID.
+    pub content_id: i64,
+    /// Verified full lowercase BLAKE3 digest.
+    pub blake3_hex: String,
+    /// Byte size of one copy.
+    pub size_bytes: u64,
+    /// Logical bytes occupied across all copies (`size_bytes * members.len()`).
+    pub total_occupied_bytes: u64,
+    /// Bytes safely reclaimable while keeping at least one copy and all protected backups.
+    pub reclaimable_bytes: u64,
+    /// All non-trashed physical copies referencing this content identity.
+    pub members: Vec<VerifiedDuplicateMember>,
+}
+
+/// Paginated summary of verified duplicate groups across the global index.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VerifiedDuplicateSummary {
+    /// Total number of verified duplicate groups (`COUNT(*) >= 2`) across the index.
+    pub group_count: u64,
+    /// Total number of protected backup copies within verified duplicate groups.
+    pub protected_copy_count: u64,
+    /// Total logical bytes occupied by all copies in all verified duplicate groups.
+    pub total_occupied_bytes: u64,
+    /// Total bytes safely reclaimable (never counting protected backups or the final copy).
+    pub total_reclaimable_bytes: u64,
+    /// Current page of duplicate groups ordered by reclaimable bytes descending.
+    pub groups: Vec<VerifiedDuplicateGroup>,
+    /// True when more groups exist beyond this page.
+    pub has_more: bool,
 }
 
 /// Outcome of registering a completed, BLAKE3-verified transfer in SQLite.
@@ -205,6 +275,47 @@ impl MetadataDb {
             native_id,
         })
         .await
+    }
+
+    /// Marks or unmarks an indexed physical file copy as a protected backup.
+    pub async fn set_copy_protected(
+        &self,
+        entry_id: i64,
+        protected: bool,
+        note: Option<String>,
+    ) -> MetadataResult<()> {
+        self.set_copy_protected_cmd(entry_id, protected, note).await
+    }
+
+    /// Lists explicitly verified BLAKE3 duplicate groups (`2+` non-trashed copies).
+    /// Size-only candidates are never mixed into these results.
+    pub async fn list_verified_duplicate_groups(
+        &self,
+        limit: usize,
+        offset: usize,
+    ) -> MetadataResult<VerifiedDuplicateSummary> {
+        let db = self.clone();
+        tokio::task::spawn_blocking(move || {
+            list_verified_duplicate_groups_blocking(&db, limit, offset)
+        })
+        .await
+        .map_err(|error| join_error(&error))?
+    }
+
+    /// Looks up all indexed verified copies matching an exact BLAKE3 digest and byte size.
+    /// Used for duplicate awareness warnings before uploading a file.
+    pub async fn find_verified_by_blake3(
+        &self,
+        digest_hex: String,
+        size_bytes: u64,
+        limit: usize,
+    ) -> MetadataResult<Vec<ContentCopy>> {
+        let db = self.clone();
+        tokio::task::spawn_blocking(move || {
+            find_verified_by_blake3_blocking(&db, &digest_hex, size_bytes, limit)
+        })
+        .await
+        .map_err(|error| join_error(&error))?
     }
 }
 
@@ -624,7 +735,220 @@ fn map_file(row: &rusqlite::Row<'_>) -> rusqlite::Result<IndexedFile> {
         verified_at: row.get(21)?,
         blake3_hex: row.get(22)?,
         provider_version: row.get(23)?,
+        is_protected: row.get(24)?,
+        protected_note: row.get(25)?,
     })
+}
+
+pub(crate) fn exec_set_copy_protected(
+    conn: &mut Connection,
+    entry_id: i64,
+    protected: bool,
+    note: Option<&str>,
+) -> MetadataResult<()> {
+    if protected {
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM entries WHERE id = ?1 AND entry_kind = 'file' AND is_trashed = 0)",
+                [entry_id],
+                |row| row.get(0),
+            )?;
+        if !exists {
+            return Err(MetadataError::NotFound(
+                "indexed regular file for backup protection".to_owned(),
+            ));
+        }
+        conn.execute(
+            "INSERT INTO protected_copies (entry_id, note, protected_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(entry_id) DO UPDATE SET note = excluded.note, protected_at = excluded.protected_at",
+            params![entry_id, note, unix_epoch_ms()],
+        )?;
+    } else {
+        conn.execute(
+            "DELETE FROM protected_copies WHERE entry_id = ?1",
+            [entry_id],
+        )?;
+    }
+    Ok(())
+}
+
+fn compute_reclaimable(size_bytes: u64, total_count: usize, protected_count: usize) -> u64 {
+    let unprotected = total_count.saturating_sub(protected_count);
+    let removable = unprotected.min(total_count.saturating_sub(1));
+    size_bytes.saturating_mul(u64::try_from(removable).unwrap_or(0))
+}
+
+fn load_duplicate_totals(tx: &rusqlite::Transaction<'_>) -> MetadataResult<(u64, u64, u64, u64)> {
+    let mut totals_stmt = tx.prepare(
+        "SELECT ci.size_bytes,
+                COUNT(v.entry_id) AS total_cnt,
+                SUM(CASE WHEN pc.entry_id IS NOT NULL THEN 1 ELSE 0 END) AS prot_cnt
+         FROM content_identities ci
+         JOIN entry_content v ON v.content_id = ci.id
+         JOIN entries e ON e.id = v.entry_id
+         LEFT JOIN protected_copies pc ON pc.entry_id = e.id
+         WHERE e.entry_kind = 'file' AND e.is_trashed = 0
+         GROUP BY ci.id
+         HAVING COUNT(v.entry_id) >= 2",
+    )?;
+    let mut group_count = 0u64;
+    let mut protected_copy_count = 0u64;
+    let mut total_occupied_bytes = 0u64;
+    let mut total_reclaimable_bytes = 0u64;
+    for row in totals_stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    })? {
+        let (size_i64, total_i64, prot_i64) = row?;
+        let size = u64::try_from(size_i64.max(0)).unwrap_or(0);
+        let total = usize::try_from(total_i64.max(0)).unwrap_or(0);
+        let prot = usize::try_from(prot_i64.max(0)).unwrap_or(0);
+        group_count = group_count.saturating_add(1);
+        protected_copy_count =
+            protected_copy_count.saturating_add(u64::try_from(prot).unwrap_or(0));
+        total_occupied_bytes = total_occupied_bytes
+            .saturating_add(size.saturating_mul(u64::try_from(total).unwrap_or(0)));
+        total_reclaimable_bytes =
+            total_reclaimable_bytes.saturating_add(compute_reclaimable(size, total, prot));
+    }
+    Ok((
+        group_count,
+        protected_copy_count,
+        total_occupied_bytes,
+        total_reclaimable_bytes,
+    ))
+}
+
+fn list_verified_duplicate_groups_blocking(
+    db: &MetadataDb,
+    limit: usize,
+    offset: usize,
+) -> MetadataResult<VerifiedDuplicateSummary> {
+    let mut conn = db.open_reader()?;
+    let tx = conn.transaction()?;
+
+    // Compute exact global totals over all verified duplicate groups (`COUNT(*) >= 2`).
+    let (group_count, protected_copy_count, total_occupied_bytes, total_reclaimable_bytes) =
+        load_duplicate_totals(&tx)?;
+
+    let page_limit = limit.clamp(1, 200);
+    let fetch = i64::try_from(page_limit + 1).unwrap_or(201);
+    let off = i64::try_from(offset).unwrap_or(0);
+
+    let mut page_stmt = tx.prepare(
+        "SELECT ci.id, ci.digest, ci.size_bytes,
+                COUNT(v.entry_id) AS total_cnt,
+                SUM(CASE WHEN pc.entry_id IS NOT NULL THEN 1 ELSE 0 END) AS prot_cnt
+         FROM content_identities ci
+         JOIN entry_content v ON v.content_id = ci.id
+         JOIN entries e ON e.id = v.entry_id
+         LEFT JOIN protected_copies pc ON pc.entry_id = e.id
+         WHERE e.entry_kind = 'file' AND e.is_trashed = 0
+         GROUP BY ci.id
+         HAVING COUNT(v.entry_id) >= 2
+         ORDER BY (ci.size_bytes * MIN(COUNT(v.entry_id) - SUM(CASE WHEN pc.entry_id IS NOT NULL THEN 1 ELSE 0 END), COUNT(v.entry_id) - 1)) DESC,
+                  ci.size_bytes DESC,
+                  ci.id ASC
+         LIMIT ?1 OFFSET ?2",
+    )?;
+    let headers = page_stmt
+        .query_map(params![fetch, off], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(page_stmt);
+
+    let has_more = headers.len() > page_limit;
+    let mut member_stmt = tx.prepare(
+        "SELECT e.id, a.label, a.provider_kind, e.logical_path, e.name,
+                a.health_state, v.verified_at, e.indexed_at, v.provider_version,
+                pc.entry_id IS NOT NULL, pc.note
+         FROM entry_content v
+         JOIN entries e ON e.id = v.entry_id
+         JOIN accounts a ON a.id = e.account_id
+         LEFT JOIN protected_copies pc ON pc.entry_id = e.id
+         WHERE v.content_id = ?1 AND e.entry_kind = 'file' AND e.is_trashed = 0
+         ORDER BY (pc.entry_id IS NOT NULL) DESC, a.label ASC, e.logical_path ASC, e.id ASC",
+    )?;
+
+    let mut groups = Vec::with_capacity(headers.len().min(page_limit));
+    for (content_id, blake3_hex, size_i64, total_i64, prot_i64) in
+        headers.into_iter().take(page_limit)
+    {
+        let size_bytes = u64::try_from(size_i64.max(0)).unwrap_or(0);
+        let total = usize::try_from(total_i64.max(0)).unwrap_or(0);
+        let prot = usize::try_from(prot_i64.max(0)).unwrap_or(0);
+        let members = member_stmt
+            .query_map([content_id], |r| {
+                Ok(VerifiedDuplicateMember {
+                    entry_id: r.get(0)?,
+                    account_label: r.get(1)?,
+                    provider_kind: r.get(2)?,
+                    logical_path: r.get(3)?,
+                    name: r.get(4)?,
+                    health_state: r.get(5)?,
+                    verified_at: r.get(6)?,
+                    indexed_at: r.get(7)?,
+                    provider_version: r.get(8)?,
+                    is_protected: r.get(9)?,
+                    protected_note: r.get(10)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        groups.push(VerifiedDuplicateGroup {
+            content_id,
+            blake3_hex,
+            size_bytes,
+            total_occupied_bytes: size_bytes.saturating_mul(u64::try_from(total).unwrap_or(0)),
+            reclaimable_bytes: compute_reclaimable(size_bytes, total, prot),
+            members,
+        });
+    }
+    drop(member_stmt);
+    tx.commit()?;
+
+    Ok(VerifiedDuplicateSummary {
+        group_count,
+        protected_copy_count,
+        total_occupied_bytes,
+        total_reclaimable_bytes,
+        groups,
+        has_more,
+    })
+}
+
+fn find_verified_by_blake3_blocking(
+    db: &MetadataDb,
+    digest_hex: &str,
+    size_bytes: u64,
+    limit: usize,
+) -> MetadataResult<Vec<ContentCopy>> {
+    let Some(size_i64) = i64::try_from(size_bytes).ok() else {
+        return Ok(Vec::new());
+    };
+    let conn = db.open_reader()?;
+    let cap = i64::try_from(limit.clamp(1, 100)).unwrap_or(50);
+    let mut stmt = conn.prepare(&format!(
+        "{FILE_SELECT}
+         WHERE ci.algorithm = 'blake3' AND ci.digest = ?1 AND ci.size_bytes = ?2
+           AND e.entry_kind = 'file' AND e.is_trashed = 0
+         ORDER BY (pc.entry_id IS NOT NULL) DESC, a.label ASC, e.logical_path ASC
+         LIMIT ?3"
+    ))?;
+    let rows = stmt
+        .query_map(params![digest_hex, size_i64, cap], map_copy)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
 }
 
 fn map_copy(row: &rusqlite::Row<'_>) -> rusqlite::Result<ContentCopy> {

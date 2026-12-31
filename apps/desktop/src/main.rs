@@ -36,6 +36,7 @@ fn title(app: &DriveQuiltApp) -> String {
         state::NavTab::Files => "All Files",
         state::NavTab::Recent => "Recent Files",
         state::NavTab::Search => "Global Search",
+        state::NavTab::Duplicates => "Verified Duplicates",
         state::NavTab::Transfers => "Transfers",
         state::NavTab::Storage => "Connected Storage",
         state::NavTab::Pools => "Storage Pools",
