@@ -2,6 +2,7 @@
 //! top toolbar, active content screen, status footer, and floating overlays.
 
 mod analytics;
+pub(crate) mod archive_browser;
 pub(crate) mod bulk_rename;
 mod dashboard;
 mod duplicates;
@@ -9,6 +10,7 @@ mod explorer;
 mod onboarding;
 mod pools;
 mod recent;
+pub(crate) mod recycle_bin;
 mod search;
 mod settings;
 mod storage;
@@ -118,6 +120,14 @@ pub(crate) fn view(app: &DriveQuiltApp) -> Element<'_, Message> {
 
     if app.bulk_rename.open {
         layers.push(bulk_rename::modal_overlay(app, dark));
+    }
+
+    if app.archive_browser.open {
+        layers.push(archive_browser::modal_overlay(app, dark));
+    }
+
+    if app.recycle_bin.open {
+        layers.push(recycle_bin::modal_overlay(app, dark));
     }
 
     if let Some(warning) = &app.duplicates.pending_upload_warning {
@@ -635,6 +645,17 @@ fn build_statusbar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
                 })
                 .width(Length::Fill),
             stream_pill,
+            {
+                let ws = crate::watcher::snapshot();
+                if ws.active && ws.watched_path.is_some() {
+                    text(format!("Watcher: live ({} ev)", ws.events_total))
+                        .size(FS_MICRO)
+                        .color(t.accent)
+                } else {
+                    text("Watcher: idle").size(FS_MICRO).color(t.text_disabled)
+                }
+            },
+            text("·").size(FS_MICRO).color(t.text_disabled),
             text(format!(
                 "{provider_count} provider(s) · v{}",
                 env!("CARGO_PKG_VERSION")

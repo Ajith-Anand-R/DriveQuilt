@@ -491,6 +491,14 @@ pub(crate) struct DriveQuiltApp {
     pub(crate) native_analysis: Option<crate::native_backend::NativeAnalysisResult>,
     /// Native disk analysis loading flag.
     pub(crate) native_analysis_loading: bool,
+    /// Archive Browser modal state (`rf-archive`).
+    pub(crate) archive_browser: crate::views::archive_browser::ArchiveBrowserState,
+    /// Native Recycle Bin modal state (`rf-win-ops::recycle`).
+    pub(crate) recycle_bin: crate::views::recycle_bin::RecycleBinState,
+    /// Bounded MRU folder visit history (`drivequilt_native_index::FolderHistory`).
+    pub(crate) folder_history: drivequilt_native_index::FolderHistory,
+    /// Last seen Spacedrive `FsWatcher` refresh sequence counter.
+    pub(crate) watcher_last_seq: u64,
 }
 
 impl DriveQuiltApp {
@@ -687,6 +695,10 @@ impl Default for DriveQuiltApp {
             content_search_hits: Vec::new(),
             native_analysis: None,
             native_analysis_loading: false,
+            archive_browser: crate::views::archive_browser::ArchiveBrowserState::default(),
+            recycle_bin: crate::views::recycle_bin::RecycleBinState::default(),
+            folder_history: drivequilt_native_index::FolderHistory::new(100),
+            watcher_last_seq: 0,
         }
     }
 }
@@ -786,6 +798,16 @@ pub(crate) enum Message {
     BulkRenameDone(Result<(String, Vec<drivequilt_native_ops::RenameUndoPair>), String>),
     UndoBulkRename,
     ExtractArchive(String),
+    OpenArchiveBrowser(String),
+    ArchiveEntriesLoaded(Result<Vec<drivequilt_archive::ArchiveEntry>, String>),
+    CloseArchiveBrowser,
+    CompressSelectedZip(Vec<ExplorerEntry>),
+    OpenRecycleBin,
+    RecycleBinLoaded(Result<(String, Vec<drivequilt_native_ops::RecycleItem>), String>),
+    CloseRecycleBin,
+    RestoreRecycleItem(drivequilt_native_ops::RecycleItem),
+    RecycleRestored(Result<String, String>),
+    WatcherTick,
     RunNativeAnalysis,
     NativeAnalysisLoaded(Result<crate::native_backend::NativeAnalysisResult, String>),
     ToggleSearchTypoTolerant,
@@ -984,6 +1006,7 @@ pub(crate) fn subscription(_app: &DriveQuiltApp) -> iced::Subscription<Message> 
             keyboard::Event::KeyPressed { key, .. } => Some(Message::KeyPressed(key)),
             keyboard::Event::KeyReleased { .. } => None,
         }),
+        iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::WatcherTick),
     ])
 }
 
@@ -1919,11 +1942,126 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
             )
         }
         Message::ExtractArchive(vp) => {
+            app.archive_browser.open = false;
             set_status(app, format!("Extracting '{vp}'…"), false, true);
             Task::perform(
                 crate::native_backend::extract_local_archive(vp),
                 Message::ActionDone,
             )
+        }
+        Message::OpenArchiveBrowser(vp) => {
+            app.context_menu_entry = None;
+            app.archive_browser = crate::views::archive_browser::ArchiveBrowserState {
+                open: true,
+                virtual_path: vp.clone(),
+                loading: true,
+                entries: Vec::new(),
+                error: None,
+            };
+            Task::perform(
+                crate::native_backend::list_archive_entries(vp),
+                Message::ArchiveEntriesLoaded,
+            )
+        }
+        Message::ArchiveEntriesLoaded(res) => {
+            app.archive_browser.loading = false;
+            match res {
+                Ok(entries) => {
+                    app.archive_browser.entries = entries;
+                    app.archive_browser.error = None;
+                }
+                Err(e) => {
+                    app.archive_browser.error = Some(e);
+                }
+            }
+            Task::none()
+        }
+        Message::CloseArchiveBrowser => {
+            app.archive_browser.open = false;
+            Task::none()
+        }
+        Message::CompressSelectedZip(entries) => {
+            let paths: Vec<String> = entries.into_iter().map(|e| e.virtual_path).collect();
+            let dir_vp = app.current_path.clone();
+            set_status(app, "Creating ZIP archive…", false, true);
+            Task::perform(
+                crate::native_backend::create_zip_from_selection(dir_vp, paths),
+                Message::ActionDone,
+            )
+        }
+        Message::OpenRecycleBin => {
+            app.recycle_bin = crate::views::recycle_bin::RecycleBinState {
+                open: true,
+                drive_label: String::new(),
+                loading: true,
+                items: Vec::new(),
+                error: None,
+            };
+            let vp = app.current_path.clone();
+            Task::perform(
+                crate::native_backend::load_local_recycle_bin(vp),
+                Message::RecycleBinLoaded,
+            )
+        }
+        Message::RecycleBinLoaded(res) => {
+            app.recycle_bin.loading = false;
+            match res {
+                Ok((label, items)) => {
+                    app.recycle_bin.drive_label = label;
+                    app.recycle_bin.items = items;
+                    app.recycle_bin.error = None;
+                }
+                Err(e) => {
+                    app.recycle_bin.error = Some(e);
+                }
+            }
+            Task::none()
+        }
+        Message::CloseRecycleBin => {
+            app.recycle_bin.open = false;
+            Task::none()
+        }
+        Message::RestoreRecycleItem(item) => {
+            set_status(app, "Restoring recycled item…", false, true);
+            Task::perform(
+                crate::native_backend::restore_local_recycle_item(item),
+                Message::RecycleRestored,
+            )
+        }
+        Message::RecycleRestored(res) => match res {
+            Ok(msg) => {
+                set_status(app, msg.clone(), false, false);
+                let notice = push_notice(app, NoticeSeverity::Success, msg);
+                let reload_bin = Task::perform(
+                    crate::native_backend::load_local_recycle_bin(app.current_path.clone()),
+                    Message::RecycleBinLoaded,
+                );
+                let reload_dir = Task::perform(
+                    backend::list_virtual_dir(app.current_path.clone()),
+                    Message::ListingLoaded,
+                );
+                Task::batch([notice, reload_bin, reload_dir])
+            }
+            Err(err) => {
+                set_status(app, err.clone(), true, false);
+                push_notice(app, NoticeSeverity::Error, err)
+            }
+        },
+        Message::WatcherTick => {
+            let ws = crate::watcher::snapshot();
+            if ws.refresh_seq > app.watcher_last_seq {
+                app.watcher_last_seq = ws.refresh_seq;
+                if app.active_tab == NavTab::Files
+                    && app.current_path != "/"
+                    && !app.explorer_loading
+                {
+                    return Task::perform(
+                        backend::list_virtual_dir(app.current_path.clone()),
+                        Message::ListingLoaded,
+                    );
+                }
+            }
+            Task::none()
         }
         Message::RunNativeAnalysis => {
             app.native_analysis_loading = true;
@@ -2081,12 +2219,30 @@ fn handle_key(app: &mut DriveQuiltApp, key: &Key) -> Task<Message> {
         app.create_pool_modal = false;
         app.create_sync_modal = false;
         app.bulk_rename.open = false;
+        app.archive_browser.open = false;
+        app.recycle_bin.open = false;
         app.new_folder_open = false;
         return Task::none();
     }
 
     if matches!(key, Key::Named(keyboard::key::Named::F5)) {
         return update(app, Message::RefreshAll);
+    }
+
+    if matches!(key, Key::Named(keyboard::key::Named::F2))
+        && app.active_tab == NavTab::Files
+        && app.current_path != "/"
+        && app.selected_paths.len() == 1
+        && let Some(sel) = app
+            .explorer_entries
+            .iter()
+            .find(|e| app.selected_paths.contains(&e.virtual_path))
+            .cloned()
+    {
+        app.active_entry = Some(sel.clone());
+        app.rename_input = sel.name;
+        app.details_panel_open = true;
+        return Task::none();
     }
 
     if app.modifiers.alt() && app.active_tab == NavTab::Files {
@@ -2118,6 +2274,9 @@ fn handle_key(app: &mut DriveQuiltApp, key: &Key) -> Task<Message> {
                         .map(|e| e.virtual_path.clone())
                         .collect();
                     return Task::none();
+                }
+                "z" if app.active_tab == NavTab::Files && app.last_rename_undo.is_some() => {
+                    return update(app, Message::UndoBulkRename);
                 }
                 "1" => return update(app, Message::SwitchTab(NavTab::Home)),
                 "2" => return update(app, Message::SwitchTab(NavTab::Files)),
@@ -2600,6 +2759,14 @@ fn navigate_to(app: &mut DriveQuiltApp, path: String) -> Task<Message> {
     app.context_menu_entry = None;
     app.explorer_loading = true;
     app.current_path.clone_from(&path);
+    app.folder_history.record(path.clone());
+    // Update continuous Spacedrive `FsWatcher` target for local provider directories.
+    let watch_target = if path == "/" {
+        None
+    } else {
+        crate::native_backend::resolve_local_os_path_for_watch(&path)
+    };
+    crate::watcher::set_watched_dir(watch_target);
     set_status(app, format!("Opening {path}…"), false, true);
     Task::perform(backend::list_virtual_dir(path), Message::ListingLoaded)
 }

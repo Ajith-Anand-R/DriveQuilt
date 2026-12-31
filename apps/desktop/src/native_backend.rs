@@ -8,8 +8,8 @@ use std::sync::atomic::AtomicBool;
 use drivequilt_core::VirtualPath;
 use drivequilt_native_index::{FileIndex, IndexBackend};
 use drivequilt_native_ops::{
-    OpControl, RenameUndoPair, apply_bulk_rename, delete_permanent, move_to_recycle_bin,
-    undo_bulk_rename,
+    OpControl, RecycleItem, RenameUndoPair, apply_bulk_rename, delete_permanent, list_recycle_bin,
+    move_to_recycle_bin, restore_recycle_item, undo_bulk_rename,
 };
 use drivequilt_search::{
     ContentMatch, ContentSearchOptions, DEFAULT_PAGE_SIZE, SearchEngine, SearchHit, score_filename,
@@ -41,6 +41,8 @@ pub(crate) struct NativeAnalysisResult {
     pub(crate) report: StorageReport,
     /// Precomputed squarified treemap tiles inside a canonical 960×340 canvas.
     pub(crate) treemap_tiles: Vec<TreemapTile>,
+    /// True when a persisted Glint snapshot was written (or updated) for reuse on next start.
+    pub(crate) snapshot_persisted: bool,
 }
 
 /// Resolves a virtual path to its validated local OS filesystem path (only for `LocalFsProvider`).
@@ -217,6 +219,122 @@ pub(crate) async fn extract_local_archive(virtual_path: String) -> Result<String
     ))
 }
 
+/// Lists entries inside a local archive using vendored `rf-archive` (ZIP, 7z, tar*, ISO/UDF).
+pub(crate) async fn list_archive_entries(
+    virtual_path: String,
+) -> Result<Vec<drivequilt_archive::ArchiveEntry>, String> {
+    let (cfg, _, _) = load_runtime()?;
+    let archive_path = resolve_local_os_path(&cfg, &virtual_path)?
+        .ok_or_else(|| "Archive browsing currently supports local storage files.".to_owned())?;
+    tokio::task::spawn_blocking(move || {
+        drivequilt_archive::list_archive(&archive_path).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Compresses selected local items into a sibling `.zip` archive via vendored `rf-archive`.
+pub(crate) async fn create_zip_from_selection(
+    dir_virtual_path: String,
+    target_paths: Vec<String>,
+) -> Result<String, String> {
+    let (cfg, _, _) = load_runtime()?;
+    let os_dir = resolve_local_os_path(&cfg, &dir_virtual_path)?
+        .ok_or_else(|| "ZIP creation currently supports local storage folders.".to_owned())?;
+    let mut os_sources = Vec::with_capacity(target_paths.len());
+    for vp in &target_paths {
+        let Some(p) = resolve_local_os_path(&cfg, vp)? else {
+            return Err(format!("Cannot zip remote path '{vp}'."));
+        };
+        os_sources.push(p);
+    }
+    if os_sources.is_empty() {
+        return Err("Select at least one local file or folder to compress.".to_owned());
+    }
+    let archive_name = if os_sources.len() == 1 {
+        let stem = os_sources[0].file_stem().map_or_else(
+            || "archive".to_owned(),
+            |s| s.to_string_lossy().into_owned(),
+        );
+        format!("{stem}.zip")
+    } else {
+        "selection.zip".to_owned()
+    };
+    let mut zip_path = os_dir.join(&archive_name);
+    if zip_path.exists() {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        zip_path = os_dir.join(format!("archive_{ts}.zip"));
+    }
+    let zip_out = zip_path.clone();
+    let count = tokio::task::spawn_blocking(move || {
+        let cancel = AtomicBool::new(false);
+        drivequilt_archive::create_zip(&zip_out, &os_sources, &cancel).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(format!(
+        "Created '{}' ({count} file(s)).",
+        zip_path.file_name().unwrap_or_default().to_string_lossy()
+    ))
+}
+
+/// Lists recoverable items from the Windows Recycle Bin for the active local drive.
+pub(crate) async fn load_local_recycle_bin(
+    virtual_path: String,
+) -> Result<(String, Vec<RecycleItem>), String> {
+    let (cfg, _, _) = load_runtime()?;
+    let anchor = resolve_local_os_path(&cfg, &virtual_path)?
+        .ok_or_else(|| "Open a local storage folder to view its Recycle Bin.".to_owned())?;
+    let drive_root = drive_root_of(&anchor)
+        .ok_or_else(|| format!("Cannot determine drive root for '{}'.", anchor.display()))?;
+    let label = drive_root.display().to_string();
+    let items = tokio::task::spawn_blocking(move || {
+        list_recycle_bin(&drive_root).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok((label, items))
+}
+
+/// Restores a recycled item back to its original location without overwriting existing files.
+pub(crate) async fn restore_local_recycle_item(item: RecycleItem) -> Result<String, String> {
+    let restored =
+        tokio::task::spawn_blocking(move || restore_recycle_item(&item).map_err(|e| e.to_string()))
+            .await
+            .map_err(|e| e.to_string())??;
+    Ok(format!("Restored '{}'.", restored.display()))
+}
+
+/// Resolves a local OS path synchronously for feeding the continuous Spacedrive `FsWatcher`.
+pub(crate) fn resolve_local_os_path_for_watch(virtual_path: &str) -> Option<PathBuf> {
+    let (cfg, _, _) = load_runtime().ok()?;
+    resolve_local_os_path(&cfg, virtual_path).ok().flatten()
+}
+
+fn drive_root_of(path: &Path) -> Option<PathBuf> {
+    let s = path.to_string_lossy();
+    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    let b = s.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        Some(PathBuf::from(format!("{}:\\", b[0] as char)))
+    } else {
+        None
+    }
+}
+
+fn snapshot_file_for_root(root: &Path) -> PathBuf {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in root.to_string_lossy().as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    let dir = std::env::temp_dir().join("drivequilt_glint_snapshots");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join(format!("glint_{hash:016x}.idx"))
+}
+
 /// Runs native NTFS/USN (or graceful native walk fallback) indexing + parallel disk analysis
 /// + squarified treemap generation for the specified local path (or first local provider root).
 pub(crate) async fn run_native_storage_analysis(
@@ -237,6 +355,8 @@ pub(crate) async fn run_native_storage_analysis(
         let idx_stats = index.stats();
         let (glint_tree, _) = index.to_glint_tree();
         let glint_tree_files = glint_tree.stats().files;
+        let snap_path = snapshot_file_for_root(&root);
+        let snapshot_persisted = index.save_glint_snapshot(&snap_path).is_ok();
         let report = analyze_directory(&root, 15, 12);
         let treemap_tiles = layout_treemap(&report.children, Rect::new(0.0, 0.0, 960.0, 340.0), 18);
         let backend_label = match idx_stats.backend {
@@ -252,26 +372,15 @@ pub(crate) async fn run_native_storage_analysis(
             index_elapsed_us: idx_stats.elapsed_us,
             report,
             treemap_tiles,
+            snapshot_persisted,
         })
     })
     .await
     .map_err(|e| e.to_string())??;
 
-    // Probe Spacedrive `sd-fs-watcher` directly against the scanned local root.
-    let watcher = drivequilt_native_index::sd_fs_watcher::FsWatcher::new(
-        drivequilt_native_index::sd_fs_watcher::WatcherConfig::default(),
-    );
-    let attached = watcher
-        .watch(
-            &root_for_watch,
-            drivequilt_native_index::sd_fs_watcher::WatchConfig::shallow(),
-        )
-        .await
-        .is_ok();
-    if attached {
-        let _ = watcher.unwatch(&root_for_watch).await;
-    }
-    result.watcher_verified = attached;
+    // Ensure the continuous Spacedrive `FsWatcher` lifecycle is monitoring the scanned root.
+    crate::watcher::set_watched_dir(Some(root_for_watch));
+    result.watcher_verified = crate::watcher::snapshot().active;
     Ok(result)
 }
 

@@ -21,6 +21,7 @@ mod sync_backend;
 mod theme;
 mod vault_backend;
 mod views;
+mod watcher;
 
 use iced::{Size, Theme, window};
 use state::DriveQuiltApp;
@@ -117,7 +118,7 @@ fn main() -> iced::Result {
         .run();
     }
 
-    iced::application(state::boot, state::update, views::view)
+    let res = iced::application(state::boot, state::update, views::view)
         .title(title)
         .theme(app_theme)
         .subscription(state::subscription)
@@ -128,5 +129,7 @@ fn main() -> iced::Result {
             icon: build_app_icon(),
             ..window::Settings::default()
         })
-        .run()
+        .run();
+    watcher::shutdown();
+    res
 }

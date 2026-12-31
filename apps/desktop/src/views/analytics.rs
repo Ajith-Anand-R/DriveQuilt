@@ -483,7 +483,15 @@ fn build_native_analysis_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, M
                 t.accent_soft
             ),
             badge(
-                format!("Glint ({} indexed files)", res.glint_tree_files),
+                format!(
+                    "Glint ({} files{})",
+                    res.glint_tree_files,
+                    if res.snapshot_persisted {
+                        " · saved"
+                    } else {
+                        ""
+                    }
+                ),
                 t.info,
                 t.info_soft
             ),

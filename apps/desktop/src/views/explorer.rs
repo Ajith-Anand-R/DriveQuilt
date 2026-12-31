@@ -202,6 +202,12 @@ fn build_action_toolbar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message>
                     dark,
                     Some(Message::OpenBulkRename(selected_entries.clone())),
                 ),
+                components::secondary_btn(
+                    Icon::FileArchive,
+                    "Zip",
+                    dark,
+                    Some(Message::CompressSelectedZip(selected_entries.clone())),
+                ),
                 components::danger_btn(
                     Icon::Trash,
                     "Delete",
@@ -248,6 +254,12 @@ fn build_action_toolbar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message>
             } else {
                 space().width(0).into()
             },
+            components::secondary_btn(
+                Icon::Trash,
+                "Recycle Bin",
+                dark,
+                Some(Message::OpenRecycleBin),
+            ),
             components::secondary_btn(
                 Icon::FolderPlus,
                 "New Folder",
@@ -791,13 +803,26 @@ fn build_details_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> 
                 .spacing(6),
             );
 
-            if !app.explorer_offline && entry.name.to_ascii_lowercase().ends_with(".zip") {
-                col = col.push(components::secondary_btn(
-                    Icon::FolderOpen,
-                    "Extract ZIP Here",
-                    dark,
-                    Some(Message::ExtractArchive(entry.virtual_path.clone())),
-                ));
+            if !app.explorer_offline
+                && drivequilt_archive::is_supported_archive(std::path::Path::new(&entry.name))
+            {
+                col = col.push(
+                    row![
+                        components::secondary_btn(
+                            Icon::Eye,
+                            "Browse Archive",
+                            dark,
+                            Some(Message::OpenArchiveBrowser(entry.virtual_path.clone())),
+                        ),
+                        components::secondary_btn(
+                            Icon::FolderOpen,
+                            "Extract Here",
+                            dark,
+                            Some(Message::ExtractArchive(entry.virtual_path.clone())),
+                        ),
+                    ]
+                    .spacing(6),
+                );
             }
 
             if crate::backend::is_streamable_media(&entry.name) {
@@ -1071,6 +1096,7 @@ fn known_copy_row(copy: &drivequilt_metadata::ContentCopy, dark: bool) -> Elemen
 
 /// Floating context menu overlay shown when right-clicking or clicking `⋮` on an entry.
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub(crate) fn context_menu_overlay(
     entry: &ExplorerEntry,
     can_modify: bool,
@@ -1136,6 +1162,20 @@ pub(crate) fn context_menu_overlay(
                 Icon::Copy,
                 "Manage copies",
                 Message::ManageFileCopies(entry.virtual_path.clone()),
+                false,
+            ));
+        }
+        if drivequilt_archive::is_supported_archive(std::path::Path::new(&entry.name)) {
+            items = items.push(menu_btn(
+                Icon::Eye,
+                "Browse Archive Contents",
+                Message::OpenArchiveBrowser(entry.virtual_path.clone()),
+                false,
+            ));
+            items = items.push(menu_btn(
+                Icon::FolderOpen,
+                "Extract Archive Here",
+                Message::ExtractArchive(entry.virtual_path.clone()),
                 false,
             ));
         }
