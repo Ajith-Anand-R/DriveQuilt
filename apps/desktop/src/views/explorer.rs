@@ -498,6 +498,7 @@ fn build_action_toolbar(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message>
     ]
     .spacing(SP_SM)
     .align_y(Alignment::Center)
+    .wrap()
     .into()
 }
 
@@ -506,64 +507,77 @@ fn build_virtual_list(app: &DriveQuiltApp, dark: bool) -> Element<'_, Message> {
     let total = app.explorer_entries.len();
     let all_selected = total > 0 && app.selected_paths.len() == total;
 
-    // Sortable column headers (precise alignment with row icon + column widths)
+    // Sortable column headers (compact layout in dual-pane so Name never collapses to 0 px)
+    let narrow = app.dual_pane_enabled;
     let compact = app.details_panel_open;
     let prov_w = if compact { 92.0 } else { 104.0 };
-    let size_w = if compact { 76.0 } else { 88.0 };
+    let size_w = if narrow {
+        72.0
+    } else if compact {
+        76.0
+    } else {
+        88.0
+    };
     let mod_w = if compact { 118.0 } else { 132.0 };
     let type_w = if compact { 58.0 } else { 78.0 };
 
-    let header_bar = container(
-        row![
-            checkbox(all_selected)
-                .size(15)
-                .style(theme::styled_checkbox(dark))
-                .on_toggle(|_| Message::SelectAllEntries),
-            space().width(32),
-            sort_header(
-                "Name",
-                SortColumn::Name,
-                app.sort_col,
-                app.sort_dir,
-                Length::Fill,
-                dark
-            ),
-            container(text("Provider").size(FS_MICRO).color(t.text_muted)).width(prov_w),
-            sort_header(
-                "Size",
-                SortColumn::Size,
-                app.sort_col,
-                app.sort_dir,
-                Length::Fixed(size_w),
-                dark,
-            ),
-            sort_header(
+    let mut hdr_row = row![
+        checkbox(all_selected)
+            .size(15)
+            .style(theme::styled_checkbox(dark))
+            .on_toggle(|_| Message::SelectAllEntries),
+        space().width(32),
+        sort_header(
+            "Name",
+            SortColumn::Name,
+            app.sort_col,
+            app.sort_dir,
+            Length::Fill,
+            dark
+        ),
+    ]
+    .spacing(SP_SM)
+    .align_y(Alignment::Center);
+    if !narrow {
+        hdr_row = hdr_row
+            .push(container(text("Provider").size(FS_MICRO).color(t.text_muted)).width(prov_w));
+    }
+    hdr_row = hdr_row.push(sort_header(
+        "Size",
+        SortColumn::Size,
+        app.sort_col,
+        app.sort_dir,
+        Length::Fixed(size_w),
+        dark,
+    ));
+    if !narrow {
+        hdr_row = hdr_row
+            .push(sort_header(
                 "Modified",
                 SortColumn::Modified,
                 app.sort_col,
                 app.sort_dir,
                 Length::Fixed(mod_w),
                 dark,
-            ),
-            sort_header(
+            ))
+            .push(sort_header(
                 "Type",
                 SortColumn::Type,
                 app.sort_col,
                 app.sort_dir,
                 Length::Fixed(type_w),
                 dark,
-            ),
-            space().width(34),
-        ]
-        .spacing(SP_SM)
-        .align_y(Alignment::Center),
-    )
-    .padding([9, 14])
-    .style(theme::flat_surface(
-        t.surface_subtle,
-        Color::TRANSPARENT,
-        0.0,
-    ));
+            ));
+    }
+    hdr_row = hdr_row.push(space().width(34));
+
+    let header_bar = container(hdr_row)
+        .padding([9, 14])
+        .style(theme::flat_surface(
+            t.surface_subtle,
+            Color::TRANSPARENT,
+            0.0,
+        ));
 
     // Windowed virtualization slice based on real scroll offset & window height
     let viewport_h = (app.window_height - 200.0).max(320.0);
@@ -661,11 +675,58 @@ fn list_row<'a>(
             .map_or_else(|| "File".to_owned(), |e| e.to_ascii_uppercase())
     };
 
+    let narrow = app.dual_pane_enabled;
     let compact = app.details_panel_open;
     let prov_w = if compact { 92.0 } else { 104.0 };
-    let size_w = if compact { 76.0 } else { 88.0 };
+    let size_w = if narrow {
+        72.0
+    } else if compact {
+        76.0
+    } else {
+        88.0
+    };
     let mod_w = if compact { 118.0 } else { 132.0 };
     let type_w = if compact { 58.0 } else { 78.0 };
+
+    let mut inner_row = row![
+        file_icon_tile(&entry.name, entry.is_dir, &entry.kind_label, 24.0, dark),
+        text(&entry.name)
+            .size(FS_SMALL)
+            .wrapping(text::Wrapping::None)
+            .color(if selected { t.accent } else { t.text_primary })
+            .width(Length::Fill),
+    ]
+    .spacing(SP_SM)
+    .align_y(Alignment::Center);
+    if !narrow {
+        inner_row = inner_row
+            .push(container(provider_pill(&entry.provider_id, prov_kind, dark)).width(prov_w));
+    }
+    inner_row = inner_row.push(
+        text(if entry.is_dir {
+            "—".to_owned()
+        } else {
+            format_opt_bytes(entry.size_bytes)
+        })
+        .size(FS_CAPTION)
+        .color(t.text_secondary)
+        .width(size_w),
+    );
+    if !narrow {
+        inner_row = inner_row
+            .push(
+                text(format_epoch_ms(entry.modified_at))
+                    .size(FS_CAPTION)
+                    .color(t.text_muted)
+                    .width(mod_w),
+            )
+            .push(
+                text(type_text)
+                    .size(FS_MICRO)
+                    .color(t.text_muted)
+                    .width(type_w),
+            );
+    }
 
     let row_content = row![
         checkbox(selected)
@@ -675,39 +736,11 @@ fn list_row<'a>(
                 let e = entry.clone();
                 move |_| Message::ToggleSelectEntry(e.clone())
             }),
-        button(
-            row![
-                file_icon_tile(&entry.name, entry.is_dir, &entry.kind_label, 24.0, dark),
-                text(&entry.name)
-                    .size(FS_SMALL)
-                    .wrapping(text::Wrapping::None)
-                    .color(if selected { t.accent } else { t.text_primary })
-                    .width(Length::Fill),
-                container(provider_pill(&entry.provider_id, prov_kind, dark)).width(prov_w),
-                text(if entry.is_dir {
-                    "—".to_owned()
-                } else {
-                    format_opt_bytes(entry.size_bytes)
-                })
-                .size(FS_CAPTION)
-                .color(t.text_secondary)
-                .width(size_w),
-                text(format_epoch_ms(entry.modified_at))
-                    .size(FS_CAPTION)
-                    .color(t.text_muted)
-                    .width(mod_w),
-                text(type_text)
-                    .size(FS_MICRO)
-                    .color(t.text_muted)
-                    .width(type_w),
-            ]
-            .spacing(SP_SM)
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([5, 4])
-        .style(theme::btn_row(dark, false, R_SM))
-        .on_press(Message::ClickEntry(entry.clone())),
+        button(inner_row)
+            .width(Length::Fill)
+            .padding([5, 4])
+            .style(theme::btn_row(dark, false, R_SM))
+            .on_press(Message::ClickEntry(entry.clone())),
         icon_btn(
             Icon::MoreVertical,
             "Actions",

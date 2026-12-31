@@ -1098,7 +1098,7 @@ pub(crate) fn subscription(_app: &DriveQuiltApp) -> iced::Subscription<Message> 
             keyboard::Event::KeyPressed { key, .. } => Some(Message::KeyPressed(key)),
             keyboard::Event::KeyReleased { .. } => None,
         }),
-        iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::WatcherTick),
+        iced::time::every(std::time::Duration::from_secs(2)).map(|_| Message::WatcherTick),
     ])
 }
 
@@ -2205,6 +2205,9 @@ pub(crate) fn update(app: &mut DriveQuiltApp, message: Message) -> Task<Message>
         }
         Message::ToggleDualPane => {
             app.dual_pane_enabled = !app.dual_pane_enabled;
+            if app.dual_pane_enabled {
+                app.details_panel_open = false;
+            }
             let save = save_prefs_task(app);
             if app.dual_pane_enabled && app.secondary_pane.entries.is_empty() {
                 app.secondary_pane.loading = true;

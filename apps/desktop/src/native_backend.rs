@@ -564,8 +564,10 @@ fn record_growth_point(
     (delta, root_points)
 }
 
-/// Validates and loads persisted Glint snapshots in the background during startup.
-/// Corrupt/incompatible files are safely removed; stale (> 24h) roots are reconciled cleanly.
+/// Validates and loads existing persisted Glint snapshots in the background during startup.
+/// Corrupt/incompatible files are safely removed. Missing or stale (> 24h) snapshots are
+/// flagged without kicking off a heavy recursive disk walk during app launch; users trigger
+/// full scans on demand from Analytics or Global Search.
 pub(crate) async fn load_startup_glint_snapshots() -> GlintStartupSummary {
     let started = std::time::Instant::now();
     let Ok((cfg, _, _)) = load_runtime() else {
@@ -581,7 +583,10 @@ pub(crate) async fn load_startup_glint_snapshots() -> GlintStartupSummary {
     let roots: Vec<PathBuf> = cfg
         .local_providers
         .iter()
-        .map(|p| PathBuf::from(&p.root_path))
+        .map(|p| {
+            let raw = PathBuf::from(&p.root_path);
+            std::fs::canonicalize(&raw).unwrap_or(raw)
+        })
         .collect();
     tokio::task::spawn_blocking(move || {
         const STALE_MS: i64 = 24 * 60 * 60 * 1000;
@@ -594,48 +599,35 @@ pub(crate) async fn load_startup_glint_snapshots() -> GlintStartupSummary {
         let mut total_files = 0u64;
         let mut stale = 0usize;
         let mut corrupt_removed = 0usize;
-        let mut reconciled = 0usize;
 
         for root in roots {
             if !root.exists() {
                 continue;
             }
             let snap_path = snapshot_file_for_root(&root);
-            if snap_path.exists() {
-                match FileIndex::load_glint_snapshot(&snap_path) {
-                    Ok((tree, meta)) => {
-                        loaded += 1;
-                        total_files = total_files.saturating_add(tree.stats().files);
-                        let age_ms = now_ms.saturating_sub(meta.saved_at);
-                        if meta.saved_at <= 0 || age_ms > STALE_MS {
-                            stale += 1;
-                            let rebuilt = FileIndex::build(&root);
-                            if rebuilt.save_glint_snapshot(&snap_path).is_ok() {
-                                reconciled += 1;
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        tracing::warn!(
-                            path = %snap_path.display(),
-                            error = %err,
-                            "Removing corrupt or incompatible Glint snapshot"
-                        );
-                        if std::fs::remove_file(&snap_path).is_ok() {
-                            corrupt_removed += 1;
-                        }
-                        let rebuilt = FileIndex::build(&root);
-                        if rebuilt.save_glint_snapshot(&snap_path).is_ok() {
-                            reconciled += 1;
-                        }
+            if !snap_path.exists() {
+                stale += 1;
+                continue;
+            }
+            match FileIndex::load_glint_snapshot(&snap_path) {
+                Ok((tree, meta)) => {
+                    loaded += 1;
+                    total_files = total_files.saturating_add(tree.stats().files);
+                    let age_ms = now_ms.saturating_sub(meta.saved_at);
+                    if meta.saved_at <= 0 || age_ms > STALE_MS {
+                        stale += 1;
                     }
                 }
-            } else {
-                let rebuilt = FileIndex::build(&root);
-                if rebuilt.save_glint_snapshot(&snap_path).is_ok() {
-                    let file_only = rebuilt.entries().iter().filter(|e| !e.is_dir).count() as u64;
-                    total_files = total_files.saturating_add(file_only);
-                    reconciled += 1;
+                Err(err) => {
+                    tracing::warn!(
+                        path = %snap_path.display(),
+                        error = %err,
+                        "Removing corrupt or incompatible Glint snapshot"
+                    );
+                    if std::fs::remove_file(&snap_path).is_ok() {
+                        corrupt_removed += 1;
+                    }
+                    stale += 1;
                 }
             }
         }
@@ -645,7 +637,7 @@ pub(crate) async fn load_startup_glint_snapshots() -> GlintStartupSummary {
             stale_count: stale,
             corrupt_removed,
             elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(0),
-            reconciled_roots: reconciled,
+            reconciled_roots: 0,
         }
     })
     .await
@@ -665,13 +657,14 @@ pub(crate) async fn run_native_storage_analysis(
     target_root: Option<PathBuf>,
 ) -> Result<NativeAnalysisResult, String> {
     let root = if let Some(p) = target_root {
-        p
+        std::fs::canonicalize(&p).unwrap_or(p)
     } else {
         let (cfg, _, _) = load_runtime()?;
         let first = cfg.local_providers.first().ok_or_else(|| {
             "Connect a local storage folder to run native disk analysis.".to_owned()
         })?;
-        PathBuf::from(&first.root_path)
+        let raw = PathBuf::from(&first.root_path);
+        std::fs::canonicalize(&raw).unwrap_or(raw)
     };
     let root_for_watch = root.clone();
     let mut result = tokio::task::spawn_blocking(move || {
@@ -722,7 +715,10 @@ pub(crate) async fn run_local_content_search(query: String) -> Result<Vec<Conten
     let roots: Vec<PathBuf> = cfg
         .local_providers
         .iter()
-        .map(|p| PathBuf::from(&p.root_path))
+        .map(|p| {
+            let raw = PathBuf::from(&p.root_path);
+            std::fs::canonicalize(&raw).unwrap_or(raw)
+        })
         .collect();
     if roots.is_empty() {
         return Err("Connect a local storage folder to search file contents.".to_owned());

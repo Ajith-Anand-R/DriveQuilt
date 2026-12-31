@@ -35,6 +35,8 @@ enum Action {
     CopyDestination(String),
     PreviewCopyPlacement,
     ConnectModal(Option<ConnectProviderKind>),
+    ToggleDualPane,
+    RunNativeAnalysis,
 }
 
 /// Active screenshot script state.
@@ -258,6 +260,21 @@ fn populated_explorer_shots() -> Vec<Shot> {
                 Action::ViewMode(ExplorerViewMode::Grid),
             ],
         },
+        Shot {
+            name: "explorer_dual_pane_dark",
+            size: Some(Size::new(1440.0, 820.0)),
+            delay_ms: 550,
+            actions: vec![
+                Action::ViewMode(ExplorerViewMode::List),
+                Action::ToggleDualPane,
+            ],
+        },
+        Shot {
+            name: "explorer_dual_pane_light",
+            size: Some(Size::new(1440.0, 820.0)),
+            delay_ms: 400,
+            actions: vec![Action::Theme(ThemeMode::Light)],
+        },
     ]
 }
 
@@ -330,8 +347,12 @@ fn populated_shots() -> Vec<Shot> {
         Shot {
             name: "analytics_dark",
             size: Some(Size::new(1280.0, 720.0)),
-            delay_ms: 650,
-            actions: vec![Action::ConnectModal(None), Action::Tab(NavTab::Analytics)],
+            delay_ms: 900,
+            actions: vec![
+                Action::ConnectModal(None),
+                Action::Tab(NavTab::Analytics),
+                Action::RunNativeAnalysis,
+            ],
         },
         Shot {
             name: "analytics_light",
@@ -529,6 +550,8 @@ fn apply_action(app: &mut DriveQuiltApp, action: &Action) -> Task<Message> {
             app.connect_modal = *kind;
             Task::none()
         }
+        Action::ToggleDualPane => state::update(app, Message::ToggleDualPane),
+        Action::RunNativeAnalysis => state::update(app, Message::RunNativeAnalysis),
     }
 }
 

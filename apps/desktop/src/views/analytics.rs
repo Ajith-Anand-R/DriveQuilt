@@ -611,23 +611,29 @@ fn build_native_analysis_panel(app: &DriveQuiltApp, dark: bool) -> Element<'_, M
             let tile_el: Element<'_, Message> = if tile.is_dir
                 && let Some(ref p) = tile.path
             {
-                iced::widget::button(inner)
-                    .width(Length::FillPortion(weight))
-                    .height(64)
-                    .padding([6, 8])
-                    .style(move |_theme, _status| iced::widget::button::Style {
-                        background: Some(iced::Background::Color(color)),
-                        text_color: Color::WHITE,
-                        border: iced::Border::default().rounded(6.0),
-                        ..iced::widget::button::Style::default()
-                    })
-                    .on_press(Message::AnalyzePath(p.clone()))
-                    .into()
+                container(
+                    iced::widget::button(inner)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .padding([6, 8])
+                        .style(move |_theme, _status| iced::widget::button::Style {
+                            background: Some(iced::Background::Color(color)),
+                            text_color: Color::WHITE,
+                            border: iced::Border::default().rounded(6.0),
+                            ..iced::widget::button::Style::default()
+                        })
+                        .on_press(Message::AnalyzePath(p.clone())),
+                )
+                .width(Length::FillPortion(weight))
+                .height(64)
+                .clip(true)
+                .into()
             } else {
                 container(inner)
                     .width(Length::FillPortion(weight))
                     .height(64)
                     .padding([6, 8])
+                    .clip(true)
                     .style(theme::flat_surface(color, Color::TRANSPARENT, 6.0))
                     .into()
             };

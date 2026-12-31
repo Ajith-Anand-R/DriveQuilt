@@ -1,15 +1,16 @@
 //! Continuous real-time filesystem watcher powered by vendored Apache-2.0
 //! `sd-fs-watcher` (`spacedriveapp/spacedrive` @ `3abbaaa8`).
 //!
-//! Runs an active `FsWatcher` lifecycle for the currently opened local directory,
-//! emits debounced change events so the Explorer view and Glint index stay current
-//! automatically, and cleanly unwatches/stops when switching folders or exiting.
+//! Uses an event-driven `tokio::sync::Notify` wake signal alongside the watcher
+//! event channel so idle CPU usage stays near zero while folder switches and shutdown
+//! remain immediate.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use drivequilt_native_index::sd_fs_watcher::{FsEvent, FsWatcher, WatchConfig, WatcherConfig};
+use tokio::sync::Notify;
 
 /// Live telemetry snapshot surfaced in the desktop UI.
 #[derive(Debug, Clone, Default)]
@@ -32,23 +33,31 @@ struct SharedState {
     shutdown: bool,
 }
 
-static SHARED: OnceLock<Arc<Mutex<SharedState>>> = OnceLock::new();
+struct WatcherHandle {
+    state: Arc<Mutex<SharedState>>,
+    wake: Arc<Notify>,
+}
+
+static HANDLE: OnceLock<WatcherHandle> = OnceLock::new();
 static STARTED: OnceLock<()> = OnceLock::new();
 
-fn shared() -> Arc<Mutex<SharedState>> {
-    Arc::clone(SHARED.get_or_init(|| {
-        Arc::new(Mutex::new(SharedState {
+fn handle() -> &'static WatcherHandle {
+    HANDLE.get_or_init(|| WatcherHandle {
+        state: Arc::new(Mutex::new(SharedState {
             snapshot: WatcherSnapshot::default(),
             desired_path: None,
             shutdown: false,
-        }))
-    }))
+        })),
+        wake: Arc::new(Notify::new()),
+    })
 }
 
 /// Ensures the single background `sd-fs-watcher` runtime thread is running.
 pub(crate) fn ensure_started() {
     STARTED.get_or_init(|| {
-        let state = shared();
+        let h = handle();
+        let state = Arc::clone(&h.state);
+        let wake = Arc::clone(&h.wake);
         let _ = std::thread::Builder::new()
             .name("dq-sd-watcher".to_owned())
             .spawn(move || {
@@ -58,7 +67,7 @@ pub(crate) fn ensure_started() {
                 else {
                     return;
                 };
-                rt.block_on(run_watcher_loop(state));
+                rt.block_on(run_watcher_loop(state, wake));
             });
     });
 }
@@ -68,31 +77,38 @@ pub(crate) fn ensure_started() {
 /// Passing `None` cleanly unwatches the previous folder without stopping the service.
 pub(crate) fn set_watched_dir(path: Option<PathBuf>) {
     ensure_started();
-    if let Ok(mut guard) = shared().lock() {
+    let h = handle();
+    if let Ok(mut guard) = h.state.lock() {
+        if guard.desired_path == path {
+            return;
+        }
         guard.desired_path = path;
     }
+    h.wake.notify_one();
 }
 
 /// Requests clean shutdown of the background `FsWatcher` (called on app exit).
 #[allow(dead_code)]
 pub(crate) fn shutdown() {
-    if let Some(state) = SHARED.get()
-        && let Ok(mut guard) = state.lock()
-    {
-        guard.shutdown = true;
-        guard.desired_path = None;
+    if let Some(h) = HANDLE.get() {
+        if let Ok(mut guard) = h.state.lock() {
+            guard.shutdown = true;
+            guard.desired_path = None;
+        }
+        h.wake.notify_one();
     }
 }
 
 /// Returns the latest watcher status snapshot for UI display.
 #[must_use]
 pub(crate) fn snapshot() -> WatcherSnapshot {
-    shared()
+    handle()
+        .state
         .lock()
         .map_or_else(|_| WatcherSnapshot::default(), |g| g.snapshot.clone())
 }
 
-async fn run_watcher_loop(state: Arc<Mutex<SharedState>>) {
+async fn run_watcher_loop(state: Arc<Mutex<SharedState>>, wake: Arc<Notify>) {
     let watcher = FsWatcher::new(WatcherConfig::default());
     if watcher.start().await.is_err() {
         return;
@@ -126,8 +142,13 @@ async fn run_watcher_loop(state: Arc<Mutex<SharedState>>) {
             }
         }
 
-        if let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(250), rx.recv()).await {
-            handle_event(&state, &ev, &mut last_refresh);
+        tokio::select! {
+            () = wake.notified() => {}
+            recv = rx.recv() => {
+                if let Ok(ev) = recv {
+                    handle_event(&state, &ev, &mut last_refresh);
+                }
+            }
         }
     }
 
