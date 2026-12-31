@@ -3,7 +3,7 @@
 //! Uses Glint's [`crate::typo_edit_budget`] thresholds (`0` for 0..=3, `1` for 4..=7, `2` for 8+)
 //! to rank exact, prefix, substring, and close-edit filename matches without external tools.
 
-use crate::typos::{MAX_NEAR, typo_edit_budget};
+use glint_query::{MAX_NEAR, edits as typo_edit_budget};
 
 /// Bounded optimal string alignment (restricted Damerau-Levenshtein) distance.
 ///

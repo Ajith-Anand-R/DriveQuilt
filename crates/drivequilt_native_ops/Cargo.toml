@@ -40,10 +40,15 @@ missing_panics_doc = "allow"
 [dependencies]
 blake3.workspace = true
 regex = "1"
+rf-core = { package = "rf-core-lite", path = "../../vendor/rf-core-lite" }
 thiserror.workspace = true
 time.workspace = true
 
+[target.'cfg(not(windows))'.dependencies]
+trash = "5.4"
+
 [target.'cfg(windows)'.dependencies]
+rf-win-ops = { path = "../../vendor/rf-win-ops" }
 windows-core = "0.62"
 windows = { version = "0.62", features = [
     "Win32_Foundation",

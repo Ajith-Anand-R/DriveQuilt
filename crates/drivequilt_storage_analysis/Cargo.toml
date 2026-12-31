@@ -17,7 +17,11 @@ drivequilt_native_index.workspace = true
 drivequilt_native_ops.workspace = true
 fs4.workspace = true
 rayon = "1"
+rf-core = { package = "rf-core-lite", path = "../../vendor/rf-core-lite" }
 serde.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+rf-win-ops = { path = "../../vendor/rf-win-ops" }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -7,21 +7,20 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "Optional-feature archive engine (ZIP default; tar-gz optional) adapted from MIT-licensed RustyFiles with Zip Slip safety."
+description = "Safe archive adapter over vendored MIT-licensed RustyFiles rf-archive (ZIP, 7z, tar, gz, zst, xz, bz2, ISO/UDF). Git-only RAR (rarchive) excluded per deny.toml."
 
 [lints]
 workspace = true
 
 [features]
 default = ["zip-format"]
-zip-format = ["dep:zip"]
-tar-gz = ["dep:tar", "dep:flate2"]
+zip-format = []
+tar-gz = []
 
 [dependencies]
-flate2 = { version = "1", optional = true, default-features = false, features = ["rust_backend"] }
-tar = { version = "0.4", optional = true, default-features = false }
+anyhow = "1"
+rf-archive = { path = "../../vendor/rf-archive" }
 thiserror.workspace = true
-zip = { version = "9", optional = true, default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 tempfile.workspace = true

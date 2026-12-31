@@ -16,6 +16,7 @@ workspace = true
 drivequilt_core.workspace = true
 drivequilt_metadata.workspace = true
 drivequilt_native_ops.workspace = true
+glint-query = { path = "../../vendor/glint-query" }
 memchr = "2"
 rayon = "1"
 rusqlite.workspace = true

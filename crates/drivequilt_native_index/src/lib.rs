@@ -1,9 +1,12 @@
 //! Native filesystem indexing engine for `DriveQuilt`.
 //!
-//! Combines bounds-checked NTFS MFT & USN journal parsers (adapted from MIT-licensed
-//! Glint @ `fec9eff0b8e8d724f9807c3b04ad52c514875dd5`) with a compact in-memory index
-//! for instant filename search, incremental USN updates, folder visit history, and
-//! graceful non-administrator / cross-platform fallback to parallel native walking.
+//! Directly re-exports and wraps verbatim vendored upstream engines:
+//! - `glint-index` & `glint-query` (`shadijhade/glint` @ `fec9eff0`, MIT): NTFS MFT/USN
+//!   parsers, compact `Tree` index, persistent snapshots, folder history, and storage usage.
+//! - `sd-fs-watcher` (`spacedriveapp/spacedrive` @ `3abbaaa8`, Apache-2.0): cross-platform
+//!   real-time filesystem change monitoring.
+//! - `drivequilt_native_ops` (`RustyFiles`, MIT): fast parallel walk fallback when raw MFT
+//!   privileges are unavailable.
 
 pub mod index;
 pub mod le;
@@ -12,6 +15,14 @@ pub mod usn;
 
 #[cfg(windows)]
 mod win;
+
+pub use glint_index::{
+    self, growth as glint_growth, history as glint_history, query as glint_match,
+    record as glint_record, shadow as glint_shadow, snapshot as glint_snapshot,
+    store as glint_store, tree as glint_tree, usn as glint_usn, wtf8 as glint_wtf8,
+};
+pub use glint_query;
+pub use sd_fs_watcher;
 
 pub use index::{
     FileIndex, FolderHistory, FolderHistoryEntry, IndexBackend, IndexBuildStats, IndexHit,
@@ -90,5 +101,51 @@ mod tests {
         assert_eq!(recent[0].path, "/docs");
         assert_eq!(recent[0].visits, 2);
         assert_eq!(recent[1].path, "/photos");
+    }
+
+    #[test]
+    fn vendored_glint_tree_query_and_snapshot_round_trip() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let snap_path = dir.path().join("test.idx");
+
+        let mut tree = glint_tree::Tree::default();
+        let root_ref = glint_tree::make_ref(glint_tree::ROOT, glint_tree::ROOT_SEQ);
+        tree.set_record(
+            glint_tree::FIRST_USER_RECORD,
+            &glint_tree::RecordState {
+                seq: 1,
+                size: 4096,
+                modified: 133_000_000_000_000_000,
+                attrs: 0x20,
+                names: vec![(root_ref, "Annual_Report_2026.pdf".into())],
+                ..Default::default()
+            },
+        );
+        tree.recompute_totals();
+
+        let parsed = glint_query::parse("report ext:pdf size:>1kb").expect("glint query parse");
+        let matcher = glint_match::NameMatcher::from_terms(parsed.names);
+        let excludes = glint_match::Excludes::default();
+        let hits = tree.search(&glint_tree::Search {
+            matcher: &matcher,
+            filters: &parsed.filters,
+            now: 134_000_000_000_000_000,
+            scopes: &[glint_tree::ROOT],
+            hidden: true,
+            excludes: &excludes,
+        });
+        assert_eq!(hits.len(), 1);
+
+        let meta = glint_snapshot::Meta {
+            volume_serial: 0x1234,
+            journal_id: 9,
+            next_usn: 128,
+            saved_at: 1,
+            lossy_names: false,
+        };
+        glint_snapshot::save(&snap_path, &tree, &meta).expect("save snapshot");
+        let (loaded_tree, loaded_meta) = glint_snapshot::load(&snap_path).expect("load snapshot");
+        assert_eq!(loaded_meta.volume_serial, 0x1234);
+        assert_eq!(loaded_tree.stats().files, 1);
     }
 }

@@ -1,10 +1,10 @@
 //! Storage intelligence engine: parallel folder sizes, largest files, type distribution,
 //! volume utilization, and treemap generation.
 //!
-//! Designed to replace external `pdu` dependencies with native cross-platform Rust using
-//! `rayon`, `drivequilt_native_ops::list_dir`, and `drivequilt_native_index::FileIndex`.
-
-pub mod treemap;
+//! Directly reuses verbatim vendored upstream engines:
+//! - `rf_core::treemap::{Rect, squarify}` from `RustyFiles` (MIT)
+//! - `rf_win_ops::{diskusage, foldersize}` from `RustyFiles` (MIT, Windows)
+//! - `drivequilt_native_index::FileIndex` backed by `glint-index` (MIT)
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -15,7 +15,7 @@ use drivequilt_native_index::FileIndex;
 use drivequilt_native_ops::{NativeEntryKind, list_dir};
 use rayon::prelude::*;
 
-pub use treemap::{Rect, squarify};
+pub use rf_core::treemap::{Rect, squarify};
 
 /// Size and entry counts for a single immediate child folder or file.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

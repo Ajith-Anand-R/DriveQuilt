@@ -1,121 +1,60 @@
-//! Windows native Recycle Bin integration (move to bin, list `$I`/`$R` entries, restore).
-//!
-//! Uses `SHFileOperationW` with `FO_DELETE | FOF_ALLOWUNDO` for safe recoverable deletes,
-//! and reads Windows Vista+ `$I` version 2 metadata records for listing and restoration.
+//! Thin adapter directly over vendored `rf_win_ops::{fastrecycle, recycle}` (`RustyFiles`, MIT).
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
-use windows::Win32::UI::Shell::{
-    FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,
-    SHFileOperationW,
-};
-use windows::core::PCWSTR;
+use rf_win_ops::fileops::Tracker;
 
 use crate::error::{NativeOpError, NativeOpResult};
 use crate::types::{RecycleItem, RecycleReport, filetime_to_unix_ms};
-use crate::win::wide::{double_nul_list, exact};
+use crate::win::wide::exact;
 
-/// Moves `paths` into the Windows Recycle Bin.
+/// Moves `paths` into the Windows Recycle Bin via vendored `rf_win_ops::fastrecycle::recycle`
+/// (fast direct `$I`/`$R` NTFS writes with automatic Shell fallback when required).
 pub(crate) fn move_to_recycle_bin(paths: &[PathBuf]) -> RecycleReport {
     if paths.is_empty() {
         return RecycleReport::default();
     }
+    let tracker = Arc::new(Tracker::new(
+        Box::new(|_, _, _| {}),
+        Arc::new(AtomicBool::new(false)),
+    ));
+    let remaining = rf_win_ops::fastrecycle::recycle(paths, &tracker);
     let mut report = RecycleReport::default();
 
-    // Send items one by one only if a batch call fails, so partial failures are accurately reported.
-    let from_buf = double_nul_list(paths);
-    let mut op = SHFILEOPSTRUCTW {
-        wFunc: FO_DELETE,
-        pFrom: PCWSTR(from_buf.as_ptr()),
-        fFlags: u16::try_from(
-            FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0 | FOF_SILENT.0 | FOF_NOERRORUI.0,
-        )
-        .unwrap_or(0),
-        ..Default::default()
-    };
-    // SAFETY: `from_buf` is double-NUL-terminated UTF-16 and lives for the entire synchronous call.
-    let rc = unsafe { SHFileOperationW(&raw mut op) };
-    if rc == 0 && !op.fAnyOperationsAborted.as_bool() {
-        report.recycled.extend_from_slice(paths);
-        return report;
+    // Any items `fastrecycle` chose not to handle directly go through safe Recycle Bin shell fallback
+    // (`permanent = false` strictly preserves recoverability).
+    if !remaining.is_empty() {
+        let mut fallback_ok = Vec::new();
+        for p in &remaining {
+            if let Ok(true) = rf_win_ops::fileops::delete(p_slice(p), false) {
+                fallback_ok.push(p.clone());
+            } else {
+                report
+                    .failures
+                    .push((p.clone(), "could not move item to Recycle Bin".to_owned()));
+            }
+        }
+        report.recycled.extend(fallback_ok);
     }
 
-    // Retry individually to isolate which items succeeded vs failed.
-    for path in paths {
-        let single_buf = double_nul_list(std::slice::from_ref(path));
-        let mut single_op = SHFILEOPSTRUCTW {
-            wFunc: FO_DELETE,
-            pFrom: PCWSTR(single_buf.as_ptr()),
-            fFlags: u16::try_from(
-                FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0 | FOF_SILENT.0 | FOF_NOERRORUI.0,
-            )
-            .unwrap_or(0),
-            ..Default::default()
-        };
-        // SAFETY: `single_buf` is double-NUL-terminated UTF-16 and lives for the entire call.
-        let single_rc = unsafe { SHFileOperationW(&raw mut single_op) };
-        if single_rc == 0 && !single_op.fAnyOperationsAborted.as_bool() {
-            report.recycled.push(path.clone());
-        } else {
-            report.failures.push((
-                path.clone(),
-                format!("Recycle Bin operation failed (code {single_rc})"),
-            ));
+    let failed_set: std::collections::HashSet<&PathBuf> =
+        report.failures.iter().map(|(p, _)| p).collect();
+    for p in paths {
+        if !failed_set.contains(p) && !report.recycled.contains(p) {
+            report.recycled.push(p.clone());
         }
     }
     report
 }
 
-/// Parses a Windows `$I` metadata record (version 1 or version 2).
-fn parse_i_record(path: &Path) -> Option<(u64, Option<i64>, PathBuf)> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() < 28 {
-        return None;
-    }
-    let version = u64::from_le_bytes(bytes[0..8].try_into().ok()?);
-    let size = u64::from_le_bytes(bytes[8..16].try_into().ok()?);
-    let deleted_ft = u64::from_le_bytes(bytes[16..24].try_into().ok()?);
-    let raw_name = match version {
-        2 => {
-            let char_len =
-                usize::try_from(u32::from_le_bytes(bytes[24..28].try_into().ok()?)).ok()?;
-            let byte_len = char_len.checked_mul(2)?;
-            let slice = bytes.get(28..28 + byte_len)?;
-            decode_utf16_le(slice)
-        }
-        1 => {
-            let slice = bytes.get(24..bytes.len())?;
-            decode_utf16_le(slice)
-        }
-        _ => return None,
-    };
-    let trimmed = raw_name.trim_end_matches('\0');
-    if trimmed.is_empty() {
-        return None;
-    }
-    Some((
-        size,
-        filetime_to_unix_ms(deleted_ft),
-        PathBuf::from(trimmed),
-    ))
+fn p_slice(p: &PathBuf) -> &[PathBuf] {
+    std::slice::from_ref(p)
 }
 
-fn decode_utf16_le(bytes: &[u8]) -> String {
-    let units: Vec<u16> = bytes
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|c| u16::from_le_bytes(*c))
-        .collect();
-    String::from_utf16_lossy(&units)
-}
-
-/// Lists recoverable items inside `<drive>\$Recycle.Bin\<SID>` for accessible SIDs.
+/// Lists recoverable items in `<drive>\$Recycle.Bin` using vendored `rf_win_ops::recycle::parse_info_record`.
 pub(crate) fn list_recycle_bin(drive_root: &Path) -> NativeOpResult<Vec<RecycleItem>> {
     let bin_root = drive_root.join("$Recycle.Bin");
     if !bin_root.exists() {
@@ -127,7 +66,6 @@ pub(crate) fn list_recycle_bin(drive_root: &Path) -> NativeOpResult<Vec<RecycleI
     })?;
     for sid_entry in rd.flatten() {
         let sid_dir = sid_entry.path();
-        // Other users' SID folders return AccessDenied — skip gracefully.
         let Ok(inner) = std::fs::read_dir(&sid_dir) else {
             continue;
         };
@@ -141,13 +79,20 @@ pub(crate) fn list_recycle_bin(drive_root: &Path) -> NativeOpResult<Vec<RecycleI
             if !data_path.exists() {
                 continue;
             }
-            if let Some((size_bytes, deleted_at_ms, original_path)) = parse_i_record(&info_path) {
+            let mut bytes = Vec::new();
+            if std::fs::File::open(&info_path)
+                .and_then(|mut f| f.read_to_end(&mut bytes))
+                .is_err()
+            {
+                continue;
+            }
+            if let Some(rec) = rf_win_ops::recycle::parse_info_record(&bytes) {
                 items.push(RecycleItem {
                     info_path,
                     data_path,
-                    original_path,
-                    size_bytes,
-                    deleted_at_ms,
+                    original_path: PathBuf::from(rec.original),
+                    size_bytes: rec.size,
+                    deleted_at_ms: filetime_to_unix_ms(rec.deleted),
                 });
             }
         }

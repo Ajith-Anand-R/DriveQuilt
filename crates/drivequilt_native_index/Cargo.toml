@@ -37,8 +37,11 @@ missing_panics_doc = "allow"
 
 [dependencies]
 drivequilt_native_ops.workspace = true
+glint-index = { path = "../../vendor/glint-index" }
+glint-query = { path = "../../vendor/glint-query" }
 memchr = "2"
 rayon = "1"
+sd-fs-watcher = { path = "../../vendor/sd-fs-watcher" }
 serde.workspace = true
 thiserror.workspace = true
 

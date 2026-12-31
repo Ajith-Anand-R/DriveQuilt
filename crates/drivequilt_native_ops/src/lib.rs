@@ -16,6 +16,15 @@ pub mod types;
 #[cfg(windows)]
 mod win;
 
+pub use rf_core::rename as upstream_rename;
+#[cfg(windows)]
+pub use rf_win_ops::{
+    diskusage, duplicates, fastcopy as upstream_fastcopy, fastdelete as upstream_fastdelete,
+    fastrecycle as upstream_fastrecycle, foldersize, hash as upstream_hash,
+    journal as upstream_journal, listing as upstream_listing, security as upstream_security,
+    wide as upstream_wide,
+};
+
 use std::path::{Path, PathBuf};
 
 pub use error::{NativeOpError, NativeOpResult};
@@ -241,7 +250,7 @@ pub fn delete_permanent(
     }
 }
 
-/// Moves items to the OS Recycle Bin (Windows native `SHFileOperationW` with `FOF_ALLOWUNDO`).
+/// Moves items to the OS Recycle Bin (`rf_win_ops::fastrecycle` on Windows; MIT `trash` crate elsewhere).
 pub fn move_to_recycle_bin(paths: &[PathBuf]) -> NativeOpResult<RecycleReport> {
     #[cfg(windows)]
     {
@@ -249,10 +258,21 @@ pub fn move_to_recycle_bin(paths: &[PathBuf]) -> NativeOpResult<RecycleReport> {
     }
     #[cfg(not(windows))]
     {
-        let _ = paths;
-        Err(NativeOpError::Unsupported {
-            feature: "native Recycle Bin (available on Windows)".to_owned(),
-        })
+        let mut report = RecycleReport::default();
+        if paths.is_empty() {
+            return Ok(report);
+        }
+        match trash::delete_all(paths) {
+            Ok(()) => report.recycled.extend_from_slice(paths),
+            Err(e) => {
+                for p in paths {
+                    report
+                        .failures
+                        .push((p.clone(), format!("trash failed: {e}")));
+                }
+            }
+        }
+        Ok(report)
     }
 }
 

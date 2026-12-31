@@ -547,13 +547,34 @@ pub(crate) fn move_path(
     Ok(copied)
 }
 
-/// Copies a batch of files and directory trees in parallel using `CopyFile2` + folder spreading.
+/// Copies a batch of files and directory trees in parallel via vendored
+/// `rf_win_ops::fastcopy::copy` (`RustyFiles`' real `CopyFile2` + folder spreading +
+/// disk-kind thread tuning + durable journal) whenever the target shape matches.
 pub(crate) fn copy_batch(
     pairs: &[(PathBuf, PathBuf)],
     options: &CopyOptions,
     control: &OpControl,
     progress: Option<ProgressFn<'_>>,
 ) -> BatchCopyReport {
+    if pairs.is_empty() {
+        return BatchCopyReport::default();
+    }
+    if control.is_cancelled() {
+        return BatchCopyReport {
+            cancelled: true,
+            ..BatchCopyReport::default()
+        };
+    }
+
+    // Fast path: delegate directly to vendored RustyFiles `rf_win_ops::fastcopy::copy`
+    // when all pairs share a single destination directory with matching leaf names,
+    // OR when copying a single directory into a destination directory.
+    if options.expected_blake3.is_none()
+        && let Some((upstream_sources, dest_dir)) = resolve_upstream_batch(pairs)
+    {
+        return copy_batch_via_rf(&upstream_sources, &dest_dir, options, control, progress);
+    }
+
     let mut file_jobs: Vec<(PathBuf, PathBuf, u64)> = Vec::new();
     let mut report = BatchCopyReport::default();
 
@@ -634,6 +655,124 @@ pub(crate) fn copy_batch(
         out.cancelled = true;
     }
     out
+}
+
+/// Checks whether `pairs` maps directly onto `rf_win_ops::fastcopy::copy(sources, dest_dir)`.
+fn resolve_upstream_batch(pairs: &[(PathBuf, PathBuf)]) -> Option<(Vec<PathBuf>, PathBuf)> {
+    // Case 1: single directory copy `(src_dir, dst_dir)` -> list children of `src_dir` and copy into `dst_dir`.
+    if pairs.len() == 1 && pairs[0].0.is_dir() && pairs[0].0.file_name() != pairs[0].1.file_name() {
+        let mut children = Vec::new();
+        for entry in std::fs::read_dir(exact(&pairs[0].0)).ok()? {
+            children.push(entry.ok()?.path());
+        }
+        return Some((children, pairs[0].1.clone()));
+    }
+    // Case 2: multiple items sharing the same destination parent with identical leaf names.
+    let first_parent = pairs[0].1.parent()?.to_path_buf();
+    let mut sources = Vec::with_capacity(pairs.len());
+    for (src, dst) in pairs {
+        if dst.parent()? != first_parent || src.file_name()? != dst.file_name()? {
+            return None;
+        }
+        sources.push(src.clone());
+    }
+    Some((sources, first_parent))
+}
+
+fn copy_batch_via_rf(
+    sources: &[PathBuf],
+    dest_dir: &Path,
+    options: &CopyOptions,
+    control: &OpControl,
+    progress: Option<ProgressFn<'_>>,
+) -> BatchCopyReport {
+    use rf_win_ops::fastcopy::{Resolve, Verify};
+    use rf_win_ops::fileops::Tracker;
+
+    if let Err(e) = std::fs::create_dir_all(exact(dest_dir)) {
+        return BatchCopyReport {
+            failures: vec![(dest_dir.to_path_buf(), format!("create destination dir: {e}"))],
+            ..BatchCopyReport::default()
+        };
+    }
+
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(control.is_cancelled()));
+    let mut tracker = Tracker::new(Box::new(|_, _, _| {}), std::sync::Arc::clone(&cancel));
+    tracker.paused.store(control.is_paused(), Ordering::Relaxed);
+    tracker.limit.store(
+        control.speed_limit_bps.load(Ordering::Relaxed),
+        Ordering::Relaxed,
+    );
+    let verify_mode = match options.verify {
+        VerifyMode::Off => Verify::Off,
+        VerifyMode::Quick => Verify::Quick,
+        VerifyMode::FullBlake3 => Verify::Full,
+    };
+    tracker.verify.store(verify_mode as u8, Ordering::Relaxed);
+    let conflict_policy = options.conflict;
+    tracker.ask = Some(Box::new(move |conflicts| match conflict_policy {
+        ConflictPolicy::Fail => None,
+        ConflictPolicy::Skip => Some(vec![Resolve::Skip; conflicts.len()]),
+        ConflictPolicy::Replace => Some(vec![Resolve::Replace; conflicts.len()]),
+        ConflictPolicy::KeepBoth => Some(vec![Resolve::KeepBoth; conflicts.len()]),
+    }));
+
+    let threads = if options.threads > 0 {
+        options.threads.clamp(1, 16)
+    } else {
+        let cores = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+        let kind = rf_win_ops::fastcopy::kind_for(dest_dir);
+        rf_win_ops::fastcopy::threads_for_kind(kind, cores)
+    };
+
+    let outcome = rf_win_ops::fastcopy::copy(sources, dest_dir, &tracker, threads);
+    let mut report = BatchCopyReport::default();
+    if control.is_cancelled() || tracker.cancel.load(Ordering::Acquire) {
+        report.cancelled = true;
+    }
+
+    report.undo_pairs.clone_from(&outcome.undo);
+    let pairs_iter = if outcome.copied_pairs().is_empty() {
+        outcome.undo.as_slice()
+    } else {
+        outcome.copied_pairs()
+    };
+    for (src, dst) in pairs_iter {
+        let bytes = std::fs::symlink_metadata(exact(dst))
+            .map_or(0, |m| if m.is_dir() { 0 } else { m.len() });
+        report.bytes_transferred = report.bytes_transferred.saturating_add(bytes);
+        report.succeeded.push(FileCopyResult {
+            src: src.clone(),
+            dst: dst.clone(),
+            bytes,
+            blake3_hex: None,
+            skipped: false,
+            renamed: false,
+        });
+    }
+    for (src, dst) in outcome.failed {
+        report.failures.push((
+            src,
+            format!("native fastcopy failed writing {}", dst.display()),
+        ));
+    }
+    for src in outcome.whole {
+        report.failures.push((
+            src,
+            "item requires shell fallback (e.g., symlink/junction or elevated target)".to_owned(),
+        ));
+    }
+    if let Some(cb) = progress {
+        cb(OpProgress {
+            phase: "copying",
+            bytes_done: report.bytes_transferred,
+            bytes_total: report.bytes_transferred,
+            items_done: report.succeeded.len(),
+            items_total: report.succeeded.len() + report.failures.len(),
+            current_item: None,
+        });
+    }
+    report
 }
 
 fn collect_tree(

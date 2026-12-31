@@ -145,134 +145,47 @@ pub enum RenameError {
     BadRegex(String),
 }
 
-/// Windows reserved device names (including `CONIN$`/`CONOUT$` and superscript digits).
-const RESERVED: [&str; 32] = [
-    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM0", "COM1", "COM2", "COM3", "COM4",
-    "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³", "LPT0", "LPT1", "LPT2", "LPT3",
-    "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³",
-];
-
-/// Splits `(stem, ext_with_dot)`. Directories and leading-dot dotfiles keep the full name as stem.
+/// Splits `(stem, ext_with_dot)` directly via vendored `rf_core::rename::split_ext`.
 #[must_use]
 pub fn split_ext(name: &str, is_dir: bool) -> (&str, &str) {
-    if is_dir {
-        return (name, "");
-    }
-    match name.rfind('.') {
-        Some(i) if i > 0 => (&name[..i], &name[i..]),
-        _ => (name, ""),
-    }
+    rf_core::rename::split_ext(name, is_dir)
 }
 
-/// Returns `true` when `name` is a reserved Windows device name.
+/// Returns `true` when `name` is a reserved Windows device name (via `rf_core::rename`).
 #[must_use]
 pub fn is_device_name(name: &str) -> bool {
-    let base = name
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .trim_end()
-        .to_uppercase();
-    RESERVED.contains(&base.as_str())
+    rf_core::rename::is_device_name(name)
 }
 
-/// Validates a single filename against cross-platform and Windows safety rules.
+/// Validates a single filename directly via vendored `rf_core::rename::validate`.
 pub fn validate(name: &str) -> Result<(), RenameError> {
-    if name.trim().is_empty() {
-        return Err(RenameError::Empty);
-    }
-    if name.chars().any(|c| {
-        matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || (c as u32) < 32
-    }) {
-        return Err(RenameError::InvalidChars);
-    }
-    if name.ends_with('.') || name.ends_with(' ') {
-        return Err(RenameError::TrailingDotSpace);
-    }
-    if is_device_name(name) {
-        return Err(RenameError::Reserved);
-    }
-    if name.encode_utf16().count() > 255 {
-        return Err(RenameError::TooLong);
-    }
-    Ok(())
-}
-
-/// Finds the first available `"stem (2).ext"`, `"stem (3).ext"`, ... not rejected by `taken`.
-#[must_use]
-pub fn free_name(name: &str, is_dir: bool, taken: impl Fn(&str) -> bool) -> Option<String> {
-    let (stem, ext) = split_ext(name, is_dir);
-    (2..10_000u32).find_map(|n| {
-        let tail = format!(" ({n}){ext}");
-        let tail_u16 = tail.encode_utf16().count();
-        if tail_u16 > 255 {
-            return None;
-        }
-        let mut room = 255usize.saturating_sub(tail_u16);
-        let short: String = stem
-            .chars()
-            .take_while(|c| {
-                let left = room.checked_sub(c.len_utf16());
-                room = left.unwrap_or(0);
-                left.is_some()
-            })
-            .collect();
-        let candidate = format!("{}{tail}", short.trim_end());
-        (!taken(&candidate)).then_some(candidate)
+    rf_core::rename::validate(name).map_err(|e| match e {
+        rf_core::rename::RenameError::Empty => RenameError::Empty,
+        rf_core::rename::RenameError::InvalidChars => RenameError::InvalidChars,
+        rf_core::rename::RenameError::TrailingDotSpace => RenameError::TrailingDotSpace,
+        rf_core::rename::RenameError::Reserved => RenameError::Reserved,
+        rf_core::rename::RenameError::TooLong => RenameError::TooLong,
+        rf_core::rename::RenameError::Duplicate => RenameError::Duplicate,
+        rf_core::rename::RenameError::Exists => RenameError::Exists,
+        rf_core::rename::RenameError::BadRegex(s) => RenameError::BadRegex(s),
     })
 }
 
-/// Replaces Windows-forbidden characters with safe alternatives and trims trailing dots/spaces.
+/// Finds the first available `"stem (2).ext"` directly via vendored `rf_core::rename::free_name`.
 #[must_use]
-pub fn tidy_name(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    let mut joined = false;
-    for c in name.chars() {
-        if c == ' ' && joined && out.ends_with(' ') {
-            continue;
-        }
-        joined = matches!(c, ':' | '*' | '?' | '<' | '>') || (c as u32) < 0x20;
-        match c {
-            ':' => out.push_str(if out.ends_with(' ') { "- " } else { " - " }),
-            '/' | '\\' | '|' => out.push('-'),
-            '"' => out.push('\''),
-            '*' | '?' | '<' | '>' => {}
-            c if (c as u32) < 0x20 => {}
-            c => out.push(c),
-        }
-    }
-    let name = out.trim_start().trim_end_matches([' ', '.']);
-    match name.rfind('.') {
-        Some(dot) if name[..dot].ends_with(' ') && !name[..dot].trim_end().is_empty() => {
-            format!("{}{}", name[..dot].trim_end(), &name[dot..])
-        }
-        _ => name.to_owned(),
-    }
+pub fn free_name(name: &str, is_dir: bool, taken: impl Fn(&str) -> bool) -> Option<String> {
+    rf_core::rename::free_name(name, is_dir, taken)
 }
 
-/// Expands `{token}` placeholders in `pattern`, keeping unknown or unclosed braces verbatim.
-pub fn expand_template(pattern: &str, mut lookup: impl FnMut(&str) -> Option<String>) -> String {
-    let mut out = String::new();
-    let mut rest = pattern;
-    while let Some(open) = rest.find('{') {
-        out.push_str(&rest[..open]);
-        let after = &rest[open + 1..];
-        let Some(close) = after.find('}') else {
-            out.push_str(&rest[open..]);
-            return out;
-        };
-        let tok = &after[..close];
-        if let Some(text) = lookup(tok) {
-            out.push_str(&text);
-        } else {
-            out.push('{');
-            out.push_str(tok);
-            out.push('}');
-        }
-        rest = &after[close + 1..];
-    }
-    out.push_str(rest);
-    out
+/// Cleans Windows-forbidden characters directly via vendored `rf_core::rename::tidy_name`.
+#[must_use]
+pub fn tidy_name(name: &str) -> String {
+    rf_core::rename::tidy_name(name)
+}
+
+/// Expands `{token}` placeholders directly via vendored `rf_core::rename::expand_template`.
+pub fn expand_template(pattern: &str, lookup: impl FnMut(&str) -> Option<String>) -> String {
+    rf_core::rename::expand_template(pattern, lookup)
 }
 
 fn title_case(s: &str) -> String {

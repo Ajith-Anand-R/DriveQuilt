@@ -1,10 +1,13 @@
 //! Structured query parser and paginated `SQLite` FTS5 global search engine for `DriveQuilt`.
+//!
+//! Directly re-exports verbatim MIT-licensed `glint-query` (`shadijhade/glint`) for rich
+//! filter syntax, marks, terms, folding, and typo edit budgets alongside `DriveQuilt`'s
+//! paginated `SQLite` FTS5 search and pure-Rust content search.
 
 mod content;
 mod engine;
 mod fuzzy;
 mod query;
-mod typos;
 
 pub use content::{ContentMatch, ContentSearchOptions, search_content};
 pub use engine::{
@@ -12,8 +15,18 @@ pub use engine::{
     execute_search_blocking, execute_search_on_conn,
 };
 pub use fuzzy::{bounded_damerau_distance, score_filename};
+pub use glint_query::{
+    self, Day, Filters, Has, Item, Kind, MAX_NEAR, MarkTerms, MarksFilter, Prop,
+    Query as GlintQuery, QueryError as GlintQueryError, Range, Taken, TimeUnit, edits, fold,
+    fold_lower, parse as parse_glint_query, terms as glint_terms,
+};
 pub use query::{ParsedQuery, SearchError, SearchResult, SizeFilter, SizeOp};
-pub use typos::{MAX_NEAR, typo_edit_budget};
+
+/// Returns Glint's typo edit budget from the vendored `glint-query` crate (`0` for 0..=3, `1` for 4..=7, `2` for 8+).
+#[must_use]
+pub fn typo_edit_budget(letters: usize) -> u8 {
+    edits(letters)
+}
 
 #[cfg(test)]
 #[allow(clippy::expect_used)]
