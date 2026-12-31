@@ -610,8 +610,14 @@ mod tests {
 		std::fs::write(&target, b"hello").unwrap();
 		// The reported path is canonical, and a macOS temp dir reaches its
 		// contents through a symlink, so the two forms have to be reconciled
-		// before they can be compared.
+		// before they can be compared. On Windows, canonicalize() prepends \\?\
+		// whereas notify emits plain drive-letter paths.
 		let target = target.canonicalize().unwrap();
+		#[cfg(windows)]
+		let target = {
+			let s = target.to_string_lossy();
+			s.strip_prefix(r"\\?\").map_or_else(|| target.clone(), PathBuf::from)
+		};
 
 		let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
 		loop {
@@ -1003,7 +1009,9 @@ mod tests {
 		watcher.start().await.unwrap();
 
 		// Use home directory instead of temp - macOS FSEvents doesn't watch temp dirs
-		let home = std::env::var("HOME").unwrap();
+		let home = std::env::var("HOME")
+			.or_else(|_| std::env::var("USERPROFILE"))
+			.unwrap();
 		let test_dir = PathBuf::from(home).join("SD_FS_WATCHER_TEST");
 		if test_dir.exists() {
 			std::fs::remove_dir_all(&test_dir).unwrap();
@@ -1125,7 +1133,9 @@ mod tests {
 		watcher.start().await.unwrap();
 
 		// Use home directory instead of temp - macOS FSEvents doesn't watch temp dirs
-		let home = std::env::var("HOME").unwrap();
+		let home = std::env::var("HOME")
+			.or_else(|_| std::env::var("USERPROFILE"))
+			.unwrap();
 		let test_dir = PathBuf::from(home).join("SD_FS_WATCHER_TEST_2");
 		if test_dir.exists() {
 			std::fs::remove_dir_all(&test_dir).unwrap();
