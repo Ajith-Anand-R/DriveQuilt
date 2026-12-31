@@ -296,3 +296,120 @@ async fn ambiguous_duplicate_paths_are_not_resolved_arbitrarily() {
     ));
     db.close().await.expect("close");
 }
+
+#[tokio::test]
+async fn register_verified_transfer_links_content_and_remove_cleans_source() {
+    use drivequilt_core::{EntryKind, EntryMetadata, ProviderPath};
+    use drivequilt_metadata::VerifiedTransferRegistration;
+    use drivequilt_storage::StorageProvider;
+    use time::OffsetDateTime;
+
+    let tmp = TempDir::new().expect("temp");
+    let src = provider(&tmp, "src").expect("src");
+    let dst = provider(&tmp, "dst").expect("dst");
+    let payload = b"verified-transfer-content";
+    let digest = blake3::hash(payload).to_hex().to_string();
+    std::fs::write(tmp.path().join("src/orig.txt"), payload).expect("write src");
+    std::fs::write(tmp.path().join("dst/copied.txt"), payload).expect("write dst");
+    let db = MetadataDb::open(tmp.path().join("metadata.db"), true).expect("db");
+    index(&db, &src).await.expect("index src");
+    let src_row = db
+        .indexed_file_at("src".to_owned(), "/orig.txt".to_owned())
+        .await
+        .expect("src row")
+        .entry
+        .id;
+    let cancel = CancellationToken::new();
+    verify_indexed_file(&db, &src, src_row, &cancel)
+        .await
+        .expect("verify src");
+
+    let copied_meta = dst
+        .stat(&ProviderPath::parse("copied.txt").expect("path"))
+        .await
+        .expect("stat dst");
+
+    // Unindexed destination account is skipped cleanly without creating a fake account.
+    assert_eq!(
+        db.register_verified_transfer("dst".to_owned(), copied_meta.clone(), digest.clone(), 100)
+            .await
+            .expect("unindexed"),
+        VerifiedTransferRegistration::AccountNotIndexed
+    );
+
+    // Rejects invalid digests and entries lacking timestamp/etag.
+    assert!(matches!(
+        db.register_verified_transfer(
+            "src".to_owned(),
+            copied_meta.clone(),
+            "not-a-digest".to_owned(),
+            100,
+        )
+        .await,
+        Err(MetadataError::Unsupported(_))
+    ));
+    let markerless = EntryMetadata {
+        name: "no-marker.txt".to_owned(),
+        path: ProviderPath::parse("no-marker.txt").expect("p"),
+        kind: EntryKind::File,
+        size_bytes: Some(payload.len() as u64),
+        modified_at: None,
+        content_type: None,
+        etag: None,
+        checksum: None,
+        file_id: None,
+        dir_id: None,
+    };
+    assert!(matches!(
+        db.register_verified_transfer("src".to_owned(), markerless, digest.clone(), 100)
+            .await,
+        Err(MetadataError::Unsupported(_))
+    ));
+
+    // Once dst is indexed, registration inserts the row and links verified identity immediately.
+    index(&db, &dst).await.expect("index dst");
+    let VerifiedTransferRegistration::Registered { entry_id: dst_id } = db
+        .register_verified_transfer(
+            "dst".to_owned(),
+            EntryMetadata {
+                name: "nested-copy.txt".to_owned(),
+                path: ProviderPath::parse("folder/nested-copy.txt").expect("nested"),
+                kind: EntryKind::File,
+                size_bytes: Some(payload.len() as u64),
+                modified_at: Some(OffsetDateTime::from_unix_timestamp(1_700_000_000).expect("ts")),
+                content_type: None,
+                etag: None,
+                checksum: None,
+                file_id: None,
+                dir_id: None,
+            },
+            digest.clone(),
+            200,
+        )
+        .await
+        .expect("register dst")
+    else {
+        panic!("expected Registered");
+    };
+    let report = db.lookup_file_copies(src_row, 10).await.expect("lookup");
+    assert_eq!(report.known_copies.len(), 1);
+    assert_eq!(report.known_copies[0].entry_id, dst_id);
+    assert_eq!(report.known_copies[0].account_label, "dst");
+    assert_eq!(
+        report.known_copies[0].logical_path,
+        "/folder/nested-copy.txt"
+    );
+
+    // Removing the moved source cleans up both entries and entry_content via cascade.
+    let removed = db
+        .remove_indexed_file("src".to_owned(), "/orig.txt".to_owned(), None)
+        .await
+        .expect("remove");
+    assert_eq!(removed, 1);
+    assert!(matches!(
+        db.indexed_file_at("src".to_owned(), "/orig.txt".to_owned())
+            .await,
+        Err(MetadataError::NotFound(_))
+    ));
+    db.close().await.expect("close");
+}

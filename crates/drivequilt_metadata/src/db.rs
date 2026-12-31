@@ -8,7 +8,10 @@ use std::thread::JoinHandle;
 use rusqlite::{Connection, OpenFlags, params};
 use tokio::sync::oneshot;
 
-use crate::content::{VerifiedContent, exec_record_verified_content};
+use crate::content::{
+    RemovedIndexedFile, VerifiedContent, VerifiedTransferEntry, VerifiedTransferRegistration,
+    exec_record_verified_content, exec_register_verified_transfer, exec_remove_indexed_file,
+};
 use crate::error::{MetadataError, MetadataResult};
 use crate::migrations::{apply_migrations, unix_epoch_ms};
 use crate::models::{
@@ -33,6 +36,14 @@ enum WriteCmd {
     RecordVerifiedContent {
         content: Box<VerifiedContent>,
         reply: oneshot::Sender<MetadataResult<()>>,
+    },
+    RegisterVerifiedTransfer {
+        entry: Box<VerifiedTransferEntry>,
+        reply: oneshot::Sender<MetadataResult<VerifiedTransferRegistration>>,
+    },
+    RemoveIndexedFile {
+        target: RemovedIndexedFile,
+        reply: oneshot::Sender<MetadataResult<u64>>,
     },
     UpsertAccount {
         account: Box<AccountRecord>,
@@ -184,6 +195,25 @@ impl MetadataDb {
             content: Box::new(content),
             reply,
         })?;
+        rx.await.map_err(|_| MetadataError::WriterClosed)?
+    }
+    pub(crate) async fn register_verified_transfer_cmd(
+        &self,
+        entry: VerifiedTransferEntry,
+    ) -> MetadataResult<VerifiedTransferRegistration> {
+        let (reply, rx) = oneshot::channel();
+        self.send_cmd(WriteCmd::RegisterVerifiedTransfer {
+            entry: Box::new(entry),
+            reply,
+        })?;
+        rx.await.map_err(|_| MetadataError::WriterClosed)?
+    }
+    pub(crate) async fn remove_indexed_file_cmd(
+        &self,
+        target: RemovedIndexedFile,
+    ) -> MetadataResult<u64> {
+        let (reply, rx) = oneshot::channel();
+        self.send_cmd(WriteCmd::RemoveIndexedFile { target, reply })?;
         rx.await.map_err(|_| MetadataError::WriterClosed)?
     }
     /// Opens (or creates) a WAL metadata database at `path` and runs migrations.
@@ -828,6 +858,12 @@ fn dispatch_writer_cmd(conn: &mut Connection, cmd: WriteCmd) -> bool {
         WriteCmd::RecordVerifiedContent { content, reply } => {
             // The receiver may have gone away; the durable operation still runs.
             let _ = reply.send(exec_record_verified_content(conn, &content));
+        }
+        WriteCmd::RegisterVerifiedTransfer { entry, reply } => {
+            let _ = reply.send(exec_register_verified_transfer(conn, &entry));
+        }
+        WriteCmd::RemoveIndexedFile { target, reply } => {
+            let _ = reply.send(exec_remove_indexed_file(conn, &target));
         }
         WriteCmd::UpsertAccount { account, reply } => {
             let _ = reply.send(exec_upsert_account(conn, &account));

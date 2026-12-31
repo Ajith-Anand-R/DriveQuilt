@@ -77,6 +77,31 @@ impl From<IndexedFile> for ContentCopy {
     }
 }
 
+/// Outcome of registering a completed, BLAKE3-verified transfer in SQLite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerifiedTransferRegistration {
+    /// Entry metadata and its verified BLAKE3 content identity were persisted atomically.
+    Registered {
+        /// Stable SQLite row ID of the destination entry.
+        entry_id: i64,
+    },
+    /// The destination account is not present in the local index yet; registration was skipped.
+    AccountNotIndexed,
+}
+
+pub(crate) struct VerifiedTransferEntry {
+    account_label: String,
+    meta: EntryMetadata,
+    digest: String,
+    verified_at: i64,
+}
+
+pub(crate) struct RemovedIndexedFile {
+    account_label: String,
+    logical_path: String,
+    native_id: Option<String>,
+}
+
 /// Bounded cached results; known copies and unverified size candidates are separate.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileCopies {
@@ -142,6 +167,44 @@ impl MetadataDb {
         tokio::task::spawn_blocking(move || lookup_file_copies_blocking(&db, entry_id, limit))
             .await
             .map_err(|error| join_error(&error))?
+    }
+
+    /// Atomically upserts a completed, BLAKE3-verified destination file into the
+    /// local index and attaches its verified content identity.
+    ///
+    /// Returns [`VerifiedTransferRegistration::AccountNotIndexed`] when the
+    /// destination account has never been registered in `accounts`. Never
+    /// promotes entries lacking a size or modification-time/`ETag` marker.
+    pub async fn register_verified_transfer(
+        &self,
+        account_label: String,
+        meta: EntryMetadata,
+        blake3_hex: String,
+        verified_at: i64,
+    ) -> MetadataResult<VerifiedTransferRegistration> {
+        self.register_verified_transfer_cmd(VerifiedTransferEntry {
+            account_label,
+            meta,
+            digest: blake3_hex,
+            verified_at,
+        })
+        .await
+    }
+
+    /// Removes a unique regular-file row from the index after a verified move
+    /// deletes the physical source. Returns the number of rows removed (`0` or `1`).
+    pub async fn remove_indexed_file(
+        &self,
+        account_label: String,
+        logical_path: String,
+        native_id: Option<String>,
+    ) -> MetadataResult<u64> {
+        self.remove_indexed_file_cmd(RemovedIndexedFile {
+            account_label,
+            logical_path,
+            native_id,
+        })
+        .await
     }
 }
 
@@ -339,6 +402,206 @@ pub(crate) fn exec_record_verified_content(
         params![old.id, content.verified_at, content.provider_version, content.digest, size])?;
     tx.commit()?;
     Ok(())
+}
+
+pub(crate) fn exec_register_verified_transfer(
+    conn: &mut Connection,
+    input: &VerifiedTransferEntry,
+) -> MetadataResult<VerifiedTransferRegistration> {
+    if input.meta.kind != EntryKind::File {
+        return Err(MetadataError::Unsupported(
+            "only regular files can be registered with a content identity".to_owned(),
+        ));
+    }
+    if input.digest.len() != 64
+        || !input
+            .digest
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        return Err(MetadataError::Unsupported(
+            "verified transfer digest must be a lowercase 64-character BLAKE3 hex string"
+                .to_owned(),
+        ));
+    }
+    if input.meta.modified_at.is_none() && input.meta.etag.is_none() {
+        return Err(MetadataError::Unsupported(
+            "content identity registration requires a modification time or version marker"
+                .to_owned(),
+        ));
+    }
+    let size = input
+        .meta
+        .size_bytes
+        .and_then(|value| i64::try_from(value).ok())
+        .ok_or(MetadataError::ContentChanged)?;
+
+    let tx = conn.transaction()?;
+    let Some(account_id): Option<String> = tx
+        .query_row(
+            "SELECT id FROM accounts WHERE label = ?1 LIMIT 1",
+            [&input.account_label],
+            |row| row.get(0),
+        )
+        .optional()?
+    else {
+        return Ok(VerifiedTransferRegistration::AccountNotIndexed);
+    };
+
+    let parent_path = input.meta.path.parent();
+    let parent_rel = parent_path
+        .as_ref()
+        .map_or("", drivequilt_core::ProviderPath::as_str);
+    let parent_key = crate::indexer::normalize_parent_key(parent_rel);
+    let rec = crate::indexer::metadata_to_record(
+        &account_id,
+        &parent_key,
+        &input.meta,
+        Some("blake3".to_owned()),
+        Some(input.digest.clone()),
+        input.verified_at,
+    );
+    let entry_id = upsert_verified_entry_row(&tx, &rec, size)?;
+
+    tx.execute(
+        "INSERT INTO content_identities (algorithm, digest, size_bytes) VALUES ('blake3', ?1, ?2)
+         ON CONFLICT (algorithm, digest, size_bytes) DO NOTHING",
+        params![input.digest, size],
+    )?;
+    tx.execute(
+        "INSERT INTO entry_content (entry_id, content_id, verified_at, provider_version)
+         SELECT ?1, id, ?2, ?3 FROM content_identities
+         WHERE algorithm = 'blake3' AND digest = ?4 AND size_bytes = ?5
+         ON CONFLICT (entry_id) DO UPDATE SET content_id = excluded.content_id,
+         verified_at = excluded.verified_at, provider_version = excluded.provider_version",
+        params![
+            entry_id,
+            input.verified_at,
+            input.meta.etag,
+            input.digest,
+            size
+        ],
+    )?;
+    tx.commit()?;
+    Ok(VerifiedTransferRegistration::Registered { entry_id })
+}
+
+fn upsert_verified_entry_row(
+    tx: &rusqlite::Transaction<'_>,
+    rec: &EntryRecord,
+    size: i64,
+) -> MetadataResult<i64> {
+    if let Some(ref native_id) = rec.native_id {
+        Ok(tx.query_row(
+            "INSERT INTO entries (
+                account_id, native_id, parent_key, name, name_folded, logical_path,
+                entry_kind, size_bytes, mime_type, extension, modified_at,
+                checksum_kind, checksum_value, is_trashed, is_shared, indexed_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+             ON CONFLICT(account_id, native_id) WHERE native_id IS NOT NULL DO UPDATE SET
+                parent_key     = excluded.parent_key,
+                name           = excluded.name,
+                name_folded    = excluded.name_folded,
+                logical_path   = excluded.logical_path,
+                entry_kind     = excluded.entry_kind,
+                size_bytes     = excluded.size_bytes,
+                mime_type      = excluded.mime_type,
+                extension      = excluded.extension,
+                modified_at    = excluded.modified_at,
+                checksum_kind  = excluded.checksum_kind,
+                checksum_value = excluded.checksum_value,
+                is_trashed     = excluded.is_trashed,
+                is_shared      = excluded.is_shared,
+                indexed_at     = excluded.indexed_at
+             RETURNING id",
+            params![
+                rec.account_id,
+                native_id,
+                rec.parent_key,
+                rec.name,
+                rec.name_folded,
+                rec.logical_path,
+                rec.entry_kind,
+                size,
+                rec.mime_type,
+                rec.extension,
+                rec.modified_at,
+                rec.checksum_kind,
+                rec.checksum_value,
+                i64::from(rec.is_trashed),
+                i64::from(rec.is_shared),
+                rec.indexed_at,
+            ],
+            |row| row.get(0),
+        )?)
+    } else {
+        Ok(tx.query_row(
+            "INSERT INTO entries (
+                account_id, native_id, parent_key, name, name_folded, logical_path,
+                entry_kind, size_bytes, mime_type, extension, modified_at,
+                checksum_kind, checksum_value, is_trashed, is_shared, indexed_at
+             ) VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+             ON CONFLICT(account_id, logical_path) WHERE native_id IS NULL DO UPDATE SET
+                parent_key     = excluded.parent_key,
+                name           = excluded.name,
+                name_folded    = excluded.name_folded,
+                entry_kind     = excluded.entry_kind,
+                size_bytes     = excluded.size_bytes,
+                mime_type      = excluded.mime_type,
+                extension      = excluded.extension,
+                modified_at    = excluded.modified_at,
+                checksum_kind  = excluded.checksum_kind,
+                checksum_value = excluded.checksum_value,
+                is_trashed     = excluded.is_trashed,
+                is_shared      = excluded.is_shared,
+                indexed_at     = excluded.indexed_at
+             RETURNING id",
+            params![
+                rec.account_id,
+                rec.parent_key,
+                rec.name,
+                rec.name_folded,
+                rec.logical_path,
+                rec.entry_kind,
+                size,
+                rec.mime_type,
+                rec.extension,
+                rec.modified_at,
+                rec.checksum_kind,
+                rec.checksum_value,
+                i64::from(rec.is_trashed),
+                i64::from(rec.is_shared),
+                rec.indexed_at,
+            ],
+            |row| row.get(0),
+        )?)
+    }
+}
+
+pub(crate) fn exec_remove_indexed_file(
+    conn: &mut Connection,
+    input: &RemovedIndexedFile,
+) -> MetadataResult<u64> {
+    let rows = if let Some(ref native_id) = input.native_id {
+        conn.execute(
+            "DELETE FROM entries
+             WHERE account_id = (SELECT id FROM accounts WHERE label = ?1 LIMIT 1)
+               AND native_id = ?2
+               AND logical_path = ?3
+               AND entry_kind = 'file'",
+            params![input.account_label, native_id, input.logical_path],
+        )?
+    } else {
+        conn.execute(
+            "DELETE FROM entries
+             WHERE account_id = (SELECT id FROM accounts WHERE label = ?1 LIMIT 1)
+               AND native_id IS NULL
+               AND logical_path = ?2
+               AND entry_kind = 'file'",
+            params![input.account_label, input.logical_path],
+        )?
+    };
+    Ok(u64::try_from(rows).unwrap_or(0))
 }
 
 fn read_file(conn: &Connection, entry_id: i64) -> MetadataResult<IndexedFile> {

@@ -8,13 +8,13 @@ use std::time::Duration;
 
 use backon::{BackoffBuilder, ExponentialBuilder};
 use drivequilt_core::{
-    DEFAULT_BUFFER_SIZE, DriveQuiltError, DriveQuiltResult, OverwritePolicy, TransferOptions,
-    TransferProgress, VirtualPath,
+    ChecksumAlgorithm, DEFAULT_BUFFER_SIZE, DriveQuiltError, DriveQuiltResult, EntryKind,
+    OverwritePolicy, ProviderPath, TransferOptions, TransferProgress, VirtualPath,
 };
 use drivequilt_metadata::{MetadataDb, TransferJobRecord, TransferJobState, TransferOpKind};
 use drivequilt_storage::{
-    ProgressCallback, StorageRegistry, TransferEndpoint, copy_between_providers_checked,
-    download_to_local_file, upload_local_file,
+    ProgressCallback, StorageProvider, StorageRegistry, TransferEndpoint,
+    copy_between_providers_checked, download_to_local_file, upload_local_file,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
@@ -361,7 +361,7 @@ impl TransferEngine {
 
         let res = self.run_job_body(&job, &cancel, on_event.as_ref()).await;
         match res {
-            Ok((bytes_done, digest)) => {
+            Ok((bytes_done, digest, index_warning)) => {
                 self.db
                     .update_transfer_job(
                         job.id.clone(),
@@ -369,7 +369,7 @@ impl TransferEngine {
                         Some(bytes_done),
                         bytes_done,
                         digest,
-                        None,
+                        index_warning,
                         job.retry_count,
                         None,
                     )
@@ -416,7 +416,7 @@ impl TransferEngine {
         job: &TransferJobRecord,
         cancel: &CancellationToken,
         on_event: Option<&JobEventCallback>,
-    ) -> DriveQuiltResult<(u64, Option<String>)> {
+    ) -> DriveQuiltResult<(u64, Option<String>, Option<String>)> {
         let overwrite = job
             .routing_reason
             .as_deref()
@@ -445,78 +445,19 @@ impl TransferEngine {
 
         match job.op_kind {
             TransferOpKind::Copy | TransferOpKind::Move | TransferOpKind::Replicate => {
-                let src_vp = VirtualPath::parse(&job.src_locator)?;
-                let dst_vp = VirtualPath::parse(&job.dst_locator)?;
-                let (source_provider, src_rel) = self.registry.resolve(&src_vp)?;
-                let (target_provider, dst_rel) = self.registry.resolve(&dst_vp)?;
-
-                let move_source = if job.op_kind == TransferOpKind::Move {
-                    Some(source_provider.stat(&src_rel).await?)
-                } else {
-                    None
-                };
-
-                let summary = copy_between_providers_checked(
-                    TransferEndpoint {
-                        provider: source_provider.as_ref(),
-                        path: &src_rel,
-                        label: &src_vp,
-                    },
-                    TransferEndpoint {
-                        provider: target_provider.as_ref(),
-                        path: &dst_rel,
-                        label: &dst_vp,
-                    },
+                self.run_copy_or_move_job(
+                    job,
                     &opts,
+                    identity,
                     cancel,
                     progress_cb.as_ref(),
-                    identity,
+                    on_event,
                 )
-                .await?;
-
-                let digest_hex = summary.checksum.as_ref().map(|c| c.value.clone());
-                if job.op_kind == TransferOpKind::Move && !summary.skipped {
-                    // DATA SAFETY INVARIANT: persist `verifying` + verified BLAKE3 hash
-                    // BEFORE deleting the source file.
-                    let Some(ref hex) = digest_hex else {
-                        return Err(DriveQuiltError::IntegrityMismatch {
-                            path: dst_vp.to_string(),
-                            expected: "verified BLAKE3 digest".to_owned(),
-                            actual: "none returned".to_owned(),
-                        });
-                    };
-                    self.journal_move_verification(job, summary.bytes_transferred, hex, on_event)
-                        .await?;
-                    if let Some(original) = move_source.as_ref() {
-                        crate::source_guard::revalidate_move_source(
-                            source_provider.as_ref(),
-                            original,
-                            hex,
-                            self.cfg.buffer_size,
-                            cancel,
-                        )
-                        .await?;
-                    }
-                    source_provider.delete_file(&src_rel).await?;
-                }
-                Ok((summary.bytes_transferred, digest_hex))
+                .await
             }
             TransferOpKind::Upload => {
-                let dst_vp = VirtualPath::parse(&job.dst_locator)?;
-                let (target_provider, dst_rel) = self.registry.resolve(&dst_vp)?;
-                let summary = upload_local_file(
-                    Path::new(&job.src_locator),
-                    TransferEndpoint {
-                        provider: target_provider.as_ref(),
-                        path: &dst_rel,
-                        label: &dst_vp,
-                    },
-                    &opts,
-                    cancel,
-                    progress_cb.as_ref(),
-                )
-                .await?;
-                Ok((summary.bytes_transferred, summary.checksum.map(|c| c.value)))
+                self.run_upload_job(job, &opts, cancel, progress_cb.as_ref())
+                    .await
             }
             TransferOpKind::Download => {
                 let src_vp = VirtualPath::parse(&job.src_locator)?;
@@ -533,9 +474,235 @@ impl TransferEngine {
                     progress_cb.as_ref(),
                 )
                 .await?;
-                Ok((summary.bytes_transferred, summary.checksum.map(|c| c.value)))
+                Ok((
+                    summary.bytes_transferred,
+                    summary.checksum.map(|c| c.value),
+                    None,
+                ))
             }
         }
+    }
+
+    async fn run_copy_or_move_job(
+        &self,
+        job: &TransferJobRecord,
+        opts: &TransferOptions,
+        identity: Option<&str>,
+        cancel: &CancellationToken,
+        progress_cb: Option<&ProgressCallback>,
+        on_event: Option<&JobEventCallback>,
+    ) -> DriveQuiltResult<(u64, Option<String>, Option<String>)> {
+        let src_vp = VirtualPath::parse(&job.src_locator)?;
+        let dst_vp = VirtualPath::parse(&job.dst_locator)?;
+        let (source_provider, src_rel) = self.registry.resolve(&src_vp)?;
+        let (target_provider, dst_rel) = self.registry.resolve(&dst_vp)?;
+
+        let move_source = if job.op_kind == TransferOpKind::Move {
+            Some(source_provider.stat(&src_rel).await?)
+        } else {
+            None
+        };
+
+        let summary = copy_between_providers_checked(
+            TransferEndpoint {
+                provider: source_provider.as_ref(),
+                path: &src_rel,
+                label: &src_vp,
+            },
+            TransferEndpoint {
+                provider: target_provider.as_ref(),
+                path: &dst_rel,
+                label: &dst_vp,
+            },
+            opts,
+            cancel,
+            progress_cb,
+            identity,
+        )
+        .await?;
+
+        let digest_hex = summary.checksum.as_ref().map(|c| c.value.clone());
+        let verified_blake3 = summary
+            .checksum
+            .as_ref()
+            .filter(|c| c.algorithm == ChecksumAlgorithm::Blake3)
+            .map(|c| c.value.as_str());
+        let mut warnings = Vec::new();
+        if !summary.skipped
+            && let Some(hex) = verified_blake3
+            && let Some(warn) = self
+                .register_completed_destination(
+                    target_provider.as_ref(),
+                    &dst_rel,
+                    summary.bytes_transferred,
+                    hex,
+                )
+                .await
+        {
+            warnings.push(warn);
+        }
+        if job.op_kind == TransferOpKind::Move && !summary.skipped {
+            // DATA SAFETY INVARIANT: persist `verifying` + verified BLAKE3 hash
+            // BEFORE deleting the source file.
+            let Some(ref hex) = digest_hex else {
+                return Err(DriveQuiltError::IntegrityMismatch {
+                    path: dst_vp.to_string(),
+                    expected: "verified BLAKE3 digest".to_owned(),
+                    actual: "none returned".to_owned(),
+                });
+            };
+            self.journal_move_verification(job, summary.bytes_transferred, hex, on_event)
+                .await?;
+            if let Some(original) = move_source.as_ref() {
+                crate::source_guard::revalidate_move_source(
+                    source_provider.as_ref(),
+                    original,
+                    hex,
+                    self.cfg.buffer_size,
+                    cancel,
+                )
+                .await?;
+            }
+            source_provider.delete_file(&src_rel).await?;
+            if let Some(warn) = self
+                .remove_moved_source_from_index(
+                    source_provider.as_ref(),
+                    &src_rel,
+                    move_source.as_ref(),
+                )
+                .await
+            {
+                warnings.push(warn);
+            }
+        }
+        let index_warning = (!warnings.is_empty()).then(|| warnings.join("; "));
+        Ok((summary.bytes_transferred, digest_hex, index_warning))
+    }
+
+    async fn run_upload_job(
+        &self,
+        job: &TransferJobRecord,
+        opts: &TransferOptions,
+        cancel: &CancellationToken,
+        progress_cb: Option<&ProgressCallback>,
+    ) -> DriveQuiltResult<(u64, Option<String>, Option<String>)> {
+        let dst_vp = VirtualPath::parse(&job.dst_locator)?;
+        let (target_provider, dst_rel) = self.registry.resolve(&dst_vp)?;
+        let summary = upload_local_file(
+            Path::new(&job.src_locator),
+            TransferEndpoint {
+                provider: target_provider.as_ref(),
+                path: &dst_rel,
+                label: &dst_vp,
+            },
+            opts,
+            cancel,
+            progress_cb,
+        )
+        .await?;
+        let index_warning = if !summary.skipped
+            && let Some(c) = summary
+                .checksum
+                .as_ref()
+                .filter(|c| c.algorithm == ChecksumAlgorithm::Blake3)
+        {
+            self.register_completed_destination(
+                target_provider.as_ref(),
+                &dst_rel,
+                summary.bytes_transferred,
+                &c.value,
+            )
+            .await
+        } else {
+            None
+        };
+        Ok((
+            summary.bytes_transferred,
+            summary.checksum.map(|c| c.value),
+            index_warning,
+        ))
+    }
+
+    async fn register_completed_destination(
+        &self,
+        provider: &dyn StorageProvider,
+        dst_rel: &ProviderPath,
+        bytes_transferred: u64,
+        blake3_hex: &str,
+    ) -> Option<String> {
+        let meta = match provider.stat(dst_rel).await {
+            Ok(meta) => meta,
+            Err(err) => {
+                tracing::warn!(
+                    provider = %provider.descriptor().id,
+                    path = %dst_rel,
+                    error = %err,
+                    "completed transfer succeeded but destination stat for index registration failed"
+                );
+                return Some(format!(
+                    "transfer succeeded, but updating the local index failed: {err}"
+                ));
+            }
+        };
+        if meta.kind != EntryKind::File
+            || meta.size_bytes != Some(bytes_transferred)
+            || (meta.modified_at.is_none() && meta.etag.is_none())
+        {
+            return None;
+        }
+        if let Err(err) = self
+            .db
+            .register_verified_transfer(
+                provider.descriptor().id.to_string(),
+                meta,
+                blake3_hex.to_owned(),
+                now_epoch_ms(),
+            )
+            .await
+        {
+            tracing::warn!(
+                provider = %provider.descriptor().id,
+                path = %dst_rel,
+                error = %err,
+                "completed transfer succeeded but content identity registration failed"
+            );
+            return Some(format!(
+                "transfer succeeded, but recording verified content identity failed: {err}"
+            ));
+        }
+        None
+    }
+
+    async fn remove_moved_source_from_index(
+        &self,
+        provider: &dyn StorageProvider,
+        src_rel: &ProviderPath,
+        move_source: Option<&drivequilt_core::EntryMetadata>,
+    ) -> Option<String> {
+        let logical_path = format!("/{}", src_rel.as_str().trim_matches('/'));
+        let native_id = move_source
+            .and_then(|meta| meta.file_id.as_ref())
+            .map(ToString::to_string);
+        if let Err(err) = self
+            .db
+            .remove_indexed_file(
+                provider.descriptor().id.to_string(),
+                logical_path,
+                native_id,
+            )
+            .await
+        {
+            tracing::warn!(
+                provider = %provider.descriptor().id,
+                path = %src_rel,
+                error = %err,
+                "move succeeded but removing deleted source from index failed"
+            );
+            return Some(format!(
+                "move succeeded, but removing the deleted source from the local index failed: {err}"
+            ));
+        }
+        None
     }
 
     async fn journal_move_verification(

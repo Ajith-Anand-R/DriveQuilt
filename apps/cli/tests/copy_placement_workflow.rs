@@ -94,6 +94,21 @@ fn preview_queue_run_and_conflict_preservation_workflow() {
         std::fs::read(tmp.path().join("source/report.txt")).expect("source"),
         b"source content to preserve"
     );
+    // Completed verified copies are immediately discoverable in cached duplicate lookup
+    // with no manual re-index or re-verification.
+    let copies_out = command(&cfg, &db)
+        .expect("command")
+        .args(["--json", "copies", "/source/report.txt"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let copies: serde_json::Value = serde_json::from_slice(&copies_out).expect("copies json");
+    let known = copies["known_copies"].as_array().expect("known_copies");
+    assert_eq!(known.len(), 1, "new copy must appear immediately: {copies}");
+    assert_eq!(known[0]["account_label"], "backup");
+    assert_eq!(known[0]["logical_path"], "/renamed.txt");
     command(&cfg, &db)
         .expect("command")
         .args([

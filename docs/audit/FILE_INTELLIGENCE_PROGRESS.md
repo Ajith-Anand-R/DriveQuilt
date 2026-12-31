@@ -284,3 +284,21 @@ scenarios and unauthorized `COPY` responses. Both adapters keep
 placement remains restricted to local/memory. Dropbox, OneDrive, FTP, and Google
 Drive conditional-create contracts remain open (OpenDAL `0.60.0` exposes no
 `if_not_exists` support for Dropbox, OneDrive, or FTP).
+
+## Automatic verified transfer indexing — 2026-12-31
+
+Added `MetadataDb::register_verified_transfer` and
+`MetadataDb::remove_indexed_file` reusing `metadata_to_record` and
+`normalize_parent_key` from `indexer.rs`. Whenever a `Copy`, `Replicate`,
+`Move`, or `Upload` transfer finishes with a full `BLAKE3` digest and a
+matching destination `stat` carrying a size and modification time or `ETag`, the
+scheduler atomically upserts the destination entry and links its verified
+content identity in SQLite (skipping cleanly if the destination account is not
+yet indexed). Completed `Move` jobs also remove the deleted source row so
+**Find duplicates** never retains a ghost copy. Index-update errors are logged
+and recorded on the `Completed` job without failing a succeeded transfer.
+
+Regression tests cover unindexed destination skipping, bad-digest and missing-marker
+rejection, nested path registration, cascade source removal, end-to-end `Move`
+index synchronization, and the CLI `manage-copies` → `transfer run` → offline
+`copies` lookup flow with no manual re-index or re-verify.

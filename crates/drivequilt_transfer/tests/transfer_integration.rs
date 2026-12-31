@@ -379,3 +379,81 @@ async fn control_transitions_pause_resume_cancel_retry_clear() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn completed_move_registers_verified_destination_and_removes_source_index() {
+    use drivequilt_metadata::{IndexMode, IndexOptions, index_provider, verify_indexed_file};
+
+    let tmp = TempDir::new().expect("temp");
+    let src_root = tmp.path().join("src");
+    let dst_root = tmp.path().join("dst");
+    std::fs::create_dir_all(&src_root).expect("src dir");
+    std::fs::create_dir_all(&dst_root).expect("dst dir");
+    std::fs::write(src_root.join("report.bin"), b"moved-and-indexed-payload").expect("write");
+
+    let src_provider: Arc<dyn StorageProvider> = Arc::new(
+        LocalFsProvider::new(ProviderId::new("src").expect("id"), "Src", &src_root).expect("src"),
+    );
+    let dst_provider: Arc<dyn StorageProvider> = Arc::new(
+        LocalFsProvider::new(ProviderId::new("dst").expect("id"), "Dst", &dst_root).expect("dst"),
+    );
+    let registry = Arc::new(StorageRegistry::new());
+    registry
+        .register(Arc::clone(&src_provider))
+        .expect("reg src");
+    registry
+        .register(Arc::clone(&dst_provider))
+        .expect("reg dst");
+
+    let db = MetadataDb::open(tmp.path().join("meta.db"), true).expect("open db");
+    let cancel = CancellationToken::new();
+    let opts = IndexOptions {
+        mode: IndexMode::Shallow,
+        batch_size: 10,
+        prune_stale: false,
+    };
+    let root = ProviderPath::root();
+    index_provider(&db, src_provider.as_ref(), &root, &opts, &cancel)
+        .await
+        .expect("index src");
+    index_provider(&db, dst_provider.as_ref(), &root, &opts, &cancel)
+        .await
+        .expect("index dst");
+
+    let src_entry = db
+        .indexed_file_at("src".to_owned(), "/report.bin".to_owned())
+        .await
+        .expect("src indexed");
+    let verified_src = verify_indexed_file(&db, src_provider.as_ref(), src_entry.entry.id, &cancel)
+        .await
+        .expect("verify src");
+
+    let engine = TransferEngine::new(db.clone(), Arc::clone(&registry), fast_cfg());
+    engine
+        .enqueue_virtual(
+            TransferOpKind::Move,
+            &VirtualPath::parse("/src/report.bin").expect("src vp"),
+            &VirtualPath::parse("/dst/archived/report.bin").expect("dst vp"),
+            OverwritePolicy::Fail,
+        )
+        .await
+        .expect("enqueue move");
+    let summary = engine.run_until_idle(&cancel, None).await.expect("run");
+    assert_eq!(summary.completed, 1);
+
+    // Source is removed from the index; destination is registered and already verified!
+    assert!(
+        db.indexed_file_at("src".to_owned(), "/report.bin".to_owned())
+            .await
+            .is_err()
+    );
+    let dst_entry = db
+        .indexed_file_at("dst".to_owned(), "/archived/report.bin".to_owned())
+        .await
+        .expect("dst indexed");
+    assert!(dst_entry.content_id.is_some());
+    assert_eq!(
+        dst_entry.blake3_hex.as_deref(),
+        verified_src.selected.blake3_hex.as_deref()
+    );
+}

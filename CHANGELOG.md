@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Automatic verified transfer indexing (2026-12-31)
+
+- Completed `BLAKE3`-verified `Copy`, `Replicate`, `Move`, and `Upload` jobs
+  now atomically register their destination entry and verified content identity
+  in SQLite (`register_verified_transfer`) when the destination account is
+  already indexed. **Find duplicates** immediately sees newly copied files
+  without requiring a manual rescan or second hash pass.
+- Completed `Move` jobs remove the unique deleted source entry from the index
+  (`remove_indexed_file`, cascading `entry_content`). Non-fatal index update
+  errors are logged and persisted on the `Completed` job without marking a
+  succeeded storage transfer as `Failed`.
+
 ### WebDAV and SFTP conditional write contracts (2026-12-31)
 
 - `WebDAV` streaming `Fail`/`Skip` writers now send `If-None-Match: *` and `MOVE`

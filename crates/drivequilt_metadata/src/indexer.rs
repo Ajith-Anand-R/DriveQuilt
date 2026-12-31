@@ -420,7 +420,7 @@ async fn resolve_or_create_account_id(db: &MetadataDb, label: &str) -> MetadataR
     Ok(Uuid::now_v7().to_string())
 }
 
-fn normalize_parent_key(rel: &str) -> String {
+pub(crate) fn normalize_parent_key(rel: &str) -> String {
     let trimmed = rel.trim_matches('/');
     if trimmed.is_empty() {
         "/".to_owned()
@@ -429,7 +429,7 @@ fn normalize_parent_key(rel: &str) -> String {
     }
 }
 
-fn metadata_to_record(
+pub(crate) fn metadata_to_record(
     account_id: &str,
     parent_key: &str,
     meta: &EntryMetadata,
