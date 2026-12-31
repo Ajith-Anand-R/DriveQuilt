@@ -2,6 +2,10 @@
 resolver = "2"
 members = [
     "crates/drivequilt_core",
+    "crates/drivequilt_native_ops",
+    "crates/drivequilt_native_index",
+    "crates/drivequilt_storage_analysis",
+    "crates/drivequilt_archive",
     "crates/drivequilt_auth",
     "crates/drivequilt_storage",
     "crates/drivequilt_metadata",
@@ -33,6 +37,10 @@ publish = false
 [workspace.dependencies]
 # Internal workspace crates
 drivequilt_core = { path = "crates/drivequilt_core" }
+drivequilt_native_ops = { path = "crates/drivequilt_native_ops" }
+drivequilt_native_index = { path = "crates/drivequilt_native_index" }
+drivequilt_storage_analysis = { path = "crates/drivequilt_storage_analysis" }
+drivequilt_archive = { path = "crates/drivequilt_archive" }
 drivequilt_auth = { path = "crates/drivequilt_auth" }
 drivequilt_storage = { path = "crates/drivequilt_storage" }
 drivequilt_metadata = { path = "crates/drivequilt_metadata" }

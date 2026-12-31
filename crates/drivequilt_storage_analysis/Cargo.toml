@@ -1,0 +1,23 @@
+[package]
+name = "drivequilt_storage_analysis"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Parallel disk usage analysis, folder sizes, largest files, type distribution, and squarified treemap layout."
+
+[lints]
+workspace = true
+
+[dependencies]
+drivequilt_native_index.workspace = true
+drivequilt_native_ops.workspace = true
+fs4.workspace = true
+rayon = "1"
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
