@@ -1,5 +1,7 @@
 # DriveQuilt
 
+[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/drivequilt/)
+
 **One App. All Your Storage.**
 
 DriveQuilt is an independent native Rust storage protection application and universal file explorer by Alpha Innovations, with an additional **RustyFiles community add-on** distribution channel.
