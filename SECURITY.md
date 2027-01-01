@@ -6,9 +6,7 @@ DriveQuilt handles user credentials, OAuth tokens, encryption keys, and irreplac
 
 Do **not** open a public GitHub issue for security vulnerabilities.
 
-Once the public repository is live, please report vulnerabilities via **GitHub Private Vulnerability Reporting** (`Security -> Report a vulnerability`) or via the maintainer security contact published prior to Phase 10 public beta.
-
-*(Note: A dedicated security email address must be configured by the project owner before public release; see `docs/security/INCIDENT_RESPONSE.md`.)*
+Report vulnerabilities through [GitHub Private Vulnerability Reporting](https://github.com/Ajith-Anand-R/DriveQuilt/security/advisories/new). This repository has private reporting enabled. Do not include secrets or personal file contents in the report.
 
 ## What to Include
 
@@ -28,4 +26,4 @@ Critical areas include:
 
 ## Supported Versions
 
-DriveQuilt is currently in **Phase 0 (pre-release)**. No production binaries have been published.
+`0.1.x` is an experimental public preview. Security reports for the latest published preview are welcome; production support guarantees are not offered.

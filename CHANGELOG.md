@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.1] - 2027-01-01
+
+### Fixed
+
+- Build the Linux release on Ubuntu 24.04 so its binaries do not require the newer GLIBC 2.43 from Ubuntu 26.04. The release workflow checks dynamic loading for both executables from the packaged archive and runs the packaged CLI version command before attesting and publishing.
+- Update locked `zbus` and `zbus_macros` to `5.19.3`, addressing RustSec advisory `RUSTSEC-2026-0752`.
+
+### Changed
+
+- Present DriveQuilt as a unified local and cloud storage workspace in the README. Live cloud provider behavior remains unverified.
+
 ## [0.1.0] - 2026-12-31
 
 Experimental public preview with portable CLI and desktop builds, immutable versioned local backups, recovery snapshots, and RustyFiles add-on packaging. Cloud provider behavior has not been verified with live accounts. Remote no-replace and safe source-removal contracts remain incomplete; do not rely on destructive operations for important data. Packages are unsigned and macOS builds are not notarized.

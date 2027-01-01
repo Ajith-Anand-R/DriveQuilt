@@ -1,14 +1,10 @@
-# Benchmarks
+# DriveQuilt benchmarks
 
-No benchmarks have been executed yet (Phase 0 preparation only).
+These reports record historical measurements and their hardware, datasets, toolchain, and commands. They are not claims about the current release on every platform.
 
-Planned Criterion benchmark suites (`criterion = "0.8.2"`) for Phase 1+ and Phase 9:
+- [Metadata and search, 10k to 1M records](../docs/performance/PHASE_3_BENCHMARKS.md)
+- [Mock cloud and multi-account operations](../docs/performance/PHASE_2_BENCHMARKS.md)
+- [Foundation benchmarks](../docs/performance/PHASE_1_BENCHMARKS.md)
+- [Benchmark methodology](../docs/performance/BENCHMARK_PLAN.md)
 
-- `bench_path_normalization`: Virtual path parsing, traversal rejection, and normalization throughput.
-- `bench_metadata_index`: SQLite WAL + FTS5 insert/query latency across 10k, 100k, and 1M synthetic records.
-- `bench_search_latency`: Global prefix/substring/extension queries targeting `< 100 ms` p95.
-- `bench_hashing`: Streaming `BLAKE3` vs `SHA-256` throughput across 1 MB, 64 MB, and 1 GB files.
-- `bench_transfer_pipeline`: Bounded-buffer streaming transfer throughput and peak RSS measurements.
-- `bench_crypto_stream`: Chunked `XChaCha20-Poly1305` encrypt/decrypt throughput.
-
-See [../docs/performance/BENCHMARK_PLAN.md](../docs/performance/BENCHMARK_PLAN.md) for methodology, reference hardware, and acceptance criteria.
+To reproduce a benchmark, use the release commit and toolchain named in its report, run on comparable hardware, and record the OS, CPU, RAM, storage, and input size. For the current workspace's Criterion suites, run `cargo bench -p drivequilt_storage --bench cloud_bench` or `cargo bench -p drivequilt_transfer --bench verified_move`. The cloud suite uses loopback mocks; it does not measure internet transfer speed or live provider reliability.

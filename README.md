@@ -1,12 +1,19 @@
 # DriveQuilt
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="apps/desktop/assets/drivequilt-logo-dark.png">
+  <img alt="DriveQuilt logo" src="apps/desktop/assets/drivequilt-logo-light.png" width="88">
+</picture>
+
 [![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/drivequilt/)
 
-**One App. All Your Storage.**
+**Your local drives, cloud accounts, and personal storage in one workspace.**
 
-DriveQuilt is an independent native Rust storage protection application and universal file explorer by Alpha Innovations, with an additional **RustyFiles community add-on** distribution channel.
+DriveQuilt is a fast, lightweight, open source file explorer that unifies your local drives, cloud accounts, and personal storage in one workspace. Built with Rust for developers, homelab enthusiasts, power users, and people who value privacy. It combines browsing with versioned local backup and intelligent storage management tools.
 
-> **Project status: `0.1.0` experimental public preview.** This is not production-ready backup software. Keep independent copies of important data. See [production readiness](docs/audit/PRODUCTION_READINESS.md) for verified behavior and remaining risks.
+[Download](https://github.com/Ajith-Anand-R/DriveQuilt/releases/latest) · [Screenshots](#screenshots) · [Usage](docs/engineering/CLI_REFERENCE.md) · [Benchmarks](benchmarks/README.md) · [Roadmap](docs/product/PRODUCT_ROADMAP.md) · [Contribute](CONTRIBUTING.md) · [Report a vulnerability](https://github.com/Ajith-Anand-R/DriveQuilt/security/advisories/new)
+
+> **Project status: `0.1.1` experimental public preview.** This is not production-ready backup software. Keep independent copies of important data. See [production readiness](docs/audit/PRODUCTION_READINESS.md) for verified behavior and remaining risks.
 >
 > Core local storage, immutable content-addressed versioned backups (`BLAKE3`), recovery snapshots, in-process scheduling/watching, and the loopback `rclone` RC engine (`v1.75.2`) are implemented and tested locally. Cloud provider adapters still require live testing with authorized accounts before claiming production readiness.
 
@@ -18,9 +25,19 @@ For source builds, install Rust 1.95 or newer and run `cargo build --release --l
 
 ## Screenshots
 
+**Interface tour (24 seconds, captured from the app):**
+
+![DriveQuilt interface tour showing dashboard, explorer, storage, backup, and search](docs/media/drivequilt-ui-tour.gif)
+
 ![DriveQuilt dashboard](docs/audit/screenshots/redesign_2026_12/dashboard_dark_1280x720.png)
 
+![DriveQuilt dual-pane explorer](docs/audit/screenshots/redesign_2026_12/explorer_dual_pane_dark.png)
+
+![DriveQuilt connected storage](docs/audit/screenshots/redesign_2026_12/storage_dark.png)
+
 See the [desktop screenshot gallery](docs/audit/screenshots/redesign_2026_12/) for explorer, backup, and settings views.
+
+For a first run, extract the portable archive, open the desktop app, and add a local folder from **Connected Storage**. Use `drivequilt --help` for CLI commands. Cloud connections require your own authorized account and remain experimental.
 
 ## Known limitations
 

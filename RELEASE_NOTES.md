@@ -1,4 +1,8 @@
-# DriveQuilt v0.1.0 — experimental public preview
+# DriveQuilt v0.1.1 — experimental public preview
+
+This update rebuilds the Linux package on Ubuntu 24.04 and checks that both packaged executables load there. It addresses the GLIBC 2.43 requirement that prevented the v0.1.0 Linux desktop binary from starting on Ubuntu 24.04.
+
+The dependency lockfile also updates `zbus` to the patched `5.19.3` release for `RUSTSEC-2026-0752`.
 
 DriveQuilt includes a native desktop explorer, CLI, immutable versioned local backups, recovery snapshots, and optional cloud backends. This preview is for community testing, not production backup assurance. Keep independent copies of important files.
 

@@ -1,5 +1,16 @@
 # Product Roadmap
 
+## Current public preview priorities
+
+The phase table below is historical design context. For current work, follow the [GitHub issues](https://github.com/Ajith-Anand-R/DriveQuilt/issues):
+
+1. Make Linux portable builds run on Ubuntu 24.04 and verify both packaged binaries (`0.1.1`).
+2. Complete authorized live cloud-provider contract testing and safe remote no-replace writes before expanding support.
+3. Close the cross-provider move source-removal race before certifying destructive workflows.
+4. Complete clean install, upgrade, tray, long-duration, and disk-full acceptance tests.
+
+Future features are deferred until the preview's portability and data-safety gaps are resolved.
+
 Every phase requires passing tests, lints, documentation updates, and owner sign-off before advancing.
 
 | Phase | Milestone | Dependencies | Key Deliverables | Exit Criteria | Excluded |
