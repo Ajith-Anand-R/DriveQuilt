@@ -76,10 +76,10 @@ drivequilt/
 │   ├── drivequilt_metadata/    # SQLite metadata and transfer journal
 │   ├── drivequilt_search/      # FTS5 search
 │   ├── drivequilt_transfer/    # Transfer scheduler
-│   ├── drivequilt_pool/        # Pool engine, not app-integrated
-│   ├── drivequilt_sync/        # Sync engine, not app-integrated
-│   ├── drivequilt_stream/      # Loopback stream, not app-integrated
-│   ├── drivequilt_crypto/      # Vault crypto, not app-integrated
+│   ├── drivequilt_pool/        # Pool engine
+│   ├── drivequilt_sync/        # Sync and backup engine
+│   ├── drivequilt_stream/      # Loopback stream
+│   ├── drivequilt_crypto/      # Vault crypto
 │   └── drivequilt_testkit/     # Shared provider test fixtures
 ├── docs/                  # Complete product, architecture, security, provider, performance, UX & ADR docs
 ├── scripts/               # Verification tooling
@@ -95,11 +95,14 @@ Dual-licensed under **`MIT OR Apache-2.0`**, at your option. See [LICENSE](LICEN
 ## Quick Verification
 
 ```bash
-cargo check --workspace --all-targets
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo check --workspace --all-targets --locked
+cargo fmt --check -p drivequilt_cli -p drivequilt_desktop
+cargo test --workspace --exclude rf-archive --exclude rf-win-ops
+cargo deny check
+cargo audit
 ```
+
+The [CI workflow](.github/workflows/ci.yml) checks formatting, Clippy, documentation, and tests for every first-party crate. The excluded vendored test modules rely on upstream features not included in this workspace.
 
 ## Contributing & Governance
 
