@@ -149,27 +149,29 @@ jobs:
           cargo test --locked -p drivequilt_sync --tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package add-on
+        id: addon_package
         shell: pwsh
         run: |
           $version = "${{ github.ref_name }}".TrimStart('v')
           .\scripts\package_addon.ps1 -Version $version -Arch x64 -OutDir dist\addon
+          "zip=dist/addon/drivequilt-$version-x64.zip" >> $env:GITHUB_OUTPUT
       - name: Generate checksum
         shell: pwsh
         run: |
-          $zip = Get-Item dist/addon/drivequilt-*.zip
+          $zip = Get-Item -LiteralPath "${{ steps.addon_package.outputs.zip }}"
           $hash = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $($zip.Name)" | Set-Content -LiteralPath "$($zip.FullName).sha256" -Encoding ascii
       - name: Attest add-on provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/addon/drivequilt-*.zip
+          subject-path: ${{ steps.addon_package.outputs.zip }}
       - name: Upload add-on artifacts
         uses: actions/upload-artifact@v4
         with:
           name: drivequilt-addon
           path: |
-            dist/addon/drivequilt-*.zip
-            dist/addon/drivequilt-*.zip.sha256
+            ${{ steps.addon_package.outputs.zip }}
+            ${{ steps.addon_package.outputs.zip }}.sha256
             dist/addon/addons-entry.json
           if-no-files-found: error
 
